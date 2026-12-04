@@ -79,8 +79,8 @@ bool _hasRetiredNaming(String value) => value.toLowerCase().contains('filter');
 Future<List<LibraryEntry>> cleanRetiredLibraryEntries(
     FirmwareLibrary library) async {
   final stale = (await library.list())
-      .where((e) =>
-          _hasRetiredNaming(e.version) || _hasRetiredNaming(e.fileName))
+      .where(
+          (e) => _hasRetiredNaming(e.version) || _hasRetiredNaming(e.fileName))
       .toList();
   for (final entry in stale) {
     await library.delete(entry);

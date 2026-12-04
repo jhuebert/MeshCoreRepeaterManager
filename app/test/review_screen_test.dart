@@ -91,9 +91,7 @@ void reviewSummaryTests() {
     final lib = FakeLibrary();
     app.library = lib;
     lib.addImage(Uint8List.fromList(List.filled(64, 7)),
-        env: _board,
-        version: 'v1.1.0-rc5',
-        fileName: '$_board-v1.1.0-rc5.bin');
+        env: _board, version: 'v1.1.0-rc5', fileName: '$_board-v1.1.0-rc5.bin');
     app.libraryEntries = await lib.list();
     await app.selectLibraryEntryForUpdate(app.libraryEntries.single);
     app.remoteDiff = remoteDiff();

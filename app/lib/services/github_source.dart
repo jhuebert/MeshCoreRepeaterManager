@@ -56,7 +56,9 @@ class FirmwareAsset {
     String? sha256,
   }) {
     if (!name.endsWith(_extension)) return null;
-    if (name.contains('-merged.') || name.contains('-seed.')) return null; // never for OTA
+    if (name.contains('-merged.') || name.contains('-seed.')) {
+      return null; // never for OTA
+    }
     if (name.toLowerCase().contains('filter')) return null; // retired naming
     final base = name.substring(0, name.length - _extension.length);
     final match = _versionRe.firstMatch(base);
