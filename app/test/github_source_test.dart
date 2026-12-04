@@ -72,9 +72,10 @@ void main() {
       expect(qspi!.env, 'SenseCap_Solar_repeater_ota');
     });
 
-    test('rejects merged images and non-firmware assets', () {
+    test('rejects merged, seed, and non-firmware assets', () {
       for (final name in [
         'Xiao_S3_WIO_repeater-v1.18.0-r4-merged.bin',
+        'Xiao_S3_WIO_repeater-v1.18.0-r4-seed.bin',
         'Xiao_S3_WIO_repeater-v1.18.0-r4.uf2',
         'Xiao_S3_WIO_repeater-v1.18.0-r4.zip',
         'Xiao_S3_WIO_repeater-v1.18.0-r4-filter-d1ebd2f.bin',
