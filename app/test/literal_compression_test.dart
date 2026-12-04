@@ -5,7 +5,38 @@ import 'package:ota_core/ota_core.dart';
 
 import 'package:meshcore_repeater_manager/services/literal_compression.dart';
 
+OtaNodeStatus capsWith(int codecs) => OtaNodeStatus(
+      wireVersion: otaWireVersion,
+      targetId: 0x9F19BCD1,
+      slotSize: 0x200000,
+      maxLiteral: 173,
+      features: otaFeatDelta | otaFeatApply,
+      runningVersion: 'v1.18.0-r4',
+      runningSha256: Uint8List(32),
+      sessionId: 0,
+      state: otaStateIdle,
+      error: 0,
+      imageSize: 0,
+      written: 0,
+      nextExpected: 1,
+      codecs: codecs,
+      extensions: const [],
+    );
+
 void main() {
+  group('supportsDeflate', () {
+    test('unknown capabilities mean raw literals', () {
+      expect(supportsDeflate(null), isFalse);
+    });
+
+    test('a node without a codec bit means raw literals', () {
+      expect(supportsDeflate(capsWith(0)), isFalse);
+    });
+
+    test('an advertised DEFLATE codec allows compression', () {
+      expect(supportsDeflate(capsWith(otaCodecDeflate)), isTrue);
+    });
+  });
   test('a compressible literal run becomes one compressed op', () {
     final data = Uint8List.fromList(List<int>.filled(8192, 0x5A));
     final ops = compressLiteralRuns([LiteralOp(data)]);

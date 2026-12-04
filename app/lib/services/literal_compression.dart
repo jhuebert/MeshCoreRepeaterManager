@@ -17,6 +17,14 @@ final constGzip = GZipCodec(level: 9);
 /// that each fit the field.
 const maxCompressedStream = 65535;
 
+/// Whether the node advertises a DEFLATE decompressor. Unknown
+/// capabilities (a lost `OP_STATUS` reply) mean no compression: raw
+/// literals are accepted by every node, while a compressed stream is refused
+/// by a node without an inflater. nRF52 builds advertise no codec by design
+/// (no ROM miniz, and the dictionary does not fit next to the radio).
+bool supportsDeflate(OtaNodeStatus? caps) =>
+    caps != null && caps.supportsCodec(otaCodecDeflate);
+
 Uint8List rawDeflate(List<int> bytes) {
   if (bytes.isEmpty) return Uint8List(0);
   final gz = constGzip.encode(bytes);

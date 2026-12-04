@@ -528,8 +528,12 @@ class AppState extends ChangeNotifier {
       nodeInfo = nodeStatus == null ? null : await flow.tryNodeInfo(t);
       if (nodeStatus == null) {
         probeError = 'This firmware does not speak the ota CLI '
-            '(expected a fork lora-ota build, e.g. Xiao_S3_WIO_repeater-*-lora-ota).';
+            '(expected a fork OTA build, e.g. Xiao_S3_WIO_repeater or an '
+            'nRF52 *_repeater_ota build).';
       } else {
+        if (nodeStatus!.state == OtaPhase.unsupported) {
+          probeError = otaUnsupportedSlotMessage;
+        }
         // The radio facts are only needed for the off-mesh transfer options;
         // old firmware answers neither, and neither query makes the probe fail.
         final radio = await _cliQuiet(t, 'get radio');
@@ -1280,7 +1284,7 @@ class AppState extends ChangeNotifier {
       // The codec mask says what the node can actually inflate. Nodes that
       // do not advertise DEFLATE get raw literals instead of a stream they
       // would refuse at staging.
-      final canCompress = caps == null || caps.supportsCodec(otaCodecDeflate);
+      final canCompress = supportsDeflate(caps);
       final ops = resume == null
           ? (canCompress ? compressLiteralRuns(diff!.ops) : diff!.ops)
           : const <DeltaOp>[];
@@ -1888,8 +1892,8 @@ class AppState extends ChangeNotifier {
         expectedImageSha256: expectedSha,
         expectedSize: expectedSize,
         timeout: acknowledged
-            ? const Duration(seconds: 120)
-            : const Duration(seconds: 25),
+            ? const Duration(seconds: 180)
+            : const Duration(seconds: 60),
       );
       applyOutcome = outcome;
       if (outcome == ApplyOutcome.verified) {

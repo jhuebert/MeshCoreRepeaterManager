@@ -55,6 +55,26 @@ void main() {
       expect(asset.displayVersion, 'v1.18.0-dev.7');
     });
 
+    test('parses nRF52 OTA app images with the _ota env suffix', () {
+      final dual = FirmwareAsset.parse(
+        name: 'ThinkNode_M3_repeater_ota-v1.18.0-dev.9-filter-0e03f87e.bin',
+        size: 1,
+        downloadUrl: '',
+      );
+      expect(dual, isNotNull);
+      expect(dual!.env, 'ThinkNode_M3_repeater_ota');
+      expect(dual.version, 'v1.18.0-dev.9-filter-0e03f87e');
+      expect(dual.displayVersion, 'v1.18.0-dev.9');
+
+      final qspi = FirmwareAsset.parse(
+        name: 'SenseCap_Solar_repeater_ota-v1.18.0-r4-filter-d1ebd2f.bin',
+        size: 1,
+        downloadUrl: '',
+      );
+      expect(qspi, isNotNull);
+      expect(qspi!.env, 'SenseCap_Solar_repeater_ota');
+    });
+
     test('rejects merged images and non-firmware assets', () {
       for (final name in [
         'Xiao_S3_WIO_repeater-v1.18.0-r4-filter-d1ebd2f-merged.bin',

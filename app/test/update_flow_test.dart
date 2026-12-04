@@ -86,6 +86,13 @@ class _FakeCompanion {
   /// Test seam: drop OP_INFO requests silently (pre-handshake firmware).
   bool infoSilent = false;
 
+  /// Test seam: override the slot size the fake node reports in OP_INFO
+  /// (0x200000 is the default); 0 models a node with no OTA slot.
+  int infoSlotSize = 0x200000;
+
+  /// Test seam: have `ota status` report the unsupported state.
+  bool reportUnsupported = false;
+
   /// Test seam: keep `ota status` reporting staging (SHA verify pending) for
   /// this many reads before flipping to ready — models the commit race.
   int readyPollsDelay = 0;
@@ -318,7 +325,8 @@ class _FakeCompanion {
         garbageStatusReads--;
         return 'Err - unknown command';
       }
-      return 'running=$_nodeVersion sha=${_runningSha16()} state=${_state()} '
+      return 'running=$_nodeVersion sha=${_runningSha16()} '
+          'state=${reportUnsupported ? 'unsupported' : _state()} '
           'size=$_size off=$_written err=$_error';
     }
     if (command == 'version') return '$_nodeVersion (Build: Nov 11 2026)';
@@ -412,7 +420,7 @@ class _FakeCompanion {
     final body = <int>[
       otaWireVersion,
       ..._le32(infoTargetOverride != 0 ? infoTargetOverride : _targetIdForTest),
-      ..._le32(0x200000), // slot size
+      ..._le32(infoSlotSize), // slot size
       ..._le16(maxLiteral),
       ..._le32(otaFeatDelta |
           otaFeatApply |
@@ -688,6 +696,41 @@ void main() {
     final stage = await flow.stage(fake.target, image,
         version: 'v1.18.0-r4', expectedTargetId: targetIdForEnvironment(env));
     expect(stage.size, image.length);
+  });
+
+  test('stage tells the operator to seed a node with no OTA slot', () async {
+    const env = 'Xiao_S3_WIO_repeater';
+    fake.infoSlotSize = 0;
+    final image = Uint8List.fromList(_FakeCompanion._pattern(0x5C, 32));
+    await expectLater(
+      flow.stage(fake.target, image,
+          version: 'v1.18.0-r4', expectedTargetId: targetIdForEnvironment(env)),
+      throwsA(isA<UpdateFlowException>()
+          .having((e) => e.message, 'message', contains('no OTA update slot'))),
+    );
+  });
+
+  test('stage refuses an image larger than the reported slot', () async {
+    const env = 'Xiao_S3_WIO_repeater';
+    fake.infoSlotSize = 16;
+    final image = Uint8List.fromList(_FakeCompanion._pattern(0x5C, 32));
+    await expectLater(
+      flow.stage(fake.target, image,
+          version: 'v1.18.0-r4', expectedTargetId: targetIdForEnvironment(env)),
+      throwsA(isA<UpdateFlowException>()
+          .having((e) => e.message, 'message', contains('larger than'))),
+    );
+  });
+
+  test('awaitReady names the seed for an unsupported node', () async {
+    fake.reportUnsupported = true;
+    await expectLater(
+      flow.awaitReady(fake.target,
+          timeout: const Duration(milliseconds: 100),
+          interval: const Duration(milliseconds: 5)),
+      throwsA(isA<UpdateFlowException>()
+          .having((e) => e.message, 'message', contains('Stage0 seed'))),
+    );
   });
 
   test('stage with a matching board reports the parsed arm', () async {

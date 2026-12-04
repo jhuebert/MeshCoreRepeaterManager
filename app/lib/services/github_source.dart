@@ -44,9 +44,10 @@ class FirmwareAsset {
   bool get hasSha256 => sha256 != null && sha256!.length == 64;
 
   static final _versionRe = RegExp(r'-v[0-9]');
-  // OTA targets ESP32 dual-app boards: only the raw app-slot .bin is
-  // installable. UF2/zip are for USB flashing; -merged.bin carries the
-  // bootloader and would never land correctly in the inactive slot.
+  // Only the raw app-slot .bin is installable (ESP32 dual-app boards and
+  // nRF52 *_repeater_ota builds). UF2/zip are for USB flashing; -merged.bin
+  // carries the bootloader and would never land correctly in the inactive
+  // slot.
   static const _extension = '.bin';
 
   /// Parse an asset name of the form `<env>-<version...>-filter-<sha>.bin`.

@@ -10,8 +10,9 @@ app/product name is **MeshCoreRepeaterManager**. iOS is deferred until there is 
 to test on; Windows, macOS and Linux desktop builds use the same TCP path.
 
 This is a personal project under `jhuebert/MeshCoreRepeaterManager`. The repeater side of
-the feature lives in the `lora-ota` branch of `jhuebert/MeshCore`
-(`examples/simple_repeater/OtaUpdate.*`), and the two halves must stay in
+the feature lives in the `lora-ota` branch of `jhuebert/MeshCore` (ESP32) and
+the `repeater-filter-nrf52-ota` branch (nRF52,
+`examples/simple_repeater/OtaUpdate.*`), and the two halves must stay in
 sync. The reference repos in the workspace (`MeshCore/`, `MeshChameleon/`,
 `openhop_core/`) are read-only: do not edit them as part of this project.
 `mesh_protocol`, `device_link` and `test_support` are reused from
@@ -131,6 +132,9 @@ spec.
   `OP_LITERAL_Z` (0x0D) carries a chunked raw-DEFLATE stream of new bytes;
   the node inflates it with ESP32 ROM miniz into the staged slot. The app
   compresses at level 9 with `dart:io`'s GZipCodec minus its wrapper.
+  nRF52 builds advertise no codec by design (no ROM miniz on the platform)
+  and refuse `OP_LITERAL_Z`, so the app sends them raw literals; the codec
+  gate must stay explicit, never a compress-on-unknown fallback.
   All zeros means "cannot tell" (no readable image).
 - `target id` is the **build environment** id (`sha256(pio_env)[0..3]`), not a
   hardware id. The app maps it back to an environment by hashing the names it

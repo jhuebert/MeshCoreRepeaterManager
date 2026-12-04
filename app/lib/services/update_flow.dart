@@ -21,6 +21,13 @@ class UpdateFlowException implements Exception {
       deviceReply == null ? message : '$message ($deviceReply)';
 }
 
+/// Shown when the node reports no OTA slot (a stock or non-OTA build).
+/// nRF52 repeaters need a one-time USB seed (the Stage0 loader plus a
+/// `*_repeater_ota` build) before the first LoRa update.
+const otaUnsupportedSlotMessage =
+    'This repeater has no OTA update slot. Flash an OTA-enabled fork build '
+    'over USB first. nRF52 boards also need the one-time Stage0 seed.';
+
 /// Orchestrates one over-the-air update: login → probe → stage → transfer →
 /// apply → post-reboot verification. App-side "all intelligence": it picks
 /// images and transfer parameters; the node only applies ops and SHA-256s.
@@ -175,6 +182,13 @@ class UpdateFlow {
             'node is board ${info.targetId.toRadixString(16).padLeft(8, '0')}…, '
             'image is for ${expectedTargetId.toRadixString(16).padLeft(8, '0')}…');
       }
+      if (info != null && info.slotSize == 0) {
+        throw UpdateFlowException(otaUnsupportedSlotMessage);
+      }
+      if (info != null && image.length > info.slotSize) {
+        throw UpdateFlowException(
+            "image is larger than this repeater's update slot");
+      }
     }
     final sha = sha256.convert(image).toString();
     final reply = await _cli(target, 'ota stage ${image.length} $sha $version');
@@ -295,8 +309,12 @@ class UpdateFlow {
       switch (status.state) {
         case OtaPhase.ready:
           return status;
-        case OtaPhase.error:
         case OtaPhase.unsupported:
+          throw UpdateFlowException(
+            otaUnsupportedSlotMessage,
+            deviceReply: reply,
+          );
+        case OtaPhase.error:
           throw UpdateFlowException(
             'the staged image did not pass verification (${otaErrLabel(status.err)})',
             deviceReply: reply,
@@ -412,13 +430,16 @@ class UpdateFlow {
   /// staging" from "back on the old image", so an unacknowledged apply can be
   /// retried without uploading the image again. A hash match is still the
   /// only result that counts as verified.
+  ///
+  /// The default covers the nRF52 Stage0 copy or swap of a few hundred KB
+  /// before the new image boots, not just an ESP32 partition flip.
   Future<ApplyOutcome> awaitApplyOutcome(
     Contact target,
     String password,
     String expectedVersion, {
     Uint8List? expectedImageSha256,
     required int expectedSize,
-    Duration timeout = const Duration(seconds: 30),
+    Duration timeout = const Duration(seconds: 180),
     Duration interval = const Duration(seconds: 3),
     void Function()? onTick,
   }) async {
