@@ -115,8 +115,8 @@ class Bench {
     info('connected to companion $host:$port');
   }
 
-  /// Resolve the repeater contact by name (case-insensitive substring), else
-  /// the only repeater-type contact.
+  /// Resolve the repeater contact by name (case-insensitive substring) or by
+  /// a public key prefix, else the only repeater-type contact.
   Future<void> resolveTarget() async {
     // A companion that missed replies while the app was away holds them in
     // its offline queue; without a drain the next CLI reply is a stale one.
@@ -133,10 +133,12 @@ class Bench {
       }
     }
     info('companion has ${contacts.length} contact(s)');
+    final needle = contactName.toLowerCase();
     Contact? match;
     for (final c in contacts) {
-      if (contactName.isNotEmpty &&
-          c.name.toLowerCase().contains(contactName.toLowerCase())) {
+      if (needle.isNotEmpty &&
+          (c.name.toLowerCase().contains(needle) ||
+              c.publicKeyHex.toLowerCase().startsWith(needle))) {
         match = c;
         break;
       }

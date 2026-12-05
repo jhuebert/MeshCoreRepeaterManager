@@ -55,6 +55,9 @@ between queued writes; default is airtime-derived from the companion's radio
 config, matching the app — pass an explicit value to override), `--port`,
 `--contact`.
 
+`--contact` accepts a case-insensitive name substring or a public key prefix,
+which matters when two bench nodes advertise the same name.
+
 `bin/probe.dart` and `bin/probe2.dart` are single-shot wire probes used to
 localise a fault: they arm a session, send one `OP_START` inside a binary
 request (and in `probe2` one op and one `OP_ASK`), and dump every packet the
