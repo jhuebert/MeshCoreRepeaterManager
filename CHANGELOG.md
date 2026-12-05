@@ -8,6 +8,11 @@ All notable changes to MeshCoreRepeaterManager are documented here. The format f
 
 ### Changed
 
+- **The verify step waits through the nRF52 watchdog rollback.** A new image
+  that hangs is reset by the hardware watchdog three times, 60 seconds apart,
+  before Stage0 restores the previous image. The app now polls for up to five
+  minutes instead of three, so a hung image is reported as a rollback rather
+  than an unknown outcome. ESP32 timing is unchanged.
 - **The app now uses the fork's new firmware release names.** Versions are
   listed as `v<version>` instead of `filter-v<version>`, and release assets are
   named `<env>-v<version>.bin` without the old `-filter-<sha>` suffix. Old

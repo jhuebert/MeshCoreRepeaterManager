@@ -433,15 +433,17 @@ class UpdateFlow {
   /// retried without uploading the image again. A hash match is still the
   /// only result that counts as verified.
   ///
-  /// The default covers the nRF52 Stage0 copy or swap of a few hundred KB
-  /// before the new image boots, not just an ESP32 partition flip.
+  /// The default covers the nRF52 Stage0 copy or swap of a few hundred KB,
+  /// three 60 s watchdog trial boots while a hanging image is judged, and the
+  /// revert copy. On ESP32 it is only a ceiling: the node answers as soon as
+  /// it boots.
   Future<ApplyOutcome> awaitApplyOutcome(
     Contact target,
     String password,
     String expectedVersion, {
     Uint8List? expectedImageSha256,
     required int expectedSize,
-    Duration timeout = const Duration(seconds: 180),
+    Duration timeout = const Duration(seconds: 300),
     Duration interval = const Duration(seconds: 3),
     void Function()? onTick,
   }) async {

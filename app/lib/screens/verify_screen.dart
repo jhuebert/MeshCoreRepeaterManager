@@ -88,7 +88,8 @@ class _VerifyScreenState extends State<VerifyScreen> {
                 ),
                 Text(
                   'Node is rebooting into the new firmware…\n'
-                  'Waiting for it to answer admin CLI again.',
+                  'Waiting for it to answer admin CLI again. On nRF52 this can '
+                  'take a few minutes if the new image fails its boot checks.',
                   textAlign: TextAlign.center,
                   style: TextStyle(
                       color: OtaTheme.textMuted, fontSize: 13, height: 1.5),

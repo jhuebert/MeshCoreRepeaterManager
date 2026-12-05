@@ -1929,15 +1929,18 @@ class AppState extends ChangeNotifier {
       if (!acknowledged) {
         await Future<void>.delayed(const Duration(seconds: 8));
       }
+      // A hung image gets three 60 s trial boots under the nRF52 hardware
+      // watchdog before Stage0 restores the previous image. Wait the whole
+      // window so the rollback is reported, not an unknown outcome. A lost
+      // apply reply resolves sooner whenever the node still reports the
+      // staged slot, so this cap only matters while the node is unreachable.
       final outcome = await flow.awaitApplyOutcome(
         t,
         adminPassword,
         expectedVersion,
         expectedImageSha256: expectedSha,
         expectedSize: expectedSize,
-        timeout: acknowledged
-            ? const Duration(seconds: 180)
-            : const Duration(seconds: 60),
+        timeout: const Duration(seconds: 300),
       );
       applyOutcome = outcome;
       if (outcome == ApplyOutcome.verified) {
