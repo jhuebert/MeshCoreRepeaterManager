@@ -42,7 +42,9 @@ the project's app key, so upgrading an existing install keeps your data.
   [jhuebert/MeshCore](https://github.com/jhuebert/MeshCore). A stock repeater
   replies "this firmware does not speak the ota CLI" when you check it.
   nRF52 repeaters also need a one-time USB seed. Use the board's `-seed.zip`
-  and `nrf52_seed_install.py` from the release. A UF2 drag is not the
+  and `nrf52_seed_install.py` from the release; the
+  [seed install guide](https://github.com/jhuebert/MeshCore/blob/repeater-filter/OTA.md#installing-the-seed-usb-one-time)
+  covers the steps and the Linux serial port group. A UF2 drag is not the
   supported first-install path.
 - A **MeshCore companion** the app can reach: by Bluetooth on Android, macOS
   or Linux, or over your network (Wi-Fi or Ethernet) on any platform. Windows
@@ -301,7 +303,7 @@ a wrong file cannot be installed by mistake.
 | What you see | What it means |
 |---|---|
 | "This firmware does not speak the ota CLI" | The repeater is not running an update-enabled fork build. Flash one over USB/Wi-Fi first. |
-| "This repeater has no OTA update slot" | The repeater answers `ota status` but has no spare slot to stage into. Flash an OTA-enabled fork build over USB first. nRF52 boards also need the one-time seed: run `nrf52_seed_install.py` with the board's `-seed.zip` from the release. |
+| "This repeater has no OTA update slot" | The repeater answers `ota status` but has no spare slot to stage into. Flash an OTA-enabled fork build over USB first. nRF52 boards also need the one-time seed: run `nrf52_seed_install.py` with the board's `-seed.zip` from the release. See the [seed install guide](https://github.com/jhuebert/MeshCore/blob/repeater-filter/OTA.md#installing-the-seed-usb-one-time). |
 | "login rejected" | The password is wrong and this companion is not approved as an administrator. Try the password, or approve the companion on the repeater. |
 | "logged in, but not as admin" | The companion is approved only as a guest. Give it administrator rights on the repeater. |
 | "No saved route" | The companion does not know a path to the repeater. Set a direct path on the radio step, or use a private channel. |
