@@ -256,6 +256,25 @@ void main() {
     expect(find.text('Over the mesh'), findsOneWidget);
   });
 
+  testWidgets('a non-ESP32 fork repeater hides the WiFi paths', (tester) async {
+    _bigView(tester);
+    final app = _app();
+    const env = 't1000e_repeater_ota';
+    app.catalog = catalog([
+      release('v1.19.0', images: [asset(env, 'v1.19.0')]),
+    ]);
+    app.nodeInfo = nodeInfo(
+        targetId: targetIdForEnvironment(env),
+        slotSize: 393216,
+        features: otaFeatDelta | otaFeatApply | otaFeatBlockHash);
+    await tester.pumpWidget(wrap(app, const RadioSettingsScreen()));
+    await tester.pump();
+
+    expect(find.textContaining('Over WiFi'), findsNothing);
+    expect(find.text('Download on the repeater'), findsNothing);
+    expect(find.text('Over the mesh'), findsOneWidget);
+  });
+
   testWidgets('an observer sees one WiFi path and the online option',
       (tester) async {
     _bigView(tester);

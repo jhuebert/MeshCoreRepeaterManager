@@ -246,6 +246,35 @@ void main() {
     expect(app.wifiUploadSupported, isFalse);
   });
 
+  test('a non-ESP32 fork repeater does not offer WiFi', () async {
+    final app = await _appWithFlow({});
+    const env = 't1000e_repeater_ota';
+    app.catalog = catalog([
+      release('v1.19.0', images: [asset(env, 'v1.19.0')]),
+    ]);
+    app.nodeInfo = nodeInfo(
+        targetId: targetIdForEnvironment(env),
+        slotSize: 393216,
+        features: otaFeatDelta | otaFeatApply | otaFeatBlockHash);
+    expect(app.detectedBoard, env);
+    expect(app.wifiOpsSupported, isFalse);
+    expect(app.wifiUploadSupported, isFalse);
+  });
+
+  test('a stock T1000-E board is not treated as an ESP32 WiFi board', () async {
+    final app = await _appWithFlow({
+      'ota status': 'Unknown command',
+      'board': 'T1000-E',
+    });
+    app.catalog = catalog([
+      release('v1.19.0', images: [asset('t1000e_repeater_ota', 'v1.19.0')]),
+    ]);
+    await app.probe();
+    expect(app.wifiOnlyMode, isTrue);
+    expect(app.stockBoardEnvironment, isNull);
+    expect(app.wifiUploadSupported, isFalse);
+  });
+
   test('observer gating uses the feature bit and read-only WiFi facts',
       () async {
     final app = await _appWithFlow({

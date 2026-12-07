@@ -63,6 +63,10 @@ All notable changes to MeshCoreRepeaterManager are documented here. The format f
 - **Download on the repeater is hidden for a manually imported image.** That
   path asks the repeater to fetch a published release, so it is offered only
   for release images, not local `.bin` imports.
+- **WiFi options are hidden on non-ESP32 fork repeaters.** An OTA slot alone
+  is not proof of a WiFi radio; nRF52/STM32/RP2040 builds (including the
+  T1000-E) no longer offer the hotspot/page path, and the stock board matcher
+  excludes those environments.
 - **The selected firmware is highlighted consistently.** An imported image
   now shows the same check and highlight as a version row.
 - **Slow narrow presets and multi-hop routes now wait long enough.** Sign-in,

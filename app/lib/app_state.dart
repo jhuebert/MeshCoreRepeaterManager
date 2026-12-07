@@ -242,9 +242,16 @@ class AppState extends ChangeNotifier {
 
   /// A fork ESP32 has the dual-slot OTA engine. A stock repeater qualifies
   /// only when its `board` reply matches a known app-slot environment.
-  bool get wifiUploadSupported => wifiOnlyMode
-      ? stockBoardEnvironment != null
-      : (nodeInfo != null && nodeInfo!.slotSize > 0);
+  bool get wifiUploadSupported {
+    if (wifiOnlyMode) return stockBoardEnvironment != null;
+    final info = nodeInfo;
+    if (info == null || info.slotSize <= 0) return false;
+    final board = detectedBoard;
+    // An older fork build may predate the target-id handshake; keep the page
+    // path available when the board cannot be named.
+    if (board == null) return true;
+    return !isNonEsp32Environment(board);
+  }
 
   /// True when the fork serves LoRa OTA ops over WiFi. The app prefers this
   /// path and falls back to the stock update page otherwise.

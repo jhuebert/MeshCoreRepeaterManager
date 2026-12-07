@@ -10,7 +10,23 @@
 /// Known environments that are not ESP32 OTA targets. Some catalogs carry
 /// experimental images for other families; never infer WiFi support from
 /// those.
-const _nonEsp32Markers = <String>['nrf52', 'rp2040', 'stm32', 'espnow'];
+const _nonEsp32Markers = <String>[
+  'nrf',
+  'rp2040',
+  'stm32',
+  'espnow',
+  't1000e',
+  'rak',
+  't114',
+];
+
+/// True for a known non-ESP32 build environment. Used to keep the WiFi page
+/// path off nRF52/STM32/RP2040 fork nodes, which have an OTA slot but no
+/// WiFi radio.
+bool isNonEsp32Environment(String environment) {
+  final lower = environment.toLowerCase();
+  return _nonEsp32Markers.any(lower.contains);
+}
 
 String _normalize(String value) =>
     value.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '');
