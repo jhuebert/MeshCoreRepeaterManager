@@ -143,6 +143,13 @@ packages:
       relative: true
     source: path
     version: "0.1.0"
+  dfu_core:
+    dependency: "direct main"
+    description:
+      path: "../packages/dfu_core"
+      relative: true
+    source: path
+    version: "0.1.0"
   fake_async:
     dependency: transitive
     description:

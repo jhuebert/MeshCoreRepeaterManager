@@ -20,4 +20,17 @@ void main() {
     expect(esp32EnvironmentForBoard('RAK 4631', ['rak4631_nrf52']), isNull);
     expect(esp32EnvironmentForBoard('Xiao RP2040', ['xiao_rp2040']), isNull);
   });
+
+  test('identifies nRF52 environments and matches stock board replies', () {
+    expect(isNrf52Environment('xiao_nrf52_repeater'), isTrue);
+    expect(isNrf52Environment('rak4631_repeater_ota'), isTrue);
+    expect(isNrf52Environment('heltec_v3'), isFalse);
+    expect(isNrf52Environment('rak4631_repeater'), isFalse);
+    expect(
+        nrf52EnvironmentForBoard('RAK 4631', ['rak4631_repeater']), isNotNull);
+    expect(nrf52EnvironmentForBoard('heltec V3', ['heltec_v3']), isNull);
+    expect(nrf52EnvironmentForBoard('Unlisted board', ['rak4631_repeater']),
+        isNull);
+    expect(nrf52EnvironmentForBoard('', ['rak4631_repeater']), isNull);
+  });
 }

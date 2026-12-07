@@ -28,8 +28,10 @@ class _VerifyScreenState extends State<VerifyScreen> {
     super.initState();
     // A stock WiFi upload reboots the repeater itself. Verification already
     // happened on Transfer, so there is no apply step to run here. The WiFi
-    // ops path stages and waits for the same commit as LoRa.
+    // ops path stages and waits for the same commit as LoRa. DFU boots into
+    // the new image on its own too.
     final app = context.read<AppState>();
+    if (app.otaMethod == OtaMethod.dfu) return;
     if (app.otaMethod == OtaMethod.wifi && !app.wifiOpsActive) return;
     WidgetsBinding.instance.addPostFrameCallback((_) => _apply());
   }
@@ -75,6 +77,10 @@ class _VerifyScreenState extends State<VerifyScreen> {
     final matched = app.verifyMatched;
     final partial = app.verificationLevel == VerificationLevel.versionOnly;
     final wifiUpload = app.otaMethod == OtaMethod.wifi && !app.wifiOpsActive;
+    // Plain DFU replaced the old image outright. Only a seeded DFU that
+    // landed on an OTA build kept a spare slot to roll back to.
+    final dfuPlain =
+        app.otaMethod == OtaMethod.dfu && !app.dfuRollbackAvailable;
     final stagedNotApplied =
         app.applyOutcome == ApplyOutcome.stagedNotApplied && !matched;
 
@@ -177,7 +183,7 @@ class _VerifyScreenState extends State<VerifyScreen> {
             ),
           ],
           const SizedBox(height: 10),
-          if (!wifiUpload)
+          if (!wifiUpload && !dfuPlain)
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 12),
               child: OutlinedButton.icon(

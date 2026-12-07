@@ -374,4 +374,27 @@ void main() {
         .widget<FilledButton>(find.widgetWithText(FilledButton, 'Review'));
     expect(review.onPressed, isNotNull);
   });
+
+  testWidgets('an nRF52 repeater sees the Bluetooth DFU option',
+      (tester) async {
+    _bigView(tester);
+    final app = _app();
+    app.catalog = catalog([
+      release('v1.19.0', images: [asset('rak4631_repeater_ota', 'v1.19.0')]),
+    ]);
+    app.nodeInfo =
+        nodeInfo(targetId: targetIdForEnvironment('rak4631_repeater_ota'));
+    await tester.pumpWidget(wrap(app, const RadioSettingsScreen()));
+    await tester.pump();
+
+    expect(find.text('Over Bluetooth DFU'), findsOneWidget);
+    expect(find.textContaining('nRF52 only'), findsOneWidget);
+    await tester.tap(find.text('Over Bluetooth DFU'));
+    await tester.pump();
+    expect(find.textContaining('The radio plan below does not apply'),
+        findsOneWidget);
+    await tester.tap(find.text('Review'));
+    await tester.pumpAndSettle();
+    expect(app.otaMethod, OtaMethod.dfu);
+  });
 }

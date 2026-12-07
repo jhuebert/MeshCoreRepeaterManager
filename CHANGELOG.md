@@ -35,6 +35,18 @@ All notable changes to MeshCoreRepeaterManager are documented here. The format f
   the system confirm dialog instead of asking for manual settings steps; on
   desktop it tries the platform network tool, and anywhere else it falls
   back to manual join.
+- **Bluetooth DFU onboarding for nRF52 repeaters.** Any nRF52 repeater,
+  stock or fork, can be brought onto the fork by following the same
+  wizard. A node reporting an unsupported or missing `ota status` gets the
+  plain image, while a seeded node installs the matching OTA build so
+  LoRa OTA survives. The app requests DFU mode over the companion link and
+  scans for `DfuTarg` for the transfer; where the link cannot enter DFU
+  mode it asks you to hold BOOT, tap reset, and tap Retry. The transfer
+  resumes from the bootloader's acknowledged offset when the link drops.
+  A plain DFU has no verified spare slot, so it reports a version match
+  and hides roll back. The one-time Stage0 seed stays USB only, and
+  platforms without a DFU path fall back to the Nordic DFU app with a
+  manual prompt.
 
 ### Fixed
 

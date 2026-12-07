@@ -153,6 +153,16 @@ First choose how the update reaches the repeater:
   fetches the selected release itself using its version and SHA-256, verifies
   it, and waits for the same Commit update step as a mesh transfer. No upload
   from this device is needed.
+- **Over Bluetooth DFU** is offered on nRF52 repeaters. Any nRF52 repeater,
+  stock or fork, can be brought onto the fork this way. A node reporting an
+  unsupported or missing `ota status` gets the plain image, while a seeded
+  node installs the matching OTA build so LoRa OTA survives. The app asks the
+  repeater to enter DFU mode over the companion link and scans for `DfuTarg`
+  for the transfer; if the link cannot enter DFU mode it asks you to hold
+  BOOT, tap reset, and tap Retry. Only the Android BLE path is implemented;
+  anywhere else it falls back to the Nordic DFU app with a manual prompt. A
+  plain DFU reports a version match and has no roll back. The one-time
+  Stage0 seed stays USB only.
 
 A firmware transfer over the mesh uses a lot of airtime, so choose where it runs:
 

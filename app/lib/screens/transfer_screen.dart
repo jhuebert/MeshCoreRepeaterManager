@@ -127,9 +127,11 @@ class _TransferScreenState extends State<TransferScreen> {
         ? 1.0
         : method == OtaMethod.wifi
             ? app.wifiProgress
-            : method == OtaMethod.onlineFetch && net != null && net.size > 0
-                ? (net.received / net.size).clamp(0.0, 1.0)
-                : (progress?.fraction ?? 0.0);
+            : method == OtaMethod.dfu
+                ? app.dfuProgress
+                : method == OtaMethod.onlineFetch && net != null && net.size > 0
+                    ? (net.received / net.size).clamp(0.0, 1.0)
+                    : (progress?.fraction ?? 0.0);
     final totalBytes = app.remoteDiff?.literalBytes ??
         app.selectedImage?.length ??
         progress?.literalBytesSent ??
@@ -308,6 +310,35 @@ class _TransferScreenState extends State<TransferScreen> {
             ),
           ],
           if (_error != null) ErrorBanner(_error!),
+          if (app.dfuNeedsButton && method == OtaMethod.dfu) ...[
+            Card(
+              margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              child: Padding(
+                padding: const EdgeInsets.all(14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: const [
+                        Icon(Icons.bluetooth_searching, color: OtaTheme.warn),
+                        SizedBox(width: 10),
+                        Text('DFU mode needed',
+                            style: TextStyle(
+                                fontSize: 16, fontWeight: FontWeight.w700)),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      'Hold BOOT, tap reset, then tap Retry. The app scans for '
+                      'DfuTarg and transfers the image.',
+                      style: TextStyle(
+                          color: OtaTheme.textMuted, fontSize: 12, height: 1.5),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
           if (phase == UpdatePhase.failed && method == OtaMethod.lora)
             Padding(
               padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
@@ -403,6 +434,17 @@ class _TransferScreenState extends State<TransferScreen> {
             activeAt: UpdatePhase.readyToApply),
       ];
     }
+    if (app.otaMethod == OtaMethod.dfu) {
+      return [
+        row('Enter DFU mode', UpdatePhase.staging,
+            activeAt: UpdatePhase.staging),
+        row('Transfer over Bluetooth', UpdatePhase.verifying,
+            activeAt: UpdatePhase.transferring,
+            value: phase == UpdatePhase.transferring ? fraction : null),
+        row('Confirm the new firmware', UpdatePhase.done,
+            activeAt: UpdatePhase.verifying),
+      ];
+    }
     return [
       row('Compare with repeater', UpdatePhase.comparing,
           activeAt: UpdatePhase.comparing),
@@ -445,6 +487,23 @@ class _TransferScreenState extends State<TransferScreen> {
             '${formatBytes(net.size)}';
       }
       return 'Preparing the download on the repeater…';
+    }
+    if (app.otaMethod == OtaMethod.dfu) {
+      if (app.dfuNeedsButton) {
+        return app.dfuProblem ?? 'Put the repeater in DFU mode, then retry.';
+      }
+      if (app.dfuPreflight) {
+        return app.dfuProblem ?? 'DFU is not ready, then retry.';
+      }
+      if (phase == UpdatePhase.verifying) {
+        return 'Waiting for the repeater to come back…';
+      }
+      if (phase == UpdatePhase.transferring) {
+        final size = app.selectedImage?.length ?? 0;
+        return '${(fraction * 100).round()}% sent · '
+            '${formatBytes((size * fraction).round())} of ${formatBytes(size)}';
+      }
+      return 'Getting ready…';
     }
     if (progress == null) return 'Getting ready…';
     return '${formatBytes(progress.literalBytesSent)} / '
