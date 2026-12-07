@@ -15,6 +15,9 @@
         android:maxSdkVersion="30"/>
     <!-- Repeater hotspot join (system confirm). Location covers older Android. -->
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE"/>
+    <!-- The local-only WifiNetworkSpecifier request must be allowed to
+         change network state; without it requestNetwork throws SecurityException. -->
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE"/>
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
     <uses-permission
         android:name="android.permission.NEARBY_WIFI_DEVICES"

@@ -11,6 +11,7 @@ import android.net.wifi.WifiNetworkSpecifier
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import android.view.WindowManager
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -22,6 +23,10 @@ class MainActivity : FlutterActivity() {
   private var wifiCallback: ConnectivityManager.NetworkCallback? = null
   private var pendingHotspot: Pair<String, MethodChannel.Result>? = null
   private val permissionRequestCode = 4123
+
+  private companion object {
+    const val wifiLogTag = "MeshCoreWifi"
+  }
 
   override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
     super.configureFlutterEngine(flutterEngine)
@@ -63,6 +68,7 @@ class MainActivity : FlutterActivity() {
     // across the system prompt and continue into the network dialog once it is
     // granted, so a first attempt does not fail with a misleading refusal.
     if (!hasWifiPermission()) {
+      Log.i(wifiLogTag, "requesting nearby-devices permission")
       pendingHotspot = ssid to result
       ActivityCompat.requestPermissions(
         this, arrayOf(wifiPermission()), permissionRequestCode
@@ -79,7 +85,16 @@ class MainActivity : FlutterActivity() {
       val connectivity =
         getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
       // Drop any prior request so a stale network cannot shadow the new one.
-      wifiCallback?.let { connectivity.unregisterNetworkCallback(it) }
+      // A finished request can already be unregistered by the system; that is
+      // not a reason to fail this fresh join.
+      wifiCallback?.let {
+        try {
+          connectivity.unregisterNetworkCallback(it)
+        } catch (_: IllegalArgumentException) {
+          // Already gone.
+        }
+      }
+      wifiCallback = null
       val callback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
           connectivity.bindProcessToNetwork(network)
@@ -89,6 +104,8 @@ class MainActivity : FlutterActivity() {
         }
 
         override fun onUnavailable() {
+          wifiCallback = null
+          Log.w(wifiLogTag, "hotspot request unavailable")
           Handler(Looper.getMainLooper()).post {
             result.success("unavailable")
           }
@@ -96,9 +113,14 @@ class MainActivity : FlutterActivity() {
       }
       wifiCallback = callback
       connectivity.requestNetwork(request, callback, 30000)
-    } catch (_: SecurityException) {
+    } catch (e: SecurityException) {
+      Log.e(wifiLogTag, "hotspot join security failure", e)
       result.success("denied")
-    } catch (_: IllegalStateException) {
+    } catch (e: IllegalArgumentException) {
+      Log.e(wifiLogTag, "hotspot join request rejected", e)
+      result.success("unavailable")
+    } catch (e: IllegalStateException) {
+      Log.e(wifiLogTag, "hotspot join state failure", e)
       result.success("unavailable")
     }
   }
@@ -126,8 +148,10 @@ class MainActivity : FlutterActivity() {
     if (grantResults.isNotEmpty() &&
       grantResults[0] == PackageManager.PERMISSION_GRANTED
     ) {
+      Log.i(wifiLogTag, "nearby-devices permission granted")
       joinHotspot(pending.first, pending.second)
     } else {
+      Log.w(wifiLogTag, "nearby-devices permission denied")
       pending.second.success("denied")
     }
   }
