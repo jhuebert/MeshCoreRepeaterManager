@@ -3,3 +3,4 @@
 library;
 
 export 'src/client.dart';
+export 'src/ops_client.dart';

@@ -1,5 +1,7 @@
 import 'dart:io';
 
+import 'package:flutter/services.dart';
+
 /// Outcome of an attempted programmatic join. A denial or missing platform
 /// support means the operator must join in system settings; it is never a
 /// silent failure of the upload itself.
@@ -73,6 +75,44 @@ class PlatformWifiConnector implements WifiConnector {
       return ('networksetup', ['-setairportnetwork', 'en0', ssid]);
     }
     return ('netsh', ['wlan', 'connect', 'name="$ssid"']);
+  }
+}
+
+/// Joins the repeater hotspot through the platform. On Android this is the
+/// system network specifier: the OS shows one confirm dialog for the operator
+/// and binds this process to the local network for the transfer.
+class AndroidWifiConnector implements WifiConnector {
+  AndroidWifiConnector({
+    MethodChannel? channel,
+    bool? isAndroid,
+  })  : _channel = channel ?? const MethodChannel(_channelName),
+        _isAndroid = isAndroid ?? Platform.isAndroid;
+
+  static const _channelName = 'org.huebert.meshcorepeatermanager/wifi';
+  final MethodChannel _channel;
+  final bool _isAndroid;
+
+  @override
+  Future<bool> get supported async => _isAndroid;
+
+  @override
+  Future<WifiJoinResult> join(String ssid) async {
+    if (ssid.trim().isEmpty || !_isAndroid) {
+      return WifiJoinResult.unavailable;
+    }
+    try {
+      final result =
+          await _channel.invokeMethod<String>('join', {'ssid': ssid});
+      return switch (result) {
+        'joined' => WifiJoinResult.joined,
+        'denied' => WifiJoinResult.denied,
+        _ => WifiJoinResult.unavailable,
+      };
+    } on MissingPluginException {
+      return WifiJoinResult.unavailable;
+    } on PlatformException {
+      return WifiJoinResult.denied;
+    }
   }
 }
 

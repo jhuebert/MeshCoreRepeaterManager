@@ -131,13 +131,17 @@ First choose how the update reaches the repeater:
 
 - **Over the mesh** sends the image on the channel you choose below. This is
   the default and needs no WiFi.
-- **Over WiFi** uses the repeater's built-in update page. The app decides from
-  read-only answers whether the page will be on a `MeshCore-OTA` hotspot or on
-  the repeater's own WiFi network. Only one of those is offered at a time. On
-  Android, join a hotspot in your device settings; on desktop the app tries to
-  join it for you. This works on ESP32 repeaters, including stock firmware, and
-  is a quick way to install the fork on a repeater you can reach over WiFi.
-  The page has no password, so use it only on a network you trust.
+- **Over WiFi** uses the repeater's WiFi. The app decides from read-only
+  answers whether it will be on a `MeshCore-OTA` hotspot or on the repeater's
+  own WiFi network. Only one of those is offered at a time. Recent fork
+  firmware sends the same verified op stream as over the mesh, with resume
+  and a Commit step, and the app prefers that automatically. Older firmware
+  and stock repeaters use the built-in update page as a fallback. On Android
+  the app shows one system dialog to join the hotspot instead of manual
+  settings steps; on desktop it tries to join for you. This works on ESP32
+  repeaters, including stock firmware, and is a quick way to install the fork
+  on a repeater you can reach over WiFi. There is no password, so use it only
+  on a network you trust.
 - **Download on the repeater** is offered on observer builds. The repeater
   fetches the selected release itself using its version and SHA-256, verifies
   it, and waits for the same Commit update step as a mesh transfer. No upload

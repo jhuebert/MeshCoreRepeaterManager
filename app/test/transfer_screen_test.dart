@@ -353,4 +353,38 @@ void main() {
     await tester.tap(find.text('See verification'));
     await tester.pump();
   });
+
+  testWidgets('WiFi ops steps show the commit path', (tester) async {
+    _bigView(tester);
+    final app = _app();
+    app.otaMethod = OtaMethod.wifi;
+    app.nodeInfo = nodeInfo(
+      features: otaFeatDelta | otaFeatApply | otaFeatBlockHash | otaFeatWifiOta,
+    );
+    app.updatePhase = UpdatePhase.transferring;
+    app.wifiProgress = 0.5;
+
+    await tester.pumpWidget(wrap(app, const TransferScreen()));
+    await tester.pump();
+
+    expect(find.text('Transfer over WiFi'), findsOneWidget);
+    expect(find.textContaining('uploaded'), findsOneWidget);
+  });
+
+  testWidgets('WiFi ops ready shows verified commit', (tester) async {
+    _bigView(tester);
+    final app = _app();
+    app.otaMethod = OtaMethod.wifi;
+    app.nodeInfo = nodeInfo(
+      features: otaFeatDelta | otaFeatApply | otaFeatBlockHash | otaFeatWifiOta,
+    );
+    app.updatePhase = UpdatePhase.readyToApply;
+
+    await tester.pumpWidget(wrap(app, const TransferScreen()));
+    await tester.pump();
+
+    expect(find.text('Commit update'), findsOneWidget);
+    expect(
+        find.text('Verified. Commit the update when ready.'), findsOneWidget);
+  });
 }

@@ -82,7 +82,10 @@ an observer repeater. WiFi modes are mutually exclusive and are decided from
 read-only facts before `start ota` is sent, so the sign-in probe never opens a
 web server. A stock ESP32 repeater can take a WiFi hotspot update after a
 fallback sign-in that skips the OTA handshake; its result is a version match,
-not a hash match. Observer downloads use `ota fetch ver/sha/start` and `ota
+not a hash match. When a fork repeater advertises `OTA_FEAT_WIFI_OTA`,
+the app prefers the same LoRa op stream over WiFi HTTP (one window per POST
+to the port 8080 server) and falls back to the update page when the feature
+is missing. Observer downloads use `ota fetch ver/sha/start` and `ota
 net`, then converge on the same `ota apply` commit as LoRa. The large
 repeater-management branch is reference work only; this line of work copies
 just the small WiFi helpers from it.

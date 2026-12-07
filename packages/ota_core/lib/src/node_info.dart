@@ -45,6 +45,10 @@ const otaFeatPing = 0x00000020;
 /// ESP32 observer builds set it (fork's `OTA_FEAT_ONLINE_FETCH`).
 const otaFeatOnlineFetch = 0x00000040;
 
+/// `features` bit: the node serves LoRa OTA ops over WiFi HTTP. Only ESP32
+/// fork builds set it (fork's `OTA_FEAT_WIFI_OTA`).
+const otaFeatWifiOta = 0x00000080;
+
 /// Field offsets of the frozen identity block shared with OP_STATUS_REPORT.
 const infoWireVerOff = 0;
 const infoTargetOff = 1;
@@ -100,6 +104,7 @@ class OtaNodeInfo {
   bool get supportsStatus => features & otaFeatStatus != 0;
   bool get supportsPing => features & otaFeatPing != 0;
   bool get supportsOnlineFetch => features & otaFeatOnlineFetch != 0;
+  bool get supportsWifiOta => features & otaFeatWifiOta != 0;
 }
 
 /// `OP_INFO` query frame.

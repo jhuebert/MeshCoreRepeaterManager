@@ -369,6 +369,18 @@ class _TransferScreenState extends State<TransferScreen> {
           value: value,
         );
     if (app.otaMethod == OtaMethod.wifi) {
+      if (app.wifiOpsSupported) {
+        return [
+          row('Open update connection', UpdatePhase.staging,
+              activeAt: UpdatePhase.staging),
+          row('Transfer over WiFi', UpdatePhase.readyToApply,
+              activeAt: UpdatePhase.transferring,
+              value: phase == UpdatePhase.transferring ? fraction : null),
+          row('Verify the image', UpdatePhase.readyToApply),
+          row('Commit update', UpdatePhase.done,
+              activeAt: UpdatePhase.readyToApply),
+        ];
+      }
       return [
         row('Open update page', UpdatePhase.staging,
             activeAt: UpdatePhase.staging),
@@ -412,6 +424,9 @@ class _TransferScreenState extends State<TransferScreen> {
     if (app.otaMethod == OtaMethod.wifi) {
       if (app.wifiPreflight) {
         return app.wifiProblem ?? 'Connect to the update page, then retry.';
+      }
+      if (app.wifiOpsSupported && phase == UpdatePhase.readyToApply) {
+        return 'Verified. Commit the update when ready.';
       }
       if (phase == UpdatePhase.verifying) {
         return 'Waiting for the repeater to come back…';

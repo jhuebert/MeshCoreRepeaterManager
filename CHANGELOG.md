@@ -24,6 +24,15 @@ All notable changes to MeshCoreRepeaterManager are documented here. The format f
   an image hash, so a WiFi update to a stock repeater reports a version match
   and says plainly that the hash is unavailable. Roll back is hidden for WiFi
   uploads because there is no verified spare slot.
+- **Fork WiFi updates reuse the LoRa OTA pipeline.** When a fork repeater
+  advertises WiFi OTA ops, the app prefers the verified LoRa op stream over
+  WiFi (stage, transfer, verify, Commit) over the stock update page. The
+  stock page stays as the fallback for older firmware and for stock
+  repeaters, and the transfer resumes from the firmware watermark when the
+  link drops. On Android the app joins the `MeshCore-OTA` hotspot through
+  the system confirm dialog instead of asking for manual settings steps; on
+  desktop it tries the platform network tool, and anywhere else it falls
+  back to manual join.
 
 ## [1.2.0] - 2026-12-05
 

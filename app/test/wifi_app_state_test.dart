@@ -9,6 +9,7 @@ import 'package:http/http.dart' as http;
 import 'package:mesh_protocol/mesh_protocol.dart';
 import 'package:meshcore_repeater_manager/app_state.dart';
 import 'package:meshcore_repeater_manager/services/board_family.dart';
+import 'package:meshcore_repeater_manager/services/update_flow.dart';
 import 'package:meshcore_repeater_manager/services/wifi_connector.dart';
 import 'package:meshcore_repeater_manager/services/wifi_status.dart';
 import 'package:ota_core/ota_core.dart';
@@ -99,6 +100,43 @@ Future<void> _selectImage(AppState app, String env, String version) async {
 
 String _sha16(Uint8List bytes) =>
     bytesToHex(AppState.sha256List(bytes).sublist(0, 8));
+
+class _FakeOpsHttp extends http.BaseClient {
+  final String statusLine;
+  int opsCalls = 0;
+
+  _FakeOpsHttp(this.statusLine);
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    final path = request.url.path;
+    if (request.method == 'GET' && path == '/ota/status') {
+      return http.StreamedResponse(Stream.value(utf8.encode(statusLine)), 200);
+    }
+    if (request.method == 'POST' && path == '/ota/stage') {
+      return http.StreamedResponse(
+        Stream.value(
+            utf8.encode('OK - staging armed (size=16) token=deadbeef')),
+        200,
+      );
+    }
+    if (request.method == 'POST' && path == '/ota/ops') {
+      opsCalls++;
+      return http.StreamedResponse(
+        Stream.value(utf8.encode('next=3\n$statusLine')),
+        200,
+      );
+    }
+    return http.StreamedResponse(Stream.value(utf8.encode('OK')), 200);
+  }
+}
+
+class _Fake404Http extends http.BaseClient {
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    return http.StreamedResponse(Stream.value(utf8.encode('not found')), 404);
+  }
+}
 
 void main() {
   test('a stock repeater falls back to WiFi only when its board is known',
@@ -279,5 +317,141 @@ void main() {
     expect(app.wifiOtaUrl, Uri.parse('http://192.168.4.1/update'));
     app.setOtaMethod(OtaMethod.lora);
     expect(app.wifiOtaUrl, isNull);
+  });
+
+  test('WiFi ops is preferred when the fork advertises it', () async {
+    final app = await _appWithFlow({});
+    app.nodeInfo = nodeInfo(
+      targetId: targetIdForEnvironment('xiao_s3_wio'),
+      features: otaFeatDelta | otaFeatApply | otaFeatWifiOta,
+    );
+    expect(app.wifiOpsSupported, isTrue);
+    expect(app.wifiOpsActive, isFalse);
+  });
+
+  test('WiFi ops transfer reaches ready and waits for commit', () async {
+    const version = 'v1.18.0-r4';
+    final prefix = _sha16(Uint8List.fromList('a firmware image'.codeUnits));
+    final app = await _appWithFlow({
+      'start ota': 'Started: http://192.168.4.1/update',
+    });
+    app.nodeInfo = nodeInfo(
+      targetId: targetIdForEnvironment('xiao_s3_wio'),
+      features: otaFeatDelta | otaFeatApply | otaFeatWifiOta,
+    );
+    await _selectImage(app, 'xiao_s3_wio', version);
+    app.setOtaMethod(OtaMethod.wifi);
+    app.wifiConnectorFactory = FakeWifiConnector();
+    app.wifiClientFactory =
+        WifiOtaClient(client: _FakeHttp('{"id":"Roof","hardware":"ESP32"}'));
+    final readyLine =
+        'running=$version sha=$prefix state=ready size=16 off=16 err=0';
+    app.wifiOpsClientFactory =
+        WifiOtaOpsClient(client: _FakeOpsHttp(readyLine));
+
+    await app.runUpdate(version: version);
+    expect(app.updatePhase, UpdatePhase.readyToApply);
+    expect(app.wifiOpsActive, isTrue);
+    expect(app.wifiProgress, 1.0);
+  });
+
+  test('WiFi ops reports a staged verification error', () async {
+    const version = 'v1.18.0-r4';
+    final prefix = _sha16(Uint8List.fromList('a firmware image'.codeUnits));
+    final app = await _appWithFlow({
+      'start ota': 'Started: http://192.168.4.1/update',
+    });
+    app.nodeInfo = nodeInfo(
+      targetId: targetIdForEnvironment('xiao_s3_wio'),
+      features: otaFeatDelta | otaFeatApply | otaFeatWifiOta,
+    );
+    await _selectImage(app, 'xiao_s3_wio', version);
+    app.setOtaMethod(OtaMethod.wifi);
+    app.wifiConnectorFactory = FakeWifiConnector();
+    app.wifiClientFactory =
+        WifiOtaClient(client: _FakeHttp('{"id":"Roof","hardware":"ESP32"}'));
+    final errLine =
+        'running=$version sha=$prefix state=error size=16 off=16 err=4';
+    app.wifiOpsClientFactory = WifiOtaOpsClient(client: _FakeOpsHttp(errLine));
+
+    expect(() => app.runUpdate(version: version),
+        throwsA(isA<UpdateFlowException>()));
+    try {
+      await app.runUpdate(version: version);
+    } catch (_) {}
+    expect(app.wifiOpsActive, isFalse);
+    expect(app.updatePhase, isNot(UpdatePhase.readyToApply));
+  });
+
+  test('WiFi ops falls back to the update page when the feature is missing',
+      () async {
+    const version = 'v1.18.0-r4';
+    final prefix = _sha16(Uint8List.fromList('a firmware image'.codeUnits));
+    final app = await _appWithFlow({
+      'start ota': 'Started: http://192.168.4.1/update',
+      'ota status':
+          'running=$version sha=$prefix state=idle size=0 off=0 err=0',
+      'ver': '$version (Build: today)',
+    });
+    app.nodeInfo = nodeInfo();
+    await _selectImage(app, 'xiao_s3_wio', version);
+    app.setOtaMethod(OtaMethod.wifi);
+    app.wifiConnectorFactory = FakeWifiConnector();
+    app.wifiClientFactory =
+        WifiOtaClient(client: _FakeHttp('{"id":"Roof","hardware":"ESP32"}'));
+    app.wifiOpsClientFactory = WifiOtaOpsClient(client: _FakeOpsHttp(''));
+
+    await app.runUpdate(version: version);
+    expect(app.updatePhase, UpdatePhase.done);
+    expect(app.wifiOpsActive, isFalse);
+  });
+
+  test('WiFi ops 404 before stage falls back to the update page', () async {
+    const version = 'v1.18.0-r4';
+    final prefix = _sha16(Uint8List.fromList('a firmware image'.codeUnits));
+    final app = await _appWithFlow({
+      'start ota': 'Started: http://192.168.4.1/update',
+      'ota status':
+          'running=$version sha=$prefix state=idle size=0 off=0 err=0',
+      'ver': '$version (Build: today)',
+    });
+    app.nodeInfo = nodeInfo(
+      targetId: targetIdForEnvironment('xiao_s3_wio'),
+      features: otaFeatDelta | otaFeatApply | otaFeatWifiOta,
+    );
+    await _selectImage(app, 'xiao_s3_wio', version);
+    app.setOtaMethod(OtaMethod.wifi);
+    app.wifiConnectorFactory = FakeWifiConnector();
+    app.wifiClientFactory =
+        WifiOtaClient(client: _FakeHttp('{"id":"Roof","hardware":"ESP32"}'));
+    app.wifiOpsClientFactory = WifiOtaOpsClient(client: _Fake404Http());
+
+    await app.runUpdate(version: version);
+    expect(app.updatePhase, UpdatePhase.done);
+    expect(app.wifiOpsActive, isFalse);
+  });
+
+  test('WiFi ops refuses an image larger than the slot', () async {
+    const version = 'v1.18.0-r4';
+    final app = await _appWithFlow({
+      'start ota': 'Started: http://192.168.4.1/update',
+    });
+    app.nodeInfo = nodeInfo(
+      targetId: targetIdForEnvironment('xiao_s3_wio'),
+      slotSize: 4,
+      features: otaFeatDelta | otaFeatApply | otaFeatWifiOta,
+    );
+    await _selectImage(app, 'xiao_s3_wio', version);
+    app.setOtaMethod(OtaMethod.wifi);
+    app.wifiConnectorFactory = FakeWifiConnector();
+    app.wifiClientFactory =
+        WifiOtaClient(client: _FakeHttp('{"id":"Roof","hardware":"ESP32"}'));
+    app.wifiOpsClientFactory = WifiOtaOpsClient(client: _FakeOpsHttp(''));
+
+    expect(() => app.runUpdate(version: version),
+        throwsA(isA<UpdateFlowException>()));
+    try {
+      await app.runUpdate(version: version);
+    } catch (_) {}
   });
 }

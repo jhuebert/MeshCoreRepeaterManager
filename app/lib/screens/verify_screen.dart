@@ -26,10 +26,11 @@ class _VerifyScreenState extends State<VerifyScreen> {
   @override
   void initState() {
     super.initState();
-    // A WiFi upload reboots the repeater itself. Verification already happened
-    // on Transfer, so there is no apply step to run here.
-    final method = context.read<AppState>().otaMethod;
-    if (method == OtaMethod.wifi) return;
+    // A stock WiFi upload reboots the repeater itself. Verification already
+    // happened on Transfer, so there is no apply step to run here. The WiFi
+    // ops path stages and waits for the same commit as LoRa.
+    final app = context.read<AppState>();
+    if (app.otaMethod == OtaMethod.wifi && !app.wifiOpsActive) return;
     WidgetsBinding.instance.addPostFrameCallback((_) => _apply());
   }
 
@@ -73,7 +74,7 @@ class _VerifyScreenState extends State<VerifyScreen> {
     final phase = app.updatePhase;
     final matched = app.verifyMatched;
     final partial = app.verificationLevel == VerificationLevel.versionOnly;
-    final wifiUpload = app.otaMethod == OtaMethod.wifi;
+    final wifiUpload = app.otaMethod == OtaMethod.wifi && !app.wifiOpsActive;
     final stagedNotApplied =
         app.applyOutcome == ApplyOutcome.stagedNotApplied && !matched;
 
