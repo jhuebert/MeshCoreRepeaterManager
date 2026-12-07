@@ -12,6 +12,11 @@ abstract class WifiConnector {
   Future<WifiJoinResult> join(String ssid);
 }
 
+/// The SSID and fixed gateway of the hotspot `start ota` opens when the
+/// repeater has no usable station connection.
+const wifiHotspotSsid = 'MeshCore-OTA';
+const wifiHotspotHost = '192.168.4.1';
+
 /// Always falls back to manual join. Used when the OS offers no supported
 /// programmatic path (notably mobile platforms).
 class ManualWifiConnector implements WifiConnector {

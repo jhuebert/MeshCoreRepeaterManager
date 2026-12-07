@@ -327,6 +327,35 @@ void main() {
     expect(app.wifiOtaUrl, Uri.parse('http://192.168.4.1/update'));
   });
 
+  test('a stored network that fell back to the hotspot still joins it',
+      () async {
+    const version = 'v1.18.0-r4';
+    final prefix = _sha16(Uint8List.fromList('a firmware image'.codeUnits));
+    final app = await _appWithFlow({
+      'start ota': 'Started: http://192.168.4.1/update',
+      'ota status':
+          'running=$version sha=$prefix state=idle size=0 off=0 err=0',
+      'ver': '$version (Build: today)',
+    });
+    // Read-only facts say LAN, but start ota answered from the fixed hotspot
+    // gateway, so the app must join MeshCore-OTA anyway.
+    app.nodeInfo =
+        nodeInfo(features: otaFeatDelta | otaFeatApply | otaFeatOnlineFetch);
+    app.wifiLink = WifiLinkState.connected;
+    await _selectImage(app, 'xiao_s3_wio', version);
+    app.setOtaMethod(OtaMethod.wifi);
+    expect(app.wifiMode, WifiUploadMode.lan);
+    final connector = FakeWifiConnector();
+    app.wifiConnectorFactory = connector;
+    app.wifiClientFactory = WifiOtaClient(
+        client:
+            _FakeHttp('{"id":"Roof","hardware":"ESP32"}', failFirstGet: true));
+
+    await app.runUpdate(version: version);
+    expect(connector.joined, [wifiHotspotSsid]);
+    expect(app.updatePhase, UpdatePhase.done);
+  });
+
   test('a stock WiFi update proves only the version, not the image hash',
       () async {
     const version = 'v1.18.0-r4';

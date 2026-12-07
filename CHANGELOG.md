@@ -46,6 +46,10 @@ All notable changes to MeshCoreRepeaterManager are documented here. The format f
   replying.** Once the image is sent, the lost reply is treated as an unknown
   outcome and the version and hash read after the reboot decide success, so a
   completed update is not reported as an error.
+- **The hotspot path is chosen from the address the repeater returns.** A
+  repeater with stored WiFi credentials that falls back to its `MeshCore-OTA`
+  hotspot is now recognized and joined, and a `(not set)` SSID reply is no
+  longer mistaken for a configured network.
 - **Slow narrow presets and multi-hop routes now wait long enough.** Sign-in,
   the capability check, the image comparison, and the transfer derive their
   timeouts and spacing from the radio airtime and the stored route's hop

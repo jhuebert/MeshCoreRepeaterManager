@@ -22,7 +22,10 @@ WifiLinkState parseWifiStatus(String? reply) {
 /// never read by the app.
 String? parseWifiSsid(String? reply) {
   if (reply == null) return null;
-  final value = reply.trim();
-  if (value.isEmpty || value.toLowerCase() == 'not set') return null;
+  var value = reply.trim();
+  // CLI replies may keep the prompt prefix (`> FA5` / `> (not set)`).
+  if (value.startsWith('>')) value = value.substring(1).trim();
+  final lower = value.toLowerCase();
+  if (value.isEmpty || lower == 'not set' || lower == '(not set)') return null;
   return value;
 }

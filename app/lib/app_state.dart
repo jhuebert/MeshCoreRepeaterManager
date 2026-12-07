@@ -1558,14 +1558,17 @@ class AppState extends ChangeNotifier {
       // to join it; never switch to the other path behind their back.
       wifiPreflight = true;
       String? instruction;
-      if (wifiMode == WifiUploadMode.hotspot) {
+      // The started URL is the authority: a node with stored credentials can
+      // still fail over to its hotspot, and the fixed AP gateway is how that
+      // fallback is recognized.
+      if (wifiMode == WifiUploadMode.hotspot || url.host == wifiHotspotHost) {
         final connector = wifiConnectorFactory ??
             (Platform.isAndroid
                 ? AndroidWifiConnector()
                 : Platform.isIOS
                     ? const ManualWifiConnector()
                     : PlatformWifiConnector());
-        final joined = await connector.join('MeshCore-OTA');
+        final joined = await connector.join(wifiHotspotSsid);
         if (joined == WifiJoinResult.joined) {
           await reconnect();
           try {

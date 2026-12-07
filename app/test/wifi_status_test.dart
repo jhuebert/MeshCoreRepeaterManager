@@ -25,6 +25,9 @@ void main() {
   test('the SSID read never treats "not set" as a network', () {
     expect(parseWifiSsid('My Network'), 'My Network');
     expect(parseWifiSsid('not set'), isNull);
+    expect(parseWifiSsid('(not set)'), isNull);
+    expect(parseWifiSsid('> (not set)'), isNull);
+    expect(parseWifiSsid('> My Network'), 'My Network');
     expect(parseWifiSsid(''), isNull);
     expect(parseWifiSsid(null), isNull);
   });
