@@ -652,18 +652,23 @@ class AppState extends ChangeNotifier {
 
   /// Timing for the live-mesh path to [t]: companion preset (the same mesh
   /// as the node for a live transfer) plus the stored DIRECT hop count.
-  /// Off-mesh plans are zero-hop by definition.
+  ///
+  /// An armed off-mesh plan is zero-hop on the plan preset, but only once
+  /// the radios have actually moved (`_radioMoved`); before arming (probe,
+  /// resume checks) the live mesh is the truth, whatever plan was selected.
   Future<RouteTimingPolicy?> _timingFor(Contact t,
       {bool zeroHop = false}) async {
     final link = _link;
-    final planned = radioPlan.usesRadio ? radioPlan.preset : null;
+    final armed = _radioMoved;
+    final planned = armed && radioPlan.usesRadio ? radioPlan.preset : null;
     final preset = planned ?? nodePreset ?? companionPreset;
+    final zero = zeroHop || armed;
     try {
       if (preset != null) {
         return RouteTimingPolicy.fromContact(
           contact: t,
           radioParams: _paramsFor(preset),
-          zeroHop: zeroHop || radioPlan.requiresZeroHop,
+          zeroHop: zero,
         );
       }
       if (link == null) return null;
@@ -671,7 +676,7 @@ class AppState extends ChangeNotifier {
       return RouteTimingPolicy.fromContact(
         contact: t,
         radioParams: params,
-        zeroHop: zeroHop || radioPlan.requiresZeroHop,
+        zeroHop: zero,
       );
     } catch (_) {
       return null;
@@ -1251,7 +1256,8 @@ class AppState extends ChangeNotifier {
       radioParams: _paramsFor(preset),
       hops: hops ?? 0,
     );
-    final spacing = policy.opSpacing(payloadBytes: otaMaxPayload).inSeconds;
+    final spacing =
+        policy.opSpacing(payloadBytes: otaMaxPayload).inMilliseconds / 1000.0;
     final perOp = spacing > estimateOpSeconds ? spacing : estimateOpSeconds;
     return (ops * perOp * factor).ceil();
   }
@@ -1277,9 +1283,11 @@ class AppState extends ChangeNotifier {
           ? radioPlan.preset
           : await _liveParams(link);
       final t = target;
-      final hops = radioPlan.requiresZeroHop || t == null || !t.hasDirectRoute
+      final hops = radioPlan.requiresZeroHop
           ? 0
-          : PathUtils.getHashCount(t.outPathLen);
+          : t == null
+              ? 0
+              : _estimateHops(t);
       return estimateSecondsForPreset(
         preset,
         factor: radioPlan.estimateFactor,
@@ -2079,6 +2087,22 @@ class AppState extends ChangeNotifier {
     log.add('[$ts] $message');
     if (log.length > 300) log.removeRange(0, log.length - 300);
     notifyListeners();
+  }
+
+  /// Hop count for the transfer estimate: the manual path when one is
+  /// entered, else the stored DIRECT hops, else zero-hop.
+  int _estimateHops(Contact t) {
+    final entered = manualRoutePath.trim();
+    if (entered.isNotEmpty) {
+      try {
+        final route = OtaRoute.parsePathList(entered);
+        return otaRouteHopCount(route);
+      } catch (_) {
+        return 0; // Review surfaces the parse error; an estimate must not.
+      }
+    }
+    if (!t.hasDirectRoute) return 0;
+    return PathUtils.getHashCount(t.outPathLen);
   }
 
   OtaRoute _routeFor(Contact t) {

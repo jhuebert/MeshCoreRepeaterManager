@@ -270,7 +270,12 @@ class UpdateFlow {
             'could not set the manual path on the companion: $e');
       }
     }
-    final effectiveTiming = timing ?? await _policyFor(target, route: route);
+    // A manual/entered route overrides the stored contact path the caller's
+    // [timing] was derived from; trust the route actually being sent.
+    final manualRoute = route.manual || route.path.isNotEmpty;
+    final effectiveTiming = manualRoute
+        ? await _policyFor(target, route: route) ?? timing
+        : timing ?? await _policyFor(target, route: route);
     final spacing = opSpacing ??
         effectiveTiming?.opSpacing(payloadBytes: otaMaxPayload) ??
         const Duration(milliseconds: 150);
