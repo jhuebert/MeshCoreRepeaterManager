@@ -47,6 +47,42 @@ void main() {
         lessThan(tester.getRect(find.text('Repeaters')).top));
   });
 
+  testWidgets('loading the companion contacts shows progress', (tester) async {
+    final app = AppState()..contactsLoading = true;
+    await tester.pumpWidget(wrap(app, const TargetScreen()));
+    await tester.pump();
+
+    expect(find.text('Loading contacts from the companion…'), findsOneWidget);
+    expect(find.textContaining('No repeater contacts'), findsNothing);
+  });
+
+  testWidgets('a failed contact load offers a reload', (tester) async {
+    final app = AppState()
+      ..contactsError = 'Could not load contacts from the companion.';
+    await tester.pumpWidget(wrap(app, const TargetScreen()));
+    await tester.pump();
+
+    expect(find.text('Could not load contacts from the companion.'),
+        findsOneWidget);
+    expect(find.text('Reload contacts'), findsOneWidget);
+
+    await tester.tap(find.text('Reload contacts'));
+    await tester.pump();
+    expect(app.contactsLoading, isFalse);
+    expect(app.contactsError, isNull);
+  });
+
+  testWidgets('an empty list offers a reload', (tester) async {
+    final app = AppState()..contacts = const [];
+    await tester.pumpWidget(wrap(app, const TargetScreen()));
+    await tester.pump();
+
+    expect(find.text('Reload contacts'), findsOneWidget);
+    await tester.tap(find.text('Reload contacts'));
+    await tester.pump();
+    expect(app.contactsLoading, isFalse);
+  });
+
   testWidgets('selecting a repeater unlocks the next step', (tester) async {
     final app = AppState();
     app.contacts = [contact('riley')];

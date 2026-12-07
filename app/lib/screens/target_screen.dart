@@ -77,15 +77,60 @@ class _TargetScreenState extends State<TargetScreen> {
     return ListView(
       padding: const EdgeInsets.only(bottom: 16),
       children: [
-        if (visible.isEmpty)
+        if (app.contactsLoading)
           const Padding(
-            padding: EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-            child: Text(
-              'No repeater contacts on this companion yet. Advertise from the '
-              'repeater (or wait for its periodic advert), or use the Public '
-              'key tab.',
-              style: TextStyle(
-                  color: OtaTheme.textMuted, fontSize: 12, height: 1.4),
+            padding: EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                LinearProgressIndicator(minHeight: 2),
+                SizedBox(height: 8),
+                Text(
+                  'Loading contacts from the companion…',
+                  style: TextStyle(
+                      color: OtaTheme.textMuted, fontSize: 12, height: 1.4),
+                ),
+              ],
+            ),
+          )
+        else if (app.contactsError != null)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  app.contactsError!,
+                  style: const TextStyle(
+                      color: OtaTheme.textMuted, fontSize: 12, height: 1.4),
+                ),
+                TextButton.icon(
+                  onPressed: () => app.refreshContacts(),
+                  icon: const Icon(Icons.refresh, size: 18),
+                  label: const Text('Reload contacts'),
+                ),
+              ],
+            ),
+          )
+        else if (visible.isEmpty)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'No repeater contacts on this companion yet. Advertise from '
+                  'the repeater (or wait for its periodic advert), or use the '
+                  'Public key tab.',
+                  style: TextStyle(
+                      color: OtaTheme.textMuted, fontSize: 12, height: 1.4),
+                ),
+                TextButton.icon(
+                  onPressed: () => app.refreshContacts(),
+                  icon: const Icon(Icons.refresh, size: 18),
+                  label: const Text('Reload contacts'),
+                ),
+              ],
             ),
           ),
         ...visible.map(

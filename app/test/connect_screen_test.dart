@@ -99,6 +99,19 @@ void main() {
     expect(button.onPressed, isNull);
   });
 
+  testWidgets('a contact fetch in progress is visible', (tester) async {
+    _bigView(tester);
+    final app = AppState()
+      ..connectionPhase = ConnectionPhase.connecting
+      ..contactsLoading = true;
+
+    await tester.pumpWidget(wrap(app, const ConnectScreen()));
+    await tester.pump();
+
+    expect(find.text('Loading contacts from the companion…'), findsOneWidget);
+    expect(find.byType(LinearProgressIndicator), findsWidgets);
+  });
+
   testWidgets('desktop can switch from the TCP default to Bluetooth',
       (tester) async {
     _bigView(tester);

@@ -52,6 +52,12 @@ All notable changes to MeshCoreRepeaterManager are documented here. The format f
   repeater with stored WiFi credentials that falls back to its `MeshCore-OTA`
   hotspot is now recognized and joined, and a `(not set)` SSID reply is no
   longer mistaken for a configured network.
+- **Contact loading is visible and retryable.** The Connect and Repeater
+  steps show a progress bar while the companion's contact list arrives, a
+  failed fetch offers Reload contacts instead of an empty list, and a BLE
+  fetch waits long enough for a large list.
+- **The selected firmware is highlighted consistently.** An imported image
+  now shows the same check and highlight as a version row.
 - **Slow narrow presets and multi-hop routes now wait long enough.** Sign-in,
   the capability check, the image comparison, and the transfer derive their
   timeouts and spacing from the radio airtime and the stored route's hop

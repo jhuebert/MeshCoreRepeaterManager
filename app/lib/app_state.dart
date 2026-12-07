@@ -170,6 +170,15 @@ class AppState extends ChangeNotifier {
   List<Contact> contacts = const [];
   Contact? target;
 
+  /// True while the companion's contact list is being fetched. The list can
+  /// take a while over BLE, so the Connect and Repeater steps show progress
+  /// instead of an empty screen.
+  bool contactsLoading = false;
+
+  /// Set when the last contact fetch failed; the Repeater step offers a
+  /// reload instead of claiming the companion knows no repeaters.
+  String? contactsError;
+
   /// Admin password for the current session only — never persisted. May be
   /// empty when the companion's key already holds admin rights on the node
   /// (the repeater's ACL grants admin without a password).
@@ -594,6 +603,8 @@ class AppState extends ChangeNotifier {
     _flow = null;
     connectionPhase = ConnectionPhase.disconnected;
     contacts = const [];
+    contactsLoading = false;
+    contactsError = null;
     target = null;
     nodeStatus = null;
     nodeInfo = null;
@@ -619,13 +630,24 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> _refreshContacts() async {
+    contactsLoading = true;
+    contactsError = null;
+    notifyListeners();
     try {
-      contacts = await _client?.listContacts() ?? const [];
+      // A BLE companion can stream a large contact list slower than TCP; a
+      // short fetch leaves the Repeater step empty on a busy link.
+      final timeout = transportKind == 'ble'
+          ? const Duration(seconds: 120)
+          : const Duration(seconds: 10);
+      contacts = await _client?.listContacts(timeout: timeout) ?? const [];
     } catch (e) {
       contacts = const [];
+      contactsError = 'Could not load contacts from the companion.';
       log_('contacts list failed: $e');
+    } finally {
+      contactsLoading = false;
+      notifyListeners();
     }
-    notifyListeners();
   }
 
   Future<void> refreshContacts() => _refreshContacts();

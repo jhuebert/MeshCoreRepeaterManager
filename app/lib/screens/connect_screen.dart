@@ -160,6 +160,21 @@ class _ConnectScreenState extends State<ConnectScreen> {
               onSelectionChanged: (s) => setState(() => _tcpMode = s.first),
             ),
           ),
+          if (app.contactsLoading)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const LinearProgressIndicator(minHeight: 2),
+                  const SizedBox(height: 8),
+                  const Text(
+                    'Loading contacts from the companion…',
+                    style: TextStyle(color: OtaTheme.textMuted, fontSize: 12),
+                  ),
+                ],
+              ),
+            ),
           if (!connected)
             ...(_tcpMode
                 ? _buildTcpCard(context, app)
@@ -422,7 +437,10 @@ class _ConnectScreenState extends State<ConnectScreen> {
                 ),
                 const SizedBox(height: 10),
                 Text(
-                  '${app.contacts.length} contacts known to the companion.',
+                  app.contactsLoading
+                      ? 'Loading contacts from the companion…'
+                      : '${app.contacts.length} contacts known to the '
+                          'companion.',
                   style:
                       const TextStyle(color: OtaTheme.textMuted, fontSize: 12),
                 ),

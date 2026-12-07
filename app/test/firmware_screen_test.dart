@@ -193,6 +193,8 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(app.selectedImage, isNotNull);
+    // The selected imported image carries the same check as a version row.
+    expect(find.byIcon(Icons.check), findsWidgets);
     // No local hash lookup can name a board: the operator must choose one.
     expect(app.needsBoardForImage, isTrue);
     expect(find.text('Choose board'), findsOneWidget);

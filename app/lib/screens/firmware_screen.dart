@@ -382,32 +382,45 @@ class _FirmwareScreenState extends State<FirmwareScreen>
                                   child:
                                       CircularProgressIndicator(strokeWidth: 2),
                                 )
-                              : PopupMenuButton<String>(
-                                  icon: const Icon(Icons.more_vert,
-                                      color: OtaTheme.textMuted),
-                                  onSelected: (value) =>
-                                      _importedMenuAction(app, entry, value),
-                                  itemBuilder: (_) => update
-                                      ? const [
-                                          PopupMenuItem(
-                                              value: 'install',
-                                              child:
-                                                  Text('Use for the update')),
-                                          PopupMenuItem(
-                                              value: 'details',
-                                              child: Text('Details')),
-                                          PopupMenuItem(
-                                              value: 'delete',
-                                              child: Text('Delete')),
-                                        ]
-                                      : const [
-                                          PopupMenuItem(
-                                              value: 'details',
-                                              child: Text('Details')),
-                                          PopupMenuItem(
-                                              value: 'delete',
-                                              child: Text('Delete')),
-                                        ],
+                              : Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    if (update &&
+                                        identical(entry,
+                                            app.selectedLibraryEntry)) ...[
+                                      const Icon(Icons.check,
+                                          color: OtaTheme.accent),
+                                      const SizedBox(width: 4),
+                                    ],
+                                    PopupMenuButton<String>(
+                                      icon: const Icon(Icons.more_vert,
+                                          color: OtaTheme.textMuted),
+                                      onSelected: (value) =>
+                                          _importedMenuAction(
+                                              app, entry, value),
+                                      itemBuilder: (_) => update
+                                          ? const [
+                                              PopupMenuItem(
+                                                  value: 'install',
+                                                  child: Text(
+                                                      'Use for the update')),
+                                              PopupMenuItem(
+                                                  value: 'details',
+                                                  child: Text('Details')),
+                                              PopupMenuItem(
+                                                  value: 'delete',
+                                                  child: Text('Delete')),
+                                            ]
+                                          : const [
+                                              PopupMenuItem(
+                                                  value: 'details',
+                                                  child: Text('Details')),
+                                              PopupMenuItem(
+                                                  value: 'delete',
+                                                  child: Text('Delete')),
+                                            ],
+                                    ),
+                                  ],
                                 ),
                           onTap: app.imageLoading
                               ? null
