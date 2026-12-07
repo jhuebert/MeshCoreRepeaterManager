@@ -1570,11 +1570,25 @@ class AppState extends ChangeNotifier {
                     : PlatformWifiConnector());
         final joined = await connector.join(wifiHotspotSsid);
         if (joined == WifiJoinResult.joined) {
-          await reconnect();
           try {
-            identity = await service.identity(url);
-          } on WifiOtaException catch (e) {
-            instruction = '${e.friendly} Join the hotspot, then retry.';
+            // Bluetooth survives the WiFi switch; keep a healthy link rather
+            // than disconnecting and reconnecting it. A TCP companion is on
+            // the LAN and cannot come back until this phone leaves the AP.
+            if (transportKind != 'ble' ||
+                _link?.currentState != LinkState.connected) {
+              await reconnect();
+            }
+          } catch (e) {
+            instruction = 'The hotspot joined, but the companion link did not '
+                'come back. Connect to the companion over Bluetooth, then '
+                'retry.';
+          }
+          if (instruction == null) {
+            try {
+              identity = await service.identity(url);
+            } on WifiOtaException catch (e) {
+              instruction = '${e.friendly} Join the hotspot, then retry.';
+            }
           }
         } else {
           instruction = joined == WifiJoinResult.denied

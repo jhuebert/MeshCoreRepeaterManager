@@ -13,8 +13,10 @@ All notable changes to MeshCoreRepeaterManager are documented here. The format f
   LoRa. The app chooses between the repeater's `MeshCore-OTA` hotspot and the
   repeater's own WiFi network from read-only answers, before starting the page.
   The hotspot path also works on stock ESP32 repeaters, so a fork can be
-  installed without a site visit. The update page has no password, so only use
-  it on a network you trust.
+  installed without a site visit. Joining the hotspot takes a phone off its
+  own WiFi, so that path uses the Bluetooth companion; the app keeps a
+  healthy link through the switch. The update page has no password, so only
+  use it on a network you trust.
 - **Direct download on observer repeaters.** Observer builds can fetch the
   chosen release themselves from the internet using its version and SHA-256.
   No image upload is needed; the repeater verifies the download and waits for

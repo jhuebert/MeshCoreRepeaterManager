@@ -138,7 +138,11 @@ First choose how the update reaches the repeater:
   and a Commit step, and the app prefers that automatically. Older firmware
   and stock repeaters use the built-in update page as a fallback. On Android
   the app shows one system dialog to join the hotspot instead of manual
-  settings steps; on desktop it tries to join for you. This works on ESP32
+  settings steps; on desktop it tries to join for you. Joining
+  `MeshCore-OTA` takes a phone off its own WiFi, so that path needs the
+  companion over Bluetooth; a TCP companion is only reachable on the network
+  the phone leaves. The app keeps a healthy Bluetooth link through the
+  switch. This works on ESP32
   repeaters, including stock firmware, and is a quick way to install the fork
   on a repeater you can reach over WiFi. There is no password, so use it only
   on a network you trust.

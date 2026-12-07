@@ -356,6 +356,59 @@ void main() {
     expect(app.updatePhase, UpdatePhase.done);
   });
 
+  test('a healthy Bluetooth link is kept after joining the hotspot', () async {
+    const version = 'v1.18.0-r4';
+    final prefix = _sha16(Uint8List.fromList('a firmware image'.codeUnits));
+    final app = await _appWithFlow({
+      'start ota': 'Started: http://192.168.4.1/update',
+      'ota status':
+          'running=$version sha=$prefix state=idle size=0 off=0 err=0',
+      'ver': '$version (Build: today)',
+    });
+    app.nodeInfo = nodeInfo();
+    await _selectImage(app, 'xiao_s3_wio', version);
+    app.setOtaMethod(OtaMethod.wifi);
+    app.transportKind = 'ble';
+    final link = app.link;
+    final connector = FakeWifiConnector();
+    app.wifiConnectorFactory = connector;
+    app.wifiClientFactory = WifiOtaClient(
+        client:
+            _FakeHttp('{"id":"Roof","hardware":"ESP32"}', failFirstGet: true));
+
+    await app.runUpdate(version: version);
+    expect(connector.joined, [wifiHotspotSsid]);
+    expect(identical(app.link, link), isTrue);
+    expect(app.updatePhase, UpdatePhase.done);
+  });
+
+  test('a hotspot join reports a companion link that did not return', () async {
+    const version = 'v1.18.0-r4';
+    final prefix = _sha16(Uint8List.fromList('a firmware image'.codeUnits));
+    final app = await _appWithFlow({
+      'start ota': 'Started: http://192.168.4.1/update',
+      'ota status':
+          'running=$version sha=$prefix state=idle size=0 off=0 err=0',
+    });
+    app.nodeInfo = nodeInfo();
+    await _selectImage(app, 'xiao_s3_wio', version);
+    app.setOtaMethod(OtaMethod.wifi);
+    final connector = FakeWifiConnector();
+    app.wifiConnectorFactory = connector;
+    app.tcpLinkFactory = (_, __) => throw StateError('no link');
+    app.wifiClientFactory = WifiOtaClient(
+        client:
+            _FakeHttp('{"id":"Roof","hardware":"ESP32"}', failFirstGet: true));
+
+    await expectLater(
+      app.runUpdate(version: version),
+      throwsA(isA<UpdateFlowException>().having((e) => e.message, 'message',
+          contains('companion link did not come back'))),
+    );
+    expect(connector.joined, [wifiHotspotSsid]);
+    expect(app.updatePhase, UpdatePhase.failed);
+  });
+
   test('a stock WiFi update proves only the version, not the image hash',
       () async {
     const version = 'v1.18.0-r4';
