@@ -93,4 +93,31 @@ void main() {
     expect(find.text('Update verified'), findsNothing);
     expect(find.textContaining('version match only'), findsOneWidget);
   });
+
+  testWidgets('a plain DFU result hides rollback and skips the apply',
+      (tester) async {
+    final app = AppState()
+      ..otaMethod = OtaMethod.dfu
+      ..updatePhase = UpdatePhase.done
+      ..verifyMatched = true
+      ..verificationLevel = VerificationLevel.versionOnly;
+    await pumpVerify(tester, app);
+
+    expect(find.text('Firmware updated'), findsOneWidget);
+    expect(find.text('Roll back'), findsNothing);
+    expect(find.textContaining('Node is rebooting'), findsNothing);
+  });
+
+  testWidgets('a seeded DFU keeps rollback after landing on an ota build',
+      (tester) async {
+    final app = AppState()
+      ..otaMethod = OtaMethod.dfu
+      ..nodeInfo = nodeInfo()
+      ..updatePhase = UpdatePhase.done
+      ..verifyMatched = true;
+    await pumpVerify(tester, app);
+
+    expect(find.text('Update verified'), findsOneWidget);
+    expect(find.text('Roll back'), findsOneWidget);
+  });
 }

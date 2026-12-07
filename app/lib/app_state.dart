@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:companion_client/companion_client.dart';
+import 'package:dfu_core/dfu_core.dart';
 import 'package:crypto/crypto.dart';
 import 'package:device_link/device_link.dart';
 import 'package:flutter/foundation.dart';
@@ -19,6 +20,8 @@ import 'services/literal_compression.dart';
 import 'services/radio_plan.dart';
 import 'services/resume_controller.dart';
 import 'services/board_family.dart';
+import 'services/dfu_connector.dart';
+import 'services/dfu_images.dart';
 import 'services/wifi_connector.dart';
 import 'services/wifi_ota_service.dart';
 import 'services/wifi_status.dart';
@@ -75,7 +78,7 @@ enum UpdatePhase {
 }
 
 /// How the selected image reaches the repeater.
-enum OtaMethod { lora, wifi, onlineFetch }
+enum OtaMethod { lora, wifi, onlineFetch, dfu }
 
 /// Which WiFi path the repeater offers. A repeater can only use one at a time,
 /// so the app chooses from read-only facts before any command is sent.
@@ -157,6 +160,9 @@ class AppState extends ChangeNotifier {
   /// Test seam for the WiFi ops HTTP client.
   WifiOtaOpsClient? wifiOpsClientFactory;
 
+  /// Test seam for the BLE DFU connector; widget tests never touch plugins.
+  DfuConnector? dfuConnectorFactory;
+
   RadioLink? _link;
   CompanionClient? _client;
   UpdateFlow? _flow;
@@ -218,6 +224,14 @@ class AppState extends ChangeNotifier {
   /// `board` reply and its matched ESP32 environment, read on stock firmware.
   String? boardReply;
   String? stockBoardEnvironment;
+
+  /// The stock board's matched nRF52 environment, when the board probe
+  /// matched one. DFU onboarding for stock nRF52 keys off this fact.
+  String? stockNrf52Environment;
+
+  /// The board reply's matched nRF52 environment on any firmware. Read
+  /// with `board` in the probe (read-only); DFU eligibility keys off it.
+  String? nrf52Environment;
 
   /// Observer WiFi facts, read only. The SSID is a network name, never a key.
   WifiLinkState wifiLink = WifiLinkState.unknown;
@@ -289,11 +303,55 @@ class AppState extends ChangeNotifier {
       onlineFetchSupported &&
       (wifiLink == WifiLinkState.connected || wifiSsid != null);
 
+  /// True for an nRF52 repeater whose `ota status` or stock board reply
+  /// makes BLE DFU eligible. A seeded node (OTA slot present) keeps DFU
+  /// offered but never forced; the seed install itself stays USB only.
+  bool get dfuSupported {
+    if (nrf52Environment != null) return true;
+    if (wifiOnlyMode) return stockNrf52Environment != null;
+    final matched = boardReply != null
+        ? nrf52EnvironmentForBoard(boardReply!, knownEnvironments)
+        : null;
+    if (matched != null) return true;
+    return detectedBoard != null && isNrf52Environment(detectedBoard!);
+  }
+
+  /// True when the checked node carries an OTA slot (a seeded build). DFU on
+  /// such a node must install the matching `*_repeater_ota` image.
+  bool get dfuSeeded => !wifiOnlyMode && (nodeInfo?.slotSize ?? 0) > 0;
+
+  /// Rollback is available after DFU only when the node kept its verified
+  /// spare slot. A plain DFU has no rollback: the old image is replaced.
+  bool get dfuRollbackAvailable => dfuSeeded;
+
+  /// State for the BLE DFU transfer.
+  double dfuProgress = 0;
+  String? dfuProblem;
+  bool dfuPreflight = false;
+
+  /// True when the transfer stopped at the DFU mode prompt: the CLI trigger
+  /// did not answer, so the operator holds BOOT, taps reset, and taps Retry.
+  bool dfuNeedsButton = false;
+
+  /// The manual fallback for platforms with no DFU path.
+  static const String dfuManualFallback =
+      'Bluetooth DFU is not available on this platform. Use the '
+      'Nordic DFU app on Android to transfer the image, then retry.';
+
   void setOtaMethod(OtaMethod method) {
     if (otaMethod == method) return;
     otaMethod = method;
     clearWifiRun();
+    clearDfuRun();
     notifyListeners();
+  }
+
+  /// Drop DFU state so the next attempt starts from preflight.
+  void clearDfuRun() {
+    dfuProgress = 0;
+    dfuProblem = null;
+    dfuPreflight = false;
+    dfuNeedsButton = false;
   }
 
   /// Drop the page address so the next attempt re-arms it. A failed preflight
@@ -647,10 +705,13 @@ class AppState extends ChangeNotifier {
     wifiOnlyMode = false;
     boardReply = null;
     stockBoardEnvironment = null;
+    stockNrf52Environment = null;
+    nrf52Environment = null;
     wifiLink = WifiLinkState.unknown;
     wifiSsid = null;
     verificationLevel = VerificationLevel.hash;
     clearWifiRun();
+    clearDfuRun();
   }
 
   Future<void> _refreshContacts() async {
@@ -769,8 +830,12 @@ class AppState extends ChangeNotifier {
         stockBoardEnvironment = boardReply == null
             ? null
             : esp32EnvironmentForBoard(boardReply!, knownEnvironments);
+        stockNrf52Environment = boardReply == null
+            ? null
+            : nrf52EnvironmentForBoard(boardReply!, knownEnvironments);
         probeError = 'This firmware does not speak the ota CLI. '
-            'A WiFi update may still be available for ESP32 boards.';
+            'A WiFi update may be available for ESP32 boards, or '
+            'Bluetooth DFU for nRF52 boards.';
       } else {
         if (nodeStatus!.state == OtaPhase.unsupported) {
           probeError = otaUnsupportedSlotMessage;
@@ -796,6 +861,12 @@ class AppState extends ChangeNotifier {
                     ? false
                     : null);
         _prefillRadioPlan();
+        // DFU eligibility needs the board too (read-only, like get radio).
+        final board = (await _cliQuiet(t, 'board'))?.trim();
+        boardReply = board == null || board.isEmpty ? null : board;
+        nrf52Environment = boardReply == null
+            ? null
+            : nrf52EnvironmentForBoard(boardReply!, knownEnvironments);
         // Observer builds answer these read-only questions. Nothing here
         // starts WiFi or opens the update page.
         if (nodeInfo?.supportsOnlineFetch == true) {
@@ -1953,6 +2024,180 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  /// BLE DFU to an nRF52 repeater. The DFU entry is CLI first (`start ota`
+  /// opens the bootloader), button fallback (hold BOOT, tap reset). The
+  /// companion BLE link decided seeded versus plain in the probe, then is
+  /// released before DFU scanning so the two BLE connections never collide.
+  Future<void> runDfuUpdate({required String version}) async {
+    final t = target;
+    final flow = _flow;
+    final image = _selectedImage;
+    if (t == null || flow == null || image == null) {
+      throw StateError('update not ready');
+    }
+    if (!dfuSupported) {
+      throw UpdateFlowException(
+          'Bluetooth DFU is not available on this repeater');
+    }
+    final connector = dfuConnectorFactory ??
+        (Platform.isAndroid
+            ? AndroidDfuConnector()
+            : const ManualDfuConnector());
+    cancelRequested = false;
+    dfuProblem = null;
+    dfuProgress = 0;
+    dfuPreflight = false;
+    dfuNeedsButton = false;
+    updatePhase = UpdatePhase.staging;
+    log_('opening DFU mode over Bluetooth');
+    notifyListeners();
+
+    if (!await connector.supported) {
+      dfuPreflight = true;
+      dfuProblem = dfuManualFallback;
+      updatePhase = UpdatePhase.failed;
+      notifyListeners();
+      throw UpdateFlowException(dfuManualFallback);
+    }
+
+    // Seeded versus plain, decided by the probe: DFU on a seeded node
+    // installs the OTA build so LoRa OTA survives. Never silently downgrade.
+    final selected = selectedEnvironment;
+    final seeded = dfuSeeded;
+    if (selected != null) {
+      if (seeded && !isSeededEnvironment(selected)) {
+        const message = 'This repeater is seeded for LoRa OTA. Plain DFU would '
+            'downgrade it out of LoRa OTA, so the update stopped.';
+        dfuProblem = message;
+        updatePhase = UpdatePhase.failed;
+        notifyListeners();
+        throw UpdateFlowException(message);
+      }
+      if (!seeded && isSeededEnvironment(selected)) {
+        const message =
+            'This repeater is not seeded. The OTA image needs the one-time '
+            'Stage0 seed over USB first.';
+        dfuProblem = message;
+        updatePhase = UpdatePhase.failed;
+        notifyListeners();
+        throw UpdateFlowException(message);
+      }
+      final detected = detectedBoard ?? selected;
+      try {
+        final want = dfuEnvironmentFor(
+          detectedEnv: detected,
+          seeded: seeded,
+          availableEnvs: knownEnvironments,
+        );
+        if (want != selected) {
+          throw UpdateFlowException(
+              'this update needs the $want image but $selected is '
+              'selected. Choose that image on the firmware step first.');
+        }
+      } on StateError catch (e) {
+        dfuProblem = '$e';
+        updatePhase = UpdatePhase.failed;
+        notifyListeners();
+        throw UpdateFlowException('$e');
+      }
+    }
+
+    final entered = await connector.enterMode(
+      cli: (command) => flow.client.remoteCli(t, command),
+    );
+    if (entered == DfuEnterResult.needsButton) {
+      dfuNeedsButton = true;
+      dfuProblem = 'Hold BOOT, tap reset, then retry. The app scans for '
+          'DfuTarg and transfers the image.';
+      updatePhase = UpdatePhase.failed;
+      notifyListeners();
+      throw UpdateFlowException('the repeater did not answer the DFU request');
+    }
+    if (entered == DfuEnterResult.failed) {
+      dfuProblem = 'DFU mode could not be entered.';
+      updatePhase = UpdatePhase.failed;
+      notifyListeners();
+      throw UpdateFlowException('DFU mode could not be entered');
+    }
+    // The bootloader's DFU name appears shortly after the OK reply; scanning
+    // for it here must not fight the companion BLE connection.
+    if (transportKind == 'ble') {
+      try {
+        await _link?.disconnect();
+      } catch (_) {}
+    }
+    String? seen;
+    try {
+      final device = await connector
+          .scanDfuTargets()
+          .first
+          .timeout(const Duration(seconds: 30));
+      seen = device.remoteId.str;
+    } catch (_) {
+      seen = null;
+    }
+    if (seen == null) {
+      dfuProblem = 'DfuTarg was not found. Hold BOOT, tap reset, and retry.';
+      updatePhase = UpdatePhase.failed;
+      notifyListeners();
+      throw UpdateFlowException(
+          'DfuTarg was not found after entering DFU mode');
+    }
+
+    final initPacket = DfuInitPacket.forApplication(appBytes: image).encode();
+    updatePhase = UpdatePhase.transferring;
+    notifyListeners();
+    try {
+      await connector.transfer(
+        initPacket: initPacket,
+        image: image,
+        onProgress: (progress) {
+          dfuProgress = progress;
+          notifyListeners();
+        },
+      );
+    } catch (e) {
+      dfuProblem = 'the DFU transfer failed: $e';
+      updatePhase = UpdatePhase.failed;
+      notifyListeners();
+      if (e is UpdateFlowException) rethrow;
+      throw UpdateFlowException(dfuProblem!);
+    }
+    dfuProgress = 1;
+    // The bootloader reboots into the new image on execute. Reconnect so the
+    // version read proves the result over the companion link.
+    updatePhase = UpdatePhase.verifying;
+    notifyListeners();
+    if (transportKind == 'ble') {
+      try {
+        await reconnect();
+      } catch (_) {}
+    }
+    final liveFlow = _flow;
+    if (liveFlow == null) {
+      dfuProblem = 'The repeater did not answer after DFU.';
+      updatePhase = UpdatePhase.failed;
+      notifyListeners();
+      throw UpdateFlowException(dfuProblem!);
+    }
+    final matched = await liveFlow.awaitVersion(
+      t,
+      adminPassword,
+      version,
+      expectedImageSha256: sha256List(image),
+    );
+    verificationLevel =
+        seeded ? VerificationLevel.hash : VerificationLevel.versionOnly;
+    verifyMatched = matched;
+    rolledBack = false;
+    updatePhase = matched ? UpdatePhase.done : UpdatePhase.failed;
+    if (!matched) {
+      dfuProblem = 'The repeater did not come back on the new firmware. '
+          'Check it before trying again.';
+    }
+    notifyListeners();
+  }
+
   /// Full pipeline: move the radio if asked, stage → transfer → report ready,
   /// then put the radio back. Throws on any failure and leaves [updatePhase]
   /// at `failed` (or `idle` after a cancel) so the screen can show the way
@@ -1968,6 +2213,7 @@ class AppState extends ChangeNotifier {
     if (otaMethod == OtaMethod.onlineFetch) {
       return runOnlineFetch(version: version);
     }
+    if (otaMethod == OtaMethod.dfu) return runDfuUpdate(version: version);
     final image = _selectedImage;
     if (image == null) throw StateError('update not ready');
     final planProblem = radioPlanProblem;

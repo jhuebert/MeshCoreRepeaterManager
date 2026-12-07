@@ -387,4 +387,29 @@ void main() {
     expect(
         find.text('Verified. Commit the update when ready.'), findsOneWidget);
   });
+
+  testWidgets('DFU steps show transfer progress and the button prompt',
+      (tester) async {
+    _bigView(tester);
+    final app = _app();
+    app.otaMethod = OtaMethod.dfu;
+    app.updatePhase = UpdatePhase.transferring;
+    app.dfuProgress = 0.5;
+
+    await tester.pumpWidget(wrap(app, const TransferScreen()));
+    await tester.pump();
+
+    expect(find.text('Enter DFU mode'), findsOneWidget);
+    expect(find.text('Transfer over Bluetooth'), findsOneWidget);
+    expect(find.text('Confirm the new firmware'), findsOneWidget);
+    expect(find.textContaining('% sent'), findsOneWidget);
+
+    app.dfuNeedsButton = true;
+    app.dfuProblem = 'Hold BOOT, tap reset, then retry.';
+    app.notifyListeners();
+    await tester.pump();
+
+    expect(find.text('DFU mode needed'), findsOneWidget);
+    expect(find.text('Hold BOOT, tap reset, then retry.'), findsOneWidget);
+  });
 }

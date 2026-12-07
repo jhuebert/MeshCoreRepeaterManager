@@ -2,56 +2,64 @@
   "format": 1,
   "files": {
     "app/lib/app_state.dart": {
-      "covered": 892,
-      "total": 1236
+      "covered": 1044,
+      "total": 1392
     },
     "app/lib/main.dart": {
       "covered": 4,
       "total": 14
     },
     "app/lib/screens/connect_screen.dart": {
-      "covered": 118,
-      "total": 161
+      "covered": 123,
+      "total": 166
     },
     "app/lib/screens/firmware_screen.dart": {
-      "covered": 358,
-      "total": 409
+      "covered": 361,
+      "total": 412
     },
     "app/lib/screens/login_screen.dart": {
       "covered": 65,
       "total": 71
     },
     "app/lib/screens/radio_settings_screen.dart": {
-      "covered": 185,
-      "total": 191
+      "covered": 195,
+      "total": 201
     },
     "app/lib/screens/resume_screen.dart": {
       "covered": 78,
       "total": 84
     },
     "app/lib/screens/review_screen.dart": {
-      "covered": 61,
-      "total": 61
+      "covered": 62,
+      "total": 62
     },
     "app/lib/screens/target_screen.dart": {
-      "covered": 71,
-      "total": 74
+      "covered": 85,
+      "total": 88
     },
     "app/lib/screens/transfer_screen.dart": {
-      "covered": 238,
-      "total": 255
+      "covered": 263,
+      "total": 281
     },
     "app/lib/screens/verify_screen.dart": {
-      "covered": 56,
-      "total": 87
+      "covered": 58,
+      "total": 89
     },
     "app/lib/services/ble_device_link.dart": {
       "covered": 0,
       "total": 332
     },
     "app/lib/services/board_family.dart": {
-      "covered": 13,
-      "total": 13
+      "covered": 30,
+      "total": 30
+    },
+    "app/lib/services/dfu_connector.dart": {
+      "covered": 81,
+      "total": 99
+    },
+    "app/lib/services/dfu_images.dart": {
+      "covered": 14,
+      "total": 14
     },
     "app/lib/services/firmware_library.dart": {
       "covered": 74,
@@ -90,16 +98,16 @@
       "total": 156
     },
     "app/lib/services/wifi_connector.dart": {
-      "covered": 38,
-      "total": 38
+      "covered": 47,
+      "total": 47
     },
     "app/lib/services/wifi_ota_service.dart": {
       "covered": 10,
       "total": 11
     },
     "app/lib/services/wifi_status.dart": {
-      "covered": 8,
-      "total": 8
+      "covered": 10,
+      "total": 10
     },
     "app/lib/theme.dart": {
       "covered": 6,
@@ -144,6 +152,22 @@
     "packages/device_link/lib/src/tcp_device_link.dart": {
       "covered": 225,
       "total": 249
+    },
+    "packages/dfu_core/lib/src/crc.dart": {
+      "covered": 18,
+      "total": 18
+    },
+    "packages/dfu_core/lib/src/framer.dart": {
+      "covered": 62,
+      "total": 71
+    },
+    "packages/dfu_core/lib/src/init_packet.dart": {
+      "covered": 34,
+      "total": 34
+    },
+    "packages/dfu_core/lib/src/session.dart": {
+      "covered": 76,
+      "total": 85
     },
     "packages/mesh_protocol/lib/src/airtime.dart": {
       "covered": 14,
@@ -262,12 +286,12 @@
       "total": 41
     },
     "packages/wifi_ota_core/lib/src/client.dart": {
-      "covered": 48,
-      "total": 56
+      "covered": 53,
+      "total": 61
     },
     "packages/wifi_ota_core/lib/src/ops_client.dart": {
-      "covered": 93,
-      "total": 96
+      "covered": 110,
+      "total": 113
     }
   }
 }
