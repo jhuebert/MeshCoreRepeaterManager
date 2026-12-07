@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:meshcore_repeater_manager/app_state.dart';
 import 'package:meshcore_repeater_manager/screens/radio_settings_screen.dart';
+import 'package:meshcore_repeater_manager/services/firmware_library.dart';
 import 'package:meshcore_repeater_manager/services/radio_plan.dart';
 import 'package:meshcore_repeater_manager/services/wifi_status.dart';
 import 'package:ota_core/ota_core.dart';
@@ -274,6 +275,36 @@ void main() {
     await tester.tap(find.text('Review'));
     await tester.pumpAndSettle();
     expect(app.otaMethod, OtaMethod.onlineFetch);
+  });
+
+  testWidgets('a manually imported image hides the online option',
+      (tester) async {
+    _bigView(tester);
+    final app = _app();
+    app.nodeInfo = nodeInfo(
+        features: otaFeatDelta |
+            otaFeatApply |
+            otaFeatBlockHash |
+            otaFeatOnlineFetch);
+    app.selectedLibraryEntry = LibraryEntry(
+      id: 'import',
+      fileName: 'custom.bin',
+      env: 'xiao_s3_wio',
+      version: 'v1.0.0',
+      origin: 'import',
+      size: 64,
+      sha256: '00' * 32,
+      added: DateTime(2026, 1, 1),
+    );
+    // A stale online-fetch choice from a prior selection must fall back too.
+    app.otaMethod = OtaMethod.onlineFetch;
+    await tester.pumpWidget(wrap(app, const RadioSettingsScreen()));
+    await tester.pump();
+
+    expect(find.text('Download on the repeater'), findsNothing);
+    // The WiFi path is still offered; only the repeater-download path needs
+    // a published release.
+    expect(find.textContaining('Over WiFi'), findsOneWidget);
   });
 
   testWidgets('a connected observer offers the LAN path instead of hotspot',

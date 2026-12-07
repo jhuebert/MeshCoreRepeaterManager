@@ -89,13 +89,20 @@ Future<AppState> _appWithFlow(Map<String, String> replies) async {
   return app;
 }
 
-Future<void> _selectImage(AppState app, String env, String version) async {
+Future<void> _selectImage(AppState app, String env, String version,
+    {bool github = false}) async {
   final dir = await Directory.systemTemp.createTemp('mcrm_wifi_test_');
   app.applicationSupportDirectory = () async => dir;
   await app.initServices();
   final bytes = Uint8List.fromList('a firmware image'.codeUnits);
-  final entry = await app.importLocalImage(bytes,
-      fileName: '$env-$version.bin', env: env, version: version);
+  final entry = github
+      ? await app.library!.importBytes(bytes,
+          env: env,
+          version: version,
+          origin: 'github',
+          fileName: '$env-$version.bin')
+      : await app.importLocalImage(bytes,
+          fileName: '$env-$version.bin', env: env, version: version);
   await app.selectLibraryEntryForUpdate(entry);
 }
 
@@ -270,11 +277,23 @@ void main() {
     app.nodeInfo = nodeInfo(
         targetId: targetIdForEnvironment(env),
         features: otaFeatDelta | otaFeatApply | otaFeatOnlineFetch);
-    await _selectImage(app, env, 'v1.18.0-r4');
+    await _selectImage(app, env, 'v1.18.0-r4', github: true);
     expect(app.selectedVersionToken, '1.18.0-r4');
     expect(app.selectedSha256, isNotNull);
     expect(app.onlineFetchBoardMatches, isTrue);
     expect(app.onlineFetchReady, isTrue);
+  });
+
+  test('a manually imported image cannot use online fetch', () async {
+    final app = await _appWithFlow({});
+    const env = 'xiao_s3_wio_repeater_observer';
+    app.nodeInfo = nodeInfo(
+        targetId: targetIdForEnvironment(env),
+        features: otaFeatDelta | otaFeatApply | otaFeatOnlineFetch);
+    await _selectImage(app, env, 'v1.18.0-r4');
+    expect(app.onlineFetchSupported, isTrue);
+    expect(app.onlineFetchSelectionIsRelease, isFalse);
+    expect(app.onlineFetchReady, isFalse);
   });
 
   test('WiFi update dispatches before the LoRa radio plan is checked',
@@ -409,6 +428,55 @@ void main() {
     expect(app.updatePhase, UpdatePhase.failed);
   });
 
+  test('a denied hotspot join explains the permission', () async {
+    const version = 'v1.18.0-r4';
+    final prefix = _sha16(Uint8List.fromList('a firmware image'.codeUnits));
+    final app = await _appWithFlow({
+      'start ota': 'Started: http://192.168.4.1/update',
+      'ota status':
+          'running=$version sha=$prefix state=idle size=0 off=0 err=0',
+    });
+    app.nodeInfo = nodeInfo();
+    await _selectImage(app, 'xiao_s3_wio', version);
+    app.setOtaMethod(OtaMethod.wifi);
+    app.wifiConnectorFactory = FakeWifiConnector(result: WifiJoinResult.denied);
+    app.wifiClientFactory = WifiOtaClient(
+        client:
+            _FakeHttp('{"id":"Roof","hardware":"ESP32"}', failFirstGet: true));
+
+    await expectLater(
+      app.runUpdate(version: version),
+      throwsA(isA<UpdateFlowException>().having(
+          (e) => e.message, 'message', contains('Allow nearby devices'))),
+    );
+    expect(app.updatePhase, UpdatePhase.failed);
+  });
+
+  test('a missing hotspot is reported by name', () async {
+    const version = 'v1.18.0-r4';
+    final prefix = _sha16(Uint8List.fromList('a firmware image'.codeUnits));
+    final app = await _appWithFlow({
+      'start ota': 'Started: http://192.168.4.1/update',
+      'ota status':
+          'running=$version sha=$prefix state=idle size=0 off=0 err=0',
+    });
+    app.nodeInfo = nodeInfo();
+    await _selectImage(app, 'xiao_s3_wio', version);
+    app.setOtaMethod(OtaMethod.wifi);
+    app.wifiConnectorFactory =
+        FakeWifiConnector(result: WifiJoinResult.unavailable);
+    app.wifiClientFactory = WifiOtaClient(
+        client:
+            _FakeHttp('{"id":"Roof","hardware":"ESP32"}', failFirstGet: true));
+
+    await expectLater(
+      app.runUpdate(version: version),
+      throwsA(isA<UpdateFlowException>()
+          .having((e) => e.message, 'message', contains('was not found'))),
+    );
+    expect(app.updatePhase, UpdatePhase.failed);
+  });
+
   test('a stock WiFi update proves only the version, not the image hash',
       () async {
     const version = 'v1.18.0-r4';
@@ -448,7 +516,7 @@ void main() {
     app.nodeInfo = nodeInfo(
         targetId: targetIdForEnvironment(env),
         features: otaFeatDelta | otaFeatApply | otaFeatOnlineFetch);
-    await _selectImage(app, env, version);
+    await _selectImage(app, env, version, github: true);
     app.setOtaMethod(OtaMethod.onlineFetch);
 
     await app.runUpdate(version: version);
@@ -498,7 +566,7 @@ void main() {
     app.nodeInfo = nodeInfo(
         targetId: targetIdForEnvironment(env),
         features: otaFeatDelta | otaFeatApply | otaFeatOnlineFetch);
-    await _selectImage(app, env, version);
+    await _selectImage(app, env, version, github: true);
     app.setOtaMethod(OtaMethod.onlineFetch);
 
     await expectLater(

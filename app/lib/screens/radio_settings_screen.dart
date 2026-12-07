@@ -51,6 +51,10 @@ class _RadioSettingsScreenState extends State<RadioSettingsScreen> {
     super.initState();
     final app = context.read<AppState>();
     _method = app.otaMethod;
+    if (_method == OtaMethod.onlineFetch &&
+        !app.onlineFetchSelectionIsRelease) {
+      _method = app.wifiUploadSupported ? OtaMethod.wifi : OtaMethod.lora;
+    }
     _mode = app.radioPlan.mode;
     final suggested =
         app.radioPlan.preset ?? app.suggestedRadioPreset() ?? app.livePreset;
@@ -109,7 +113,8 @@ class _RadioSettingsScreenState extends State<RadioSettingsScreen> {
                         : 'The repeater opens a MeshCore-OTA network. Join it '
                             'on this device, then upload directly. ESP32 only.',
                   ),
-                if (app.onlineFetchSupported)
+                if (app.onlineFetchSupported &&
+                    app.onlineFetchSelectionIsRelease)
                   _methodTile(
                     OtaMethod.onlineFetch,
                     'Download on the repeater',

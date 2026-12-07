@@ -1367,9 +1367,20 @@ class AppState extends ChangeNotifier {
     return targetIdForEnvironment(env) == info.targetId;
   }
 
+  /// Online fetch asks the repeater to download a published release. A
+  /// manually imported image is local bytes with no release behind it, so it
+  /// must not offer that path. A GitHub asset, or a release image saved from
+  /// GitHub, does.
+  bool get onlineFetchSelectionIsRelease {
+    final entry = selectedLibraryEntry;
+    if (entry == null) return true;
+    return entry.origin == 'github';
+  }
+
   bool get onlineFetchReady =>
       onlineFetchSupported &&
       onlineFetchBoardMatches &&
+      onlineFetchSelectionIsRelease &&
       selectedVersionToken != null &&
       selectedSha256 != null;
 
@@ -1614,9 +1625,10 @@ class AppState extends ChangeNotifier {
           }
         } else {
           instruction = joined == WifiJoinResult.denied
-              ? 'The system refused the join. Allow nearby devices, join '
-                  'MeshCore-OTA in your device settings, or retry.'
-              : 'Join MeshCore-OTA in your device settings, then retry.';
+              ? 'The system refused the join. Allow nearby devices, then '
+                  'retry.'
+              : 'MeshCore-OTA was not found. Check that the repeater hotspot '
+                  'is running, then retry.';
         }
       } else {
         instruction = 'Join the repeater\'s WiFi network on this device, then '

@@ -20,6 +20,7 @@ import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
   private var wifiCallback: ConnectivityManager.NetworkCallback? = null
+  private var pendingHotspot: Pair<String, MethodChannel.Result>? = null
   private val permissionRequestCode = 4123
 
   override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -58,14 +59,14 @@ class MainActivity : FlutterActivity() {
       result.success("unavailable")
       return
     }
-    // One permission prompt per attempt. A first attempt that only asks for
-    // permission reports denied so the screen explains retry, and the retry
-    // proceeds to the one tap system confirm for the network itself.
+    // The join needs the nearby-devices permission. Keep this call pending
+    // across the system prompt and continue into the network dialog once it is
+    // granted, so a first attempt does not fail with a misleading refusal.
     if (!hasWifiPermission()) {
+      pendingHotspot = ssid to result
       ActivityCompat.requestPermissions(
         this, arrayOf(wifiPermission()), permissionRequestCode
       )
-      result.success("denied")
       return
     }
     try {
@@ -89,7 +90,7 @@ class MainActivity : FlutterActivity() {
 
         override fun onUnavailable() {
           Handler(Looper.getMainLooper()).post {
-            result.success("denied")
+            result.success("unavailable")
           }
         }
       }
@@ -119,5 +120,15 @@ class MainActivity : FlutterActivity() {
     requestCode: Int, permissions: Array<out String>, grantResults: IntArray
   ) {
     super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+    if (requestCode != permissionRequestCode) return
+    val pending = pendingHotspot ?: return
+    pendingHotspot = null
+    if (grantResults.isNotEmpty() &&
+      grantResults[0] == PackageManager.PERMISSION_GRANTED
+    ) {
+      joinHotspot(pending.first, pending.second)
+    } else {
+      pending.second.success("denied")
+    }
   }
 }

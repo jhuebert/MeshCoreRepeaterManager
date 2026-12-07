@@ -56,6 +56,13 @@ All notable changes to MeshCoreRepeaterManager are documented here. The format f
   steps show a progress bar while the companion's contact list arrives, a
   failed fetch offers Reload contacts instead of an empty list, and a BLE
   fetch waits long enough for a large list.
+- **The hotspot join waits for the nearby-devices permission.** The join now
+  continues into the network dialog after the permission is granted instead
+  of reporting a refusal on the first attempt; an unavailable network is
+  reported as `MeshCore-OTA` not found.
+- **Download on the repeater is hidden for a manually imported image.** That
+  path asks the repeater to fetch a published release, so it is offered only
+  for release images, not local `.bin` imports.
 - **The selected firmware is highlighted consistently.** An imported image
   now shows the same check and highlight as a version row.
 - **Slow narrow presets and multi-hop routes now wait long enough.** Sign-in,

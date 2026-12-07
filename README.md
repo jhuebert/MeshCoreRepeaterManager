@@ -138,7 +138,10 @@ First choose how the update reaches the repeater:
   and a Commit step, and the app prefers that automatically. Older firmware
   and stock repeaters use the built-in update page as a fallback. On Android
   the app shows one system dialog to join the hotspot instead of manual
-  settings steps; on desktop it tries to join for you. Joining
+  settings steps; on desktop it tries to join for you. The first join also
+  asks for the Nearby devices permission: allow it once, then approve the
+  `MeshCore-OTA` network dialog. If the network is not found, check that the
+  repeater's hotspot is running and retry. Joining
   `MeshCore-OTA` takes a phone off its own WiFi, so that path needs the
   companion over Bluetooth; a TCP companion is only reachable on the network
   the phone leaves. The app keeps a healthy Bluetooth link through the
