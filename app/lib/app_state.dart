@@ -1681,10 +1681,17 @@ class AppState extends ChangeNotifier {
     updatePhase = UpdatePhase.staging;
     log_('arming the update over WiFi');
     notifyListeners();
-    // Drop a stranded staging before arming, over the same WiFi link.
+    // A retry after a dropped link resumes: the firmware keeps the staged
+    // bytes across `stage` and answers the next ask with its watermark, so
+    // only a stranded staging of another image is aborted.
     try {
       final stale = OtaStatus.parse(await client.status(opsBase));
       if (stale != null &&
+          stale.state == OtaPhase.staging &&
+          stale.size == image.length) {
+        log_('resuming the staged image at ${stale.offset} of '
+            '${stale.size} bytes');
+      } else if (stale != null &&
           (stale.state == OtaPhase.staging || stale.state == OtaPhase.ready)) {
         await client.abort(opsBase);
       }
@@ -1712,7 +1719,6 @@ class AppState extends ChangeNotifier {
     updatePhase = UpdatePhase.transferring;
     notifyListeners();
     var cursor = 0;
-    const windowSize = 4;
     while (cursor < allFrames.length) {
       if (cancelRequested) {
         try {
@@ -1724,34 +1730,29 @@ class AppState extends ChangeNotifier {
         notifyListeners();
         throw UpdateFlowException(message);
       }
-      final end = (cursor + windowSize).clamp(0, allFrames.length);
-      final window = allFrames.sublist(cursor, end);
+      final window = opsWindow(allFrames, cursor);
+      final end = cursor + window.length;
       late final WifiOtaOpsResult result;
-      try {
-        result = await client.postOps(opsBase, window);
-      } on WifiOtaOpsException catch (e) {
-        if (e.notFound && cursor == 0) rethrow;
-        // A dropped link is not proof of loss. Read the watermark.
+      var attempt = 0;
+      while (true) {
+        attempt++;
         try {
-          final statusText = await client.status(opsBase);
-          final parsed = OtaStatus.parse(statusText);
-          if (parsed == null) rethrow;
-          if (parsed.state == OtaPhase.error) {
+          result = await client.postOps(opsBase, window);
+          break;
+        } on WifiOtaOpsException catch (e) {
+          if (e.notFound && cursor == 0) rethrow;
+          if (attempt >= 3) {
+            wifiProblem = e.friendly;
+            updatePhase = UpdatePhase.failed;
+            notifyListeners();
             throw UpdateFlowException(
-              'the staged image did not pass verification (${otaErrLabel(parsed.err)})',
-            );
+                '${e.friendly}. The staged image was kept; retry to resume.');
           }
-          // Resume point from status offset is ops applied only when the
-          // firmware reports it; fall back to resending this window.
-          rethrow;
-        } catch (inner) {
-          if (inner is UpdateFlowException) rethrow;
-          wifiProblem = inner is WifiOtaOpsException
-              ? inner.friendly
-              : 'WiFi update failed: $inner';
-          updatePhase = UpdatePhase.failed;
-          notifyListeners();
-          throw UpdateFlowException(wifiProblem!);
+          // A lost reply is not proof of loss: resending a window the node
+          // already applied is dropped in order, and the ask below repairs
+          // the cursor. Three failed contacts mean the link is down.
+          log_('window at $cursor failed (${e.friendly}); resending');
+          await Future<void>.delayed(const Duration(seconds: 1));
         }
       }
       final status = OtaStatus.parse(result.status);

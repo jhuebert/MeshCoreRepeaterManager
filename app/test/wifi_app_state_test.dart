@@ -138,6 +138,54 @@ class _Fake404Http extends http.BaseClient {
   }
 }
 
+/// Serves a session that is already staging [stagedSize] bytes before the app
+/// arrives, so a retry can resume it.
+class _StagingOpsHttp extends http.BaseClient {
+  _StagingOpsHttp({
+    required this.stagedSize,
+    this.failFirstOps = false,
+    this.alwaysFailOps = false,
+  });
+
+  final int stagedSize;
+  final bool failFirstOps;
+  final bool alwaysFailOps;
+  int abortCalls = 0;
+  int stageCalls = 0;
+  int opsCalls = 0;
+
+  http.StreamedResponse _text(String body, [int code = 200]) =>
+      http.StreamedResponse(Stream.value(utf8.encode(body)), code);
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    final path = request.url.path;
+    if (request.method == 'GET' && path == '/ota/status') {
+      final state = stageCalls == 0 ? 'staging' : 'ready';
+      final offset = stageCalls == 0 ? 8 : stagedSize;
+      return _text('running=v1 sha=0000000000000000 state=$state '
+          'size=$stagedSize off=$offset err=0');
+    }
+    if (request.method == 'POST' && path == '/ota/stage') {
+      stageCalls++;
+      return _text('OK - staging armed (size=$stagedSize) token=deadbeef');
+    }
+    if (request.method == 'POST' && path == '/ota/ops') {
+      opsCalls++;
+      if (alwaysFailOps || (failFirstOps && opsCalls == 1)) {
+        return _text('Err - link dropped', 500);
+      }
+      return _text('next=3\nrunning=v1 sha=0000000000000000 state=ready '
+          'size=$stagedSize off=$stagedSize err=0');
+    }
+    if (request.method == 'POST' && path == '/ota/abort') {
+      abortCalls++;
+      return _text('OK - aborted');
+    }
+    return _text('OK');
+  }
+}
+
 void main() {
   test('a stock repeater falls back to WiFi only when its board is known',
       () async {
@@ -429,6 +477,101 @@ void main() {
     await app.runUpdate(version: version);
     expect(app.updatePhase, UpdatePhase.done);
     expect(app.wifiOpsActive, isFalse);
+  });
+
+  test('WiFi ops retry resumes a matching staging instead of aborting',
+      () async {
+    const version = 'v1.18.0-r4';
+    final app = await _appWithFlow({
+      'start ota': 'Started: http://192.168.4.1/update',
+    });
+    app.nodeInfo = nodeInfo(
+      targetId: targetIdForEnvironment('xiao_s3_wio'),
+      features: otaFeatDelta | otaFeatApply | otaFeatWifiOta,
+    );
+    await _selectImage(app, 'xiao_s3_wio', version);
+    app.setOtaMethod(OtaMethod.wifi);
+    app.wifiConnectorFactory = FakeWifiConnector();
+    app.wifiClientFactory =
+        WifiOtaClient(client: _FakeHttp('{"id":"Roof","hardware":"ESP32"}'));
+    final ops = _StagingOpsHttp(stagedSize: 16);
+    app.wifiOpsClientFactory = WifiOtaOpsClient(client: ops);
+
+    await app.runUpdate(version: version);
+    expect(ops.abortCalls, 0);
+    expect(ops.stageCalls, 1);
+    expect(app.updatePhase, UpdatePhase.readyToApply);
+    expect(app.wifiOpsActive, isTrue);
+  });
+
+  test('WiFi ops retry aborts a staged image of another size', () async {
+    const version = 'v1.18.0-r4';
+    final app = await _appWithFlow({
+      'start ota': 'Started: http://192.168.4.1/update',
+    });
+    app.nodeInfo = nodeInfo(
+      targetId: targetIdForEnvironment('xiao_s3_wio'),
+      features: otaFeatDelta | otaFeatApply | otaFeatWifiOta,
+    );
+    await _selectImage(app, 'xiao_s3_wio', version);
+    app.setOtaMethod(OtaMethod.wifi);
+    app.wifiConnectorFactory = FakeWifiConnector();
+    app.wifiClientFactory =
+        WifiOtaClient(client: _FakeHttp('{"id":"Roof","hardware":"ESP32"}'));
+    final ops = _StagingOpsHttp(stagedSize: 999);
+    app.wifiOpsClientFactory = WifiOtaOpsClient(client: ops);
+
+    await app.runUpdate(version: version);
+    expect(ops.abortCalls, 1);
+  });
+
+  test('WiFi ops resends a window whose reply was lost', () async {
+    const version = 'v1.18.0-r4';
+    final app = await _appWithFlow({
+      'start ota': 'Started: http://192.168.4.1/update',
+    });
+    app.nodeInfo = nodeInfo(
+      targetId: targetIdForEnvironment('xiao_s3_wio'),
+      features: otaFeatDelta | otaFeatApply | otaFeatWifiOta,
+    );
+    await _selectImage(app, 'xiao_s3_wio', version);
+    app.setOtaMethod(OtaMethod.wifi);
+    app.wifiConnectorFactory = FakeWifiConnector();
+    app.wifiClientFactory =
+        WifiOtaClient(client: _FakeHttp('{"id":"Roof","hardware":"ESP32"}'));
+    final ops = _StagingOpsHttp(stagedSize: 16, failFirstOps: true);
+    app.wifiOpsClientFactory = WifiOtaOpsClient(client: ops);
+
+    await app.runUpdate(version: version);
+    expect(ops.opsCalls, 2);
+    expect(app.updatePhase, UpdatePhase.readyToApply);
+  });
+
+  test('WiFi ops keeps the staging when the link stays down', () async {
+    const version = 'v1.18.0-r4';
+    final app = await _appWithFlow({
+      'start ota': 'Started: http://192.168.4.1/update',
+    });
+    app.nodeInfo = nodeInfo(
+      targetId: targetIdForEnvironment('xiao_s3_wio'),
+      features: otaFeatDelta | otaFeatApply | otaFeatWifiOta,
+    );
+    await _selectImage(app, 'xiao_s3_wio', version);
+    app.setOtaMethod(OtaMethod.wifi);
+    app.wifiConnectorFactory = FakeWifiConnector();
+    app.wifiClientFactory =
+        WifiOtaClient(client: _FakeHttp('{"id":"Roof","hardware":"ESP32"}'));
+    final ops = _StagingOpsHttp(stagedSize: 16, alwaysFailOps: true);
+    app.wifiOpsClientFactory = WifiOtaOpsClient(client: ops);
+
+    await expectLater(
+      app.runUpdate(version: version),
+      throwsA(isA<UpdateFlowException>()
+          .having((e) => e.message, 'message', contains('retry to resume'))),
+    );
+    expect(ops.opsCalls, 3);
+    expect(ops.abortCalls, 0);
+    expect(app.updatePhase, UpdatePhase.failed);
   });
 
   test('WiFi ops refuses an image larger than the slot', () async {

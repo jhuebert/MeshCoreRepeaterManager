@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -22,6 +23,12 @@ class FakeOpsClient extends http.BaseClient {
     }
     return http.StreamedResponse(Stream.value(utf8.encode(entry.$2)), entry.$1);
   }
+}
+
+class HangClient extends http.BaseClient {
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) =>
+      Completer<http.StreamedResponse>().future;
 }
 
 void main() {
@@ -67,6 +74,29 @@ void main() {
     });
   });
 
+  group('ops window', () {
+    Uint8List frame(int length) => Uint8List(length);
+
+    test('fills a window to the firmware batch cap', () {
+      final frames = [for (var i = 0; i < 40; i++) frame(182)];
+      // A literal frame carries 2 length bytes + 182, so 11 fit in 2048
+      // decoded bytes and 4096 hex chars.
+      expect(opsWindow(frames, 0).length, 11);
+      expect(opsWindow(frames, 11).length, 11);
+    });
+
+    test('stops at the frame cap for small frames', () {
+      final frames = [for (var i = 0; i < 40; i++) frame(7)];
+      expect(opsWindow(frames, 0).length, wifiOpsMaxFrames);
+    });
+
+    test('keeps an over-budget frame alone so the caller progresses', () {
+      final frames = [frame(wifiOpsMaxBatchBytes + 1), frame(7)];
+      expect(opsWindow(frames, 0).length, 1);
+      expect(opsWindow(frames, 2), isEmpty);
+    });
+  });
+
   group('ops client', () {
     test('stage, ops, status, apply and abort happy path', () async {
       final client = WifiOtaOpsClient(
@@ -98,6 +128,32 @@ void main() {
       expect(await client.status(uri), contains('ready'));
       expect(await client.apply(uri), contains('applied'));
       expect(await client.abort(uri), contains('aborted'));
+      client.close();
+    });
+
+    test('a stalled request times out as a friendly error', () async {
+      final client = WifiOtaOpsClient(
+        client: HangClient(),
+        timeout: const Duration(milliseconds: 10),
+      );
+      final uri = Uri.parse(base);
+      Future<void> expectTimedOut(Future<Object?> Function() run) async {
+        try {
+          await run();
+          fail('expected throw');
+        } on WifiOtaOpsException catch (e) {
+          expect(e.friendly, contains('timed out'));
+        }
+      }
+
+      await expectTimedOut(
+          () => client.stage(uri, size: 1, shaHex: 'a', version: 'v'));
+      await expectTimedOut(() => client.postOps(uri, [
+            Uint8List.fromList([1])
+          ]));
+      await expectTimedOut(() => client.status(uri));
+      await expectTimedOut(() => client.apply(uri));
+      await expectTimedOut(() => client.abort(uri));
       client.close();
     });
 

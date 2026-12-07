@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
@@ -53,6 +54,30 @@ String encodeOpsBatch(List<Uint8List> frames) {
   return sb.toString();
 }
 
+/// The firmware's window caps (`WifiOtaOpsPolicy.h`): one POST carries at
+/// most [wifiOpsMaxFrames] length-prefixed frames, and the decoded batch fits
+/// [wifiOpsMaxBatchBytes] bytes, sent as at most [wifiOpsMaxHex] hex chars.
+const wifiOpsMaxBatchBytes = 2048;
+const wifiOpsMaxFrames = 16;
+const wifiOpsMaxHex = 4096;
+
+/// The window starting at [start]: whole frames only, up to the firmware's
+/// batch, hex and frame-count caps. Returns at least one frame while [start]
+/// is in range so a caller always makes progress (one literal frame is far
+/// below the batch cap).
+List<Uint8List> opsWindow(List<Uint8List> frames, int start) {
+  if (start < 0 || start >= frames.length) return const [];
+  var end = start;
+  var bytes = 0;
+  while (end < frames.length && end - start < wifiOpsMaxFrames) {
+    final next = bytes + 2 + frames[end].length;
+    if (next > wifiOpsMaxBatchBytes || next * 2 > wifiOpsMaxHex) break;
+    bytes = next;
+    end++;
+  }
+  return frames.sublist(start, end == start ? start + 1 : end);
+}
+
 /// Parse an ops reply: `next=<n>` first line, status line second.
 WifiOtaOpsResult parseOpsReply(String body) {
   final lines = body.trim().split('\n');
@@ -101,6 +126,8 @@ class WifiOtaOpsClient {
       ).timeout(timeout);
     } on http.ClientException catch (e) {
       throw WifiOtaOpsException('Could not reach WiFi OTA: ${e.message}');
+    } on TimeoutException {
+      throw WifiOtaOpsException('Could not reach WiFi OTA: timed out');
     }
     final body = response.body.trim();
     if (response.statusCode == 404) {
@@ -126,6 +153,8 @@ class WifiOtaOpsClient {
       ).timeout(timeout);
     } on http.ClientException catch (e) {
       throw WifiOtaOpsException('Could not reach WiFi OTA: ${e.message}');
+    } on TimeoutException {
+      throw WifiOtaOpsException('Could not reach WiFi OTA: timed out');
     }
     if (response.statusCode == 404) {
       throw WifiOtaOpsException('WiFi OTA not found', statusCode: 404);
@@ -146,6 +175,8 @@ class WifiOtaOpsClient {
       response = await _client.get(uri).timeout(timeout);
     } on http.ClientException catch (e) {
       throw WifiOtaOpsException('Could not reach WiFi OTA: ${e.message}');
+    } on TimeoutException {
+      throw WifiOtaOpsException('Could not reach WiFi OTA: timed out');
     }
     if (response.statusCode == 404) {
       throw WifiOtaOpsException('WiFi OTA not found', statusCode: 404);
@@ -166,6 +197,8 @@ class WifiOtaOpsClient {
       response = await _client.post(uri).timeout(timeout);
     } on http.ClientException catch (e) {
       throw WifiOtaOpsException('Could not reach WiFi OTA: ${e.message}');
+    } on TimeoutException {
+      throw WifiOtaOpsException('Could not reach WiFi OTA: timed out');
     }
     if (response.statusCode == 404) {
       throw WifiOtaOpsException('WiFi OTA not found', statusCode: 404);
@@ -186,6 +219,8 @@ class WifiOtaOpsClient {
       response = await _client.post(uri).timeout(timeout);
     } on http.ClientException catch (e) {
       throw WifiOtaOpsException('Could not reach WiFi OTA: ${e.message}');
+    } on TimeoutException {
+      throw WifiOtaOpsException('Could not reach WiFi OTA: timed out');
     }
     if (response.statusCode != 200) {
       throw WifiOtaOpsException(

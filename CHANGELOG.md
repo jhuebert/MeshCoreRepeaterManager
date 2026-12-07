@@ -36,6 +36,12 @@ All notable changes to MeshCoreRepeaterManager are documented here. The format f
 
 ### Fixed
 
+- **A WiFi ops update now survives a dropped reply.** A stalled window is
+  resent instead of ending the transfer, and Retry re-enters a staging of the
+  same image rather than aborting it, so the transfer continues from the
+  repeater's watermark. A raw timeout now shows as a normal WiFi OTA failure.
+  Windows also use the firmware's full 2 KB batch instead of four frames, so
+  the same transfer needs fewer round trips.
 - **Slow narrow presets and multi-hop routes now wait long enough.** Sign-in,
   the capability check, the image comparison, and the transfer derive their
   timeouts and spacing from the radio airtime and the stored route's hop
