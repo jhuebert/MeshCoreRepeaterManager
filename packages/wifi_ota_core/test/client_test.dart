@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -34,6 +35,32 @@ class FakeClient extends http.BaseClient {
         : body;
     return http.StreamedResponse(Stream.value(utf8.encode(text)), status);
   }
+}
+
+/// Mimics ElegantOTA rebooting after it wrote the image: the body is consumed,
+/// then the connection ends with no response.
+class RebootClient extends http.BaseClient {
+  RebootClient({this.hang = false});
+
+  final bool hang;
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    if (request.method == 'POST') {
+      await request.finalize().drain<void>();
+      if (hang) return Completer<http.StreamedResponse>().future;
+      throw http.ClientException('connection closed before full header');
+    }
+    return http.StreamedResponse(Stream.value(utf8.encode('{}')), 200);
+  }
+}
+
+/// Never reads the request body and never answers, so the upload times out
+/// before the image is sent.
+class IdleClient extends http.BaseClient {
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) =>
+      Completer<http.StreamedResponse>().future;
 }
 
 void main() {
@@ -83,6 +110,48 @@ void main() {
       expect(text, contains(imageMd5(image)));
       expect(text, contains('name="firmware"; filename="firmware.bin"'));
       expect(progress.last, (image.length, image.length));
+    });
+
+    test('a reboot after the whole image is sent is not a failure', () async {
+      final image = Uint8List.fromList('firmware bytes'.codeUnits);
+      for (final hang in [true, false]) {
+        final client = WifiOtaClient(
+          client: RebootClient(hang: hang),
+          timeout: const Duration(milliseconds: 20),
+        );
+        await client.upload(
+          base: Uri.parse('http://192.168.1.42/update'),
+          firmware: image,
+          md5Hex: imageMd5(image),
+        );
+      }
+    });
+
+    test('a timeout before the image is sent is a failure', () async {
+      final client = WifiOtaClient(
+        client: IdleClient(),
+        timeout: const Duration(milliseconds: 20),
+      );
+      expect(
+        () => client.upload(
+          base: Uri.parse('http://192.168.1.42/update'),
+          firmware: Uint8List(64),
+          md5Hex: 'ABCD',
+        ),
+        throwsA(isA<WifiOtaException>().having(
+            (e) => e.friendly, 'friendly', contains('before the image'))),
+      );
+    });
+
+    test('an identity timeout is reported as unreachable', () async {
+      final client = WifiOtaClient(
+        client: IdleClient(),
+        timeout: const Duration(milliseconds: 20),
+      );
+      expect(
+        () => client.identity(Uri.parse('http://192.168.1.42/update')),
+        throwsA(isA<WifiIdentityUnreachable>()),
+      );
     });
 
     test('a missing or non-uppercase MD5 is refused before upload', () async {

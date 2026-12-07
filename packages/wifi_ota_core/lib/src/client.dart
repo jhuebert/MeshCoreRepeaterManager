@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -78,6 +79,10 @@ class WifiOtaClient {
       throw WifiIdentityUnreachable(
         'Could not reach the update page: ${e.message}',
       );
+    } on TimeoutException {
+      throw const WifiIdentityUnreachable(
+        'The update page did not answer in time.',
+      );
     }
     if (response.statusCode != 200) {
       throw WifiIdentityUnreachable(
@@ -115,12 +120,16 @@ class WifiOtaClient {
       throw const WifiOtaException('The MD5 must be uppercase hex.');
     }
     final uri = base.resolve('update');
+    var sent = 0;
     final request = http.MultipartRequest('POST', uri)
       ..fields['MD5'] = md5Hex
       ..files.add(
         http.MultipartFile(
           'firmware',
-          _progressStream(firmware, onProgress, shouldCancel),
+          _progressStream(firmware, (value, total) {
+            sent = value;
+            onProgress?.call(value, total);
+          }, shouldCancel),
           firmware.length,
           filename: filename,
         ),
@@ -130,7 +139,20 @@ class WifiOtaClient {
     try {
       response = await _client.send(request).timeout(timeout);
     } on http.ClientException catch (e) {
-      throw WifiOtaException('The upload failed: ${e.message}');
+      // ElegantOTA reboots after writing the image and can close the
+      // connection without a reply. Once the whole body is out, the outcome
+      // is unknown here and the version read after the reboot decides it.
+      if (sent < firmware.length) {
+        throw WifiOtaException('The upload failed: ${e.message}');
+      }
+      return;
+    } on TimeoutException {
+      if (sent < firmware.length) {
+        throw const WifiOtaException(
+          'The upload stopped before the image was sent.',
+        );
+      }
+      return;
     }
     final body = await response.stream.bytesToString();
     if (response.statusCode != 200 || body.trim() != 'OK') {

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -135,6 +136,25 @@ class _Fake404Http extends http.BaseClient {
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
     return http.StreamedResponse(Stream.value(utf8.encode('not found')), 404);
+  }
+}
+
+/// ElegantOTA consumes the multipart body, writes the image, reboots, and
+/// never answers.
+class _RebootUploadHttp extends http.BaseClient {
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    if (request.method == 'GET' && request.url.path == '/update/identity') {
+      return http.StreamedResponse(
+        Stream.value(utf8.encode('{"id":"Roof","hardware":"ESP32"}')),
+        200,
+      );
+    }
+    if (request.method == 'POST' && request.url.path == '/update') {
+      await request.finalize().drain<void>();
+      return Completer<http.StreamedResponse>().future;
+    }
+    return http.StreamedResponse(Stream.value(utf8.encode('OK')), 200);
   }
 }
 
@@ -356,6 +376,30 @@ void main() {
     expect(client.commands, isNot(contains('start ota')));
     expect(app.updatePhase, UpdatePhase.readyToApply);
     expect(app.onlineNetStatus?.phase, WifiNetPhase.ready);
+  });
+
+  test('a WiFi page upload verifies after the reboot drops the reply',
+      () async {
+    const version = 'v1.18.0-r4';
+    final prefix = _sha16(Uint8List.fromList('a firmware image'.codeUnits));
+    final app = await _appWithFlow({
+      'start ota': 'Started: http://192.168.4.1/update',
+      'ota status':
+          'running=$version sha=$prefix state=idle size=0 off=0 err=0',
+      'ver': '$version (Build: today)',
+    });
+    app.nodeInfo = nodeInfo();
+    await _selectImage(app, 'xiao_s3_wio', version);
+    app.setOtaMethod(OtaMethod.wifi);
+    app.wifiConnectorFactory = FakeWifiConnector();
+    app.wifiClientFactory = WifiOtaClient(
+      client: _RebootUploadHttp(),
+      timeout: const Duration(milliseconds: 50),
+    );
+
+    await app.runUpdate(version: version);
+    expect(app.updatePhase, UpdatePhase.done);
+    expect(app.verifyMatched, isTrue);
   });
 
   test('method changes clear the saved update page', () async {

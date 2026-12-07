@@ -42,6 +42,10 @@ All notable changes to MeshCoreRepeaterManager are documented here. The format f
   repeater's watermark. A raw timeout now shows as a normal WiFi OTA failure.
   Windows also use the firmware's full 2 KB batch instead of four frames, so
   the same transfer needs fewer round trips.
+- **A WiFi page upload no longer fails when the repeater reboots before
+  replying.** Once the image is sent, the lost reply is treated as an unknown
+  outcome and the version and hash read after the reboot decide success, so a
+  completed update is not reported as an error.
 - **Slow narrow presets and multi-hop routes now wait long enough.** Sign-in,
   the capability check, the image comparison, and the transfer derive their
   timeouts and spacing from the radio airtime and the stored route's hop
