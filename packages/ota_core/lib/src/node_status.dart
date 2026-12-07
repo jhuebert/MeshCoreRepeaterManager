@@ -179,8 +179,16 @@ Future<T?> _queryOtaReport<T>(
   Uint8List Function() build,
   T? Function(List<int>) parse,
   int exactLength,
-  Duration timeout,
-) async {
+  Duration timeout, {
+  RouteTimingPolicy? timing,
+  int requestBytes = 32,
+}) async {
+  final window = timing?.responseTimeout(
+    requestBytes: requestBytes,
+    responseBytes: exactLength,
+    floor: timeout,
+  );
+  final effective = window != null && window > timeout ? window : timeout;
   final done = Completer<T?>();
   int? askTag;
   late StreamSubscription<Uint8List> sub;
@@ -198,7 +206,8 @@ Future<T?> _queryOtaReport<T>(
     final sent =
         await link.sendBinaryRequest(contact, [reqTypeOta, op.length, ...op]);
     askTag = sent.tag;
-    return await done.future.timeout(timeout, onTimeout: () => null);
+    final wait = effectiveTimeout(effective, sent.estTimeoutMs);
+    return await done.future.timeout(wait, onTimeout: () => null);
   } finally {
     await sub.cancel();
   }
@@ -208,9 +217,11 @@ Future<OtaNodeStatus?> queryNodeStatus(
   RadioLink link,
   Contact contact, {
   Duration timeout = const Duration(seconds: 3),
+  RouteTimingPolicy? timing,
 }) =>
     _queryOtaReport(link, contact, buildStatusQuery, parseStatusReport,
-        otaStatusReportLen, timeout);
+        otaStatusReportLen, timeout,
+        timing: timing);
 
 /// Measure the live REQ/RESPONSE path. Returns the echoed bytes, or null on
 /// timeout. Defaults to a small fixed payload so callers need no setup.
@@ -219,8 +230,10 @@ Future<Uint8List?> pingNode(
   Contact contact, {
   Uint8List? payload,
   Duration timeout = const Duration(seconds: 3),
+  RouteTimingPolicy? timing,
 }) {
   final echo = payload ?? Uint8List.fromList(const [1, 2, 3, 4]);
   return _queryOtaReport(link, contact, () => buildPing(echo), parsePingReport,
-      3 + echo.length + 2, timeout);
+      3 + echo.length + 2, timeout,
+      timing: timing, requestBytes: 32 + echo.length);
 }

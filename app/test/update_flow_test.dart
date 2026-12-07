@@ -769,6 +769,57 @@ void main() {
     expect(sw.elapsedMilliseconds, greaterThan(200));
   });
 
+  test('a manual route transfer derives 1-hop timing', () async {
+    const env = 'Xiao_S3_WIO_repeater';
+    final image = Uint8List.fromList(_FakeCompanion._pattern(0x5C, 120));
+    fake.setRunningForTest(image);
+    final stage = await flow.stage(fake.target, image, version: 'v1.18.0-r4');
+    await flow.transfer(
+      target: fake.target,
+      contract: OtaStartContract(
+        imageSize: image.length,
+        imageSha256: Uint8List.fromList(sha256.convert(image).bytes),
+        targetId: targetIdForEnvironment(env),
+        token: stage.token,
+      ),
+      ops: computeDelta(Uint8List(0), image).ops,
+      route: OtaRoute.parsePathList('c0'),
+      windowSize: 4,
+      opSpacing: Duration.zero,
+    );
+    expect(fake.stagedImage, image);
+  });
+
+  test('a manual route wins over a stale zero-hop timing', () async {
+    const env = 'Xiao_S3_WIO_repeater';
+    final image = Uint8List.fromList(_FakeCompanion._pattern(0x5C, 120));
+    fake.setRunningForTest(image);
+    final stage = await flow.stage(fake.target, image, version: 'v1.18.0-r4');
+    await flow.transfer(
+      target: fake.target,
+      contract: OtaStartContract(
+        imageSize: image.length,
+        imageSha256: Uint8List.fromList(sha256.convert(image).bytes),
+        targetId: targetIdForEnvironment(env),
+        token: stage.token,
+      ),
+      ops: computeDelta(Uint8List(0), image).ops,
+      route: OtaRoute.parsePathList('c0'),
+      windowSize: 4,
+      opSpacing: Duration.zero,
+      timing: RouteTimingPolicy(
+        radioParams: const RadioParams(
+          frequencyHz: 926000000,
+          bandwidthHz: 500000,
+          spreadingFactor: 7,
+          codingRate: 5,
+        ),
+        hops: 0,
+      ),
+    );
+    expect(fake.stagedImage, image);
+  });
+
   test('full pipeline: stage → transfer → ready → apply → verify', () async {
     const env = 'Xiao_S3_WIO_repeater';
     final baseImage = _FakeCompanion._pattern(0x22, 8192);

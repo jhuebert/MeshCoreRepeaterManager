@@ -349,6 +349,27 @@ void estimateTests() {
     expect(radio2, closeTo(temp * RadioPlan.radio2DutyFactor, 2));
   });
 
+  test('estimate stretches with hop count on a slow preset', () async {
+    final app = AppState();
+    const uk = LoRaPreset(
+      frequencyHz: 869618000,
+      bandwidthHz: 62500,
+      spreadingFactor: 8,
+      codingRate: 8,
+    );
+    final lib = FakeLibrary();
+    app.library = lib;
+    final entry = lib.addImage(Uint8List.fromList(List.filled(120000, 3)),
+        env: _board, version: 'v1.1.0-rc5');
+    app.libraryEntries = await lib.list();
+    await app.selectLibraryEntryForUpdate(entry);
+
+    final zero = app.estimateSecondsForPreset(uk, hops: 0);
+    final one = app.estimateSecondsForPreset(uk, hops: 1);
+    expect(zero, isNotNull);
+    expect(one, greaterThan(zero! * 1.2));
+  });
+
   test('no image means no estimate', () {
     final app = AppState();
     app.nodePreset = const LoRaPreset(

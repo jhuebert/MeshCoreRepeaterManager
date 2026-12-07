@@ -28,6 +28,10 @@ const otaUnsupportedSlotMessage =
     'This repeater has no OTA update slot. Flash an OTA-enabled fork build '
     'over USB first. nRF52 boards also need the one-time Stage0 seed.';
 
+/// Hop count of a transfer [route] (zero-hop routes have none).
+int otaRouteHopCount(OtaRoute route) =>
+    route.path.isEmpty ? 0 : PathUtils.getHashCount(route.encodedPathLen);
+
 /// Orchestrates one over-the-air update: login → probe → stage → transfer →
 /// apply → post-reboot verification. App-side "all intelligence": it picks
 /// images and transfer parameters; the node only applies ops and SHA-256s.
@@ -62,13 +66,20 @@ class UpdateFlow {
 
   /// Best-effort `OP_INFO` handshake. Returns null when the node does not
   /// answer (e.g. firmware older than the handshake) — the caller treats
-  /// null as "unknown, proceed". Sign-in uses the short default so a node
-  /// without the handshake cannot stall the wizard; callers that genuinely
-  /// need the target id can wait longer with [timeout].
+  /// null as "unknown, proceed". When [timing] is supplied the wait is
+  /// derived from the radio preset and hop count, floored at [timeout], so
+  /// slow narrow presets and multi-hop routes do not expire early.
   Future<OtaNodeInfo?> tryNodeInfo(Contact target,
-      {Duration timeout = const Duration(seconds: 2)}) async {
+      {Duration timeout = const Duration(seconds: 2),
+      RouteTimingPolicy? timing}) async {
     try {
-      return await queryNodeInfo(link, target, timeout: timeout);
+      final window = timing?.responseTimeout(
+        requestBytes: 32,
+        responseBytes: 84,
+        floor: timeout,
+      );
+      final wait = window != null && window > timeout ? window : timeout;
+      return await queryNodeInfo(link, target, timeout: wait);
     } catch (_) {
       return null;
     }
@@ -78,9 +89,16 @@ class UpdateFlow {
   /// that also carries the session id, upload position and capability bits.
   /// Null when the node does not implement the op or the reply is lost.
   Future<OtaNodeStatus?> nodeStatus(Contact target,
-      {Duration timeout = const Duration(seconds: 3)}) async {
+      {Duration timeout = const Duration(seconds: 3),
+      RouteTimingPolicy? timing}) async {
     try {
-      return await queryNodeStatus(link, target, timeout: timeout);
+      final window = timing?.responseTimeout(
+        requestBytes: 32,
+        responseBytes: 96,
+        floor: timeout,
+      );
+      final wait = window != null && window > timeout ? window : timeout;
+      return await queryNodeStatus(link, target, timeout: wait);
     } catch (_) {
       return null;
     }
@@ -89,9 +107,16 @@ class UpdateFlow {
   /// Echo a small payload over the op path to check the live REQ/RESPONSE
   /// route before committing to a transfer. Null on timeout/unsupported.
   Future<Uint8List?> ping(Contact target,
-      {Duration timeout = const Duration(seconds: 3)}) async {
+      {Duration timeout = const Duration(seconds: 3),
+      RouteTimingPolicy? timing}) async {
     try {
-      return await pingNode(link, target, timeout: timeout);
+      final window = timing?.responseTimeout(
+        requestBytes: 36,
+        responseBytes: 9,
+        floor: timeout,
+      );
+      final wait = window != null && window > timeout ? window : timeout;
+      return await pingNode(link, target, timeout: wait);
     } catch (_) {
       return null;
     }
@@ -145,7 +170,7 @@ class UpdateFlow {
   /// below this number has already been committed and must not be sent again.
   /// Returns null when the node did not answer (no live staging session, or a
   /// lost reply).
-  Future<int?> nextExpected(Contact target) async {
+  Future<int?> nextExpected(Contact target, {RouteTimingPolicy? timing}) async {
     final done = Completer<int?>();
     int? askTag;
     late StreamSubscription<Uint8List> sub;
@@ -164,7 +189,16 @@ class UpdateFlow {
       final sent = await link
           .sendBinaryRequest(target, [reqTypeOta, ask.length, ...ask]);
       askTag = sent.tag;
-      return await done.future.timeout(const Duration(seconds: 15));
+      final window = timing?.responseTimeout(
+        requestBytes: 32,
+        responseBytes: 48,
+        floor: const Duration(seconds: 15),
+      );
+      final base = window != null && window > const Duration(seconds: 15)
+          ? window
+          : const Duration(seconds: 15);
+      final wait = effectiveTimeout(base, sent.estTimeoutMs);
+      return await done.future.timeout(wait);
     } catch (_) {
       return null;
     } finally {
@@ -249,13 +283,16 @@ class UpdateFlow {
     void Function(TransferProgress)? onProgress,
     // Awaited between windows (e.g. renewing the repeater's tempradio window).
     Future<void> Function()? onWindowBoundary,
-    int windowSize = 12,
+    int? windowSize,
     WireOps? wireOps,
     int resumeFrom = 1,
     // Overrides the airtime-derived pacing (tests, or a caller that already
     // knows better).
     Duration? opSpacing,
     bool Function()? shouldCancel,
+    // Route/preset timing from the app. When null the flow derives it from
+    // the companion radio and the route itself.
+    RouteTimingPolicy? timing,
   }) async {
     if (route.manual) {
       try {
@@ -266,7 +303,15 @@ class UpdateFlow {
             'could not set the manual path on the companion: $e');
       }
     }
-    final spacing = opSpacing ?? await _pacing();
+    // A manual/entered route overrides the stored contact path the caller's
+    // [timing] was derived from; trust the route actually being sent.
+    final manualRoute = route.manual || route.path.isNotEmpty;
+    final effectiveTiming = manualRoute
+        ? await _policyFor(target, route: route) ?? timing
+        : timing ?? await _policyFor(target, route: route);
+    final spacing = opSpacing ??
+        effectiveTiming?.opSpacing(payloadBytes: otaMaxPayload) ??
+        const Duration(milliseconds: 150);
     final engine = OtaTransfer(
       link: link,
       contact: target,
@@ -275,15 +320,12 @@ class UpdateFlow {
       prebuiltOps: wireOps,
       resumeFrom: resumeFrom,
       windowSize: windowSize,
-      askTimeout: const Duration(seconds: 10),
       maxRetriesPerWindow: 12,
       // Pace to the radio, not to the companion's queue. One maximum-size
       // packet of airtime plus a short commit margin is enough; on hardware
       // tighter spacing travelled faster without costing extra re-sends.
       opSpacing: spacing,
-      // One cheap ask after the window covers the tail's commit; a longer
-      // settle just adds latency to every window.
-      askSettle: const Duration(milliseconds: 100),
+      timing: effectiveTiming,
       shouldCancel: shouldCancel,
     );
     final result = await engine.run(
@@ -293,28 +335,24 @@ class UpdateFlow {
     return result;
   }
 
-  /// Delay between queued ops, derived from the radio's airtime.
-  ///
-  /// A full-size op frame occupies the channel for its whole airtime, and the
-  /// node then commits it to flash. Queueing faster than that merely builds a
-  /// backlog of ops the node has not written yet, which the window report then
-  /// reads as "missing" — so every window gets re-broadcast. Falls back to a
-  /// safe constant when the radio parameters are unavailable.
-  Future<Duration> _pacing() async {
-    const fallback = Duration(milliseconds: 150);
+  /// Timing from the companion radio and the transfer route. Null when the
+  /// radio parameters are unavailable (callers fall back to constants).
+  Future<RouteTimingPolicy?> _policyFor(Contact target,
+      {OtaRoute? route}) async {
     try {
       final p = await link.radioParams();
-      final airtime = loraTimeOnAirMicros(
-        payloadBytes: otaMaxPayload,
-        spreadingFactor: p.spreadingFactor,
-        bandwidthHz: p.bandwidthHz,
-        codingRate: p.codingRate,
-      );
-      final us = airtime.round() + 60000; // airtime + commit margin
-      final candidate = Duration(microseconds: us);
-      return candidate > fallback ? candidate : fallback;
+      if (route != null) {
+        if (route.path.isEmpty) {
+          return RouteTimingPolicy(radioParams: p, hops: 0);
+        }
+        return RouteTimingPolicy(
+          radioParams: p,
+          hops: otaRouteHopCount(route),
+        );
+      }
+      return RouteTimingPolicy.fromContact(contact: target, radioParams: p);
     } catch (_) {
-      return fallback;
+      return null;
     }
   }
 

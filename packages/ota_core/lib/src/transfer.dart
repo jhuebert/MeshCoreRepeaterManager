@@ -341,17 +341,35 @@ class OtaTransfer {
     required this.contract,
     required this.ops,
     WireOps? prebuiltOps,
-    this.windowSize = 12,
-    this.askTimeout = const Duration(seconds: 10),
+    int? windowSize,
+    Duration? askTimeout,
     this.maxRetriesPerWindow = 12,
-    this.opSpacing = const Duration(milliseconds: 25),
+    Duration? opSpacing,
     this.resumeFrom = 1,
-    this.askSettle = const Duration(milliseconds: 250),
-    this.maxReasks = 1,
+    Duration? askSettle,
+    int? maxReasks,
     this.maxResendRounds = 12,
     this.companionFrameLimit = otaStockCompanionFrameLimit,
     this.shouldCancel,
-  })  : assert(windowSize >= 1),
+    RouteTimingPolicy? timing,
+  })  : timing = timing,
+        windowSize = windowSize ??
+            timing?.windowSizeFor(payloadBytes: otaMaxPayload) ??
+            12,
+        askTimeout = askTimeout ??
+            timing?.responseTimeout(
+              requestBytes: 32,
+              responseBytes: 48,
+              floor: const Duration(seconds: 10),
+            ) ??
+            const Duration(seconds: 10),
+        opSpacing = opSpacing ??
+            timing?.opSpacing(payloadBytes: otaMaxPayload) ??
+            const Duration(milliseconds: 25),
+        askSettle =
+            askSettle ?? timing?.askSettle ?? const Duration(milliseconds: 250),
+        maxReasks = maxReasks ?? timing?.maxReasks ?? 1,
+        assert(windowSize == null || windowSize >= 1),
         opsAtResume = resumeFrom > 1 ? resumeFrom - 1 : 0,
         wireOps = prebuiltOps ??
             wireOpsFor(ops,
@@ -376,6 +394,10 @@ class OtaTransfer {
       }
     }
   }
+
+  /// Route/preset timing, when the caller derived it. Null keeps the
+  /// legacy constants.
+  final RouteTimingPolicy? timing;
 
   final RadioLink link;
 
@@ -623,8 +645,9 @@ class OtaTransfer {
     final ask = buildAsk();
     final sent = await _sendOp(ask);
     _askTag = sent.tag;
+    final wait = effectiveTimeout(askTimeout, sent.estTimeoutMs);
     try {
-      _lastReport = await waiter.future.timeout(askTimeout);
+      _lastReport = await waiter.future.timeout(wait);
     } on TimeoutException {
       _lastReport = null;
     } finally {

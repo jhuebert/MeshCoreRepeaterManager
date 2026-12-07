@@ -710,10 +710,15 @@ class AppState extends ChangeNotifier {
       nodeStatus = status;
       // The handshake confirms the node's board and capabilities, but a node
       // without it can still take a WiFi update.
-      nodeInfo = status == null ? null : await flow.tryNodeInfo(t);
+      // Slow narrow presets and multi-hop routes need longer than the 2 s
+      // default, so derive the wait from the companion preset and the
+      // contact's stored path before asking.
+      final timing = await _timingFor(t);
+      nodeInfo =
+          nodeStatus == null ? null : await flow.tryNodeInfo(t, timing: timing);
       wifiOnlyMode = status == null;
       if (status == null) {
-        final board = (await _cliQuiet(t, 'board'))?.trim();
+        final board = (await _cliQuiet(t, 'board', timing: timing))?.trim();
         boardReply = board == null || board.isEmpty ? null : board;
         stockBoardEnvironment = boardReply == null
             ? null
@@ -726,9 +731,9 @@ class AppState extends ChangeNotifier {
         }
         // The radio facts are only needed for the off-mesh transfer options;
         // old firmware answers neither, and neither query makes the probe fail.
-        final radio = await _cliQuiet(t, 'get radio');
+        final radio = await _cliQuiet(t, 'get radio', timing: timing);
         nodePreset = radio == null ? null : LoRaPreset.parse(radio);
-        radio2Status = await _cliQuiet(t, 'radio2 status');
+        radio2Status = await _cliQuiet(t, 'radio2 status', timing: timing);
         // The fork reports `preset=f,bw,sf,cr` on every status line, including
         // `off; paused`. Older firmware omits it — then the operator enters it.
         final presetField =
@@ -773,9 +778,58 @@ class AppState extends ChangeNotifier {
 
   /// A CLI read on the checked node that is allowed to fail (old firmware,
   /// a command the role does not expose). Returns null on any error.
-  Future<String?> _cliQuiet(Contact t, String command) async {
+  ///
+  /// Read-only and idempotent, so a timeout is retried once: on slow
+  /// multi-hop routes a single lost datagram should not erase the fact.
+  Future<String?> _cliQuiet(Contact t, String command,
+      {RouteTimingPolicy? timing}) async {
+    final timeout = timing?.cliTimeout();
     try {
-      return await _flow!.client.remoteCli(t, command);
+      return await _flow!.client.remoteCli(t, command,
+          timeout: timeout ?? const Duration(seconds: 45));
+    } on CompanionTimeoutException {
+      try {
+        return await _flow!.client.remoteCli(
+          t,
+          command,
+          timeout: timeout ?? const Duration(seconds: 45),
+        );
+      } catch (_) {
+        return null;
+      }
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Timing for the live-mesh path to [t]: companion preset (the same mesh
+  /// as the node for a live transfer) plus the stored DIRECT hop count.
+  ///
+  /// An armed off-mesh plan is zero-hop on the plan preset, but only once
+  /// the radios have actually moved (`_radioMoved`); before arming (probe,
+  /// resume checks) the live mesh is the truth, whatever plan was selected.
+  Future<RouteTimingPolicy?> _timingFor(Contact t,
+      {bool zeroHop = false}) async {
+    final link = _link;
+    final armed = _radioMoved;
+    final planned = armed && radioPlan.usesRadio ? radioPlan.preset : null;
+    final preset = planned ?? nodePreset ?? companionPreset;
+    final zero = zeroHop || armed;
+    try {
+      if (preset != null) {
+        return RouteTimingPolicy.fromContact(
+          contact: t,
+          radioParams: _paramsFor(preset),
+          zeroHop: zero,
+        );
+      }
+      if (link == null) return null;
+      final params = await link.radioParams();
+      return RouteTimingPolicy.fromContact(
+        contact: t,
+        radioParams: params,
+        zeroHop: zero,
+      );
     } catch (_) {
       return null;
     }
@@ -1165,15 +1219,25 @@ class AppState extends ChangeNotifier {
       }
     }
     if (!blockHashSupported) {
-      throw UpdateFlowException(
-          'This repeater does not support comparing its running image. '
-          'Update its firmware over USB first.');
+      // The 2 s sign-in probe can expire on slow narrow presets even when
+      // the node does answer; give it one longer chance before refusing.
+      final retried = await retryNodeInfo();
+      if (!retried || !blockHashSupported) {
+        throw UpdateFlowException(
+            'This repeater does not support comparing its running image. '
+            'Update its firmware over USB first.');
+      }
     }
     clearComparison();
     comparing = true;
     notifyListeners();
+    final timing = await _timingFor(t);
     final client = BlockHashClient(
-        link: link, contact: t, timeout: const Duration(seconds: 10));
+      link: link,
+      contact: t,
+      timeout: const Duration(seconds: 10),
+      timing: timing,
+    );
     try {
       final result = await computeRemoteDiff(
         client: client,
@@ -1220,7 +1284,12 @@ class AppState extends ChangeNotifier {
     final t = target;
     final flow = _flow;
     if (t == null || flow == null) return false;
-    final info = await flow.tryNodeInfo(t, timeout: const Duration(seconds: 8));
+    final timing = await _timingFor(t);
+    final info = await flow.tryNodeInfo(
+      t,
+      timeout: const Duration(seconds: 8),
+      timing: timing,
+    );
     if (info == null) return false;
     nodeInfo = info;
     notifyListeners();
@@ -1369,14 +1438,23 @@ class AppState extends ChangeNotifier {
   static const double estimateOpSeconds = 1.5;
 
   /// Transfer estimate in seconds for the selected image. [factor] scales for
-  /// radio2 (it shares the radio, so ops cost roughly twice as long).
-  int? estimateSecondsForPreset(LoRaPreset? preset, {double factor = 1.0}) {
+  /// radio2 (it shares the radio, so ops cost roughly twice as long). [hops]
+  /// stretches each op by its relay airtime on slow presets.
+  int? estimateSecondsForPreset(LoRaPreset? preset,
+      {double factor = 1.0, int? hops}) {
     final bytes = estimatedTransferBytes;
     if (preset == null || bytes == null || bytes <= 0) return null;
     // The literal size the transfer actually sends: the stock companion's
     // frame limit, not the on-air maximum (see wireOpsFor).
     final ops = (bytes / otaLiteralChunkForBinaryReq()).ceil() + 16;
-    return (ops * estimateOpSeconds * factor).ceil();
+    final policy = RouteTimingPolicy(
+      radioParams: _paramsFor(preset),
+      hops: hops ?? 0,
+    );
+    final spacing =
+        policy.opSpacing(payloadBytes: otaMaxPayload).inMilliseconds / 1000.0;
+    final perOp = spacing > estimateOpSeconds ? spacing : estimateOpSeconds;
+    return (ops * perOp * factor).ceil();
   }
 
   /// Transfer estimate in seconds for [mode] at the current selection. The
@@ -1399,7 +1477,17 @@ class AppState extends ChangeNotifier {
       final preset = radioPlan.usesRadio && radioPlan.preset != null
           ? radioPlan.preset
           : await _liveParams(link);
-      return estimateSecondsForPreset(preset, factor: radioPlan.estimateFactor);
+      final t = target;
+      final hops = radioPlan.requiresZeroHop
+          ? 0
+          : t == null
+              ? 0
+              : _estimateHops(t);
+      return estimateSecondsForPreset(
+        preset,
+        factor: radioPlan.estimateFactor,
+        hops: hops,
+      );
     } catch (_) {
       return null;
     }
@@ -1849,7 +1937,7 @@ class AppState extends ChangeNotifier {
       // a dead path would otherwise leave an armed session nobody can feed.
       if (resume == null && nodeInfo?.supportsPing == true) {
         final started = DateTime.now();
-        final echo = await flow.ping(t);
+        final echo = await flow.ping(t, timing: await _timingFor(t));
         // Advisory only: the arm below is itself a round trip, so a lost
         // ping must never block an update that would otherwise work.
         log_(echo == null
@@ -1861,7 +1949,7 @@ class AppState extends ChangeNotifier {
       // it is minted by OP_START, which the transfer sends later.
       OtaNodeStatus? caps;
       if (resume == null && nodeInfo?.supportsStatus == true) {
-        caps = await flow.nodeStatus(t);
+        caps = await flow.nodeStatus(t, timing: await _timingFor(t));
       }
       var token = 0;
       if (resume == null) {
@@ -1915,6 +2003,7 @@ class AppState extends ChangeNotifier {
       notifyListeners();
 
       try {
+        final transferTiming = await _timingFor(t);
         await flow.transfer(
           target: t,
           contract: OtaStartContract(
@@ -1927,7 +2016,7 @@ class AppState extends ChangeNotifier {
           wireOps: wireOps,
           resumeFrom: resume?.nextExpected ?? 1,
           route: route,
-          windowSize: 16,
+          timing: transferTiming,
           onProgress: (p) {
             progress = p;
             notifyListeners();
@@ -2130,13 +2219,15 @@ class AppState extends ChangeNotifier {
     }
     try {
       final client = BlockHashClient(
-          link: link,
-          contact: t,
-          staged: true,
-          // Live-mesh replies can be slow; a longer window and one extra
-          // retry avoid a false "no answer" on an otherwise good session.
-          timeout: const Duration(seconds: 15),
-          retries: 4);
+        link: link,
+        contact: t,
+        staged: true,
+        // Live-mesh replies can be slow; a longer window and one extra
+        // retry avoid a false "no answer" on an otherwise good session.
+        timeout: const Duration(seconds: 15),
+        retries: 4,
+        timing: await _timingFor(t),
+      );
       // The node caps one hash range at 32 KB and the offset/length must be
       // 4-byte aligned. A single request for a whole staged image is always
       // rejected, so verify in 32 KB chunks. Two ranges per exchange keeps the
@@ -2244,8 +2335,12 @@ class AppState extends ChangeNotifier {
               restoreSelection: restoreResumeSelection,
               nodeInfo: (t) async {
                 try {
-                  final info = await queryNodeInfo(_link!, t,
-                      timeout: const Duration(seconds: 5));
+                  final info = await queryNodeInfo(
+                    _link!,
+                    t,
+                    timeout: const Duration(seconds: 5),
+                    timing: await _timingFor(t),
+                  );
                   nodeInfo = info;
                   return info;
                 } catch (_) {
@@ -2259,8 +2354,10 @@ class AppState extends ChangeNotifier {
                 nodeStatus = s;
                 return s;
               },
-              nextExpected: (t) => _flow!.nextExpected(t),
-              nodeStatus: (t) => _flow!.nodeStatus(t),
+              nextExpected: (t) async =>
+                  _flow!.nextExpected(t, timing: await _timingFor(t)),
+              nodeStatus: (t) async =>
+                  _flow!.nodeStatus(t, timing: await _timingFor(t)),
               verifyStaged: verifyStagedPrefix,
             );
       final decision = await controller.check(password);
@@ -2559,6 +2656,22 @@ class AppState extends ChangeNotifier {
     log.add('[$ts] $message');
     if (log.length > 300) log.removeRange(0, log.length - 300);
     notifyListeners();
+  }
+
+  /// Hop count for the transfer estimate: the manual path when one is
+  /// entered, else the stored DIRECT hops, else zero-hop.
+  int _estimateHops(Contact t) {
+    final entered = manualRoutePath.trim();
+    if (entered.isNotEmpty) {
+      try {
+        final route = OtaRoute.parsePathList(entered);
+        return otaRouteHopCount(route);
+      } catch (_) {
+        return 0; // Review surfaces the parse error; an estimate must not.
+      }
+    }
+    if (!t.hasDirectRoute) return 0;
+    return PathUtils.getHashCount(t.outPathLen);
   }
 
   OtaRoute _routeFor(Contact t) {

@@ -2,8 +2,8 @@
   "format": 1,
   "files": {
     "app/lib/app_state.dart": {
-      "covered": 866,
-      "total": 1197
+      "covered": 892,
+      "total": 1236
     },
     "app/lib/main.dart": {
       "covered": 4,
@@ -86,8 +86,8 @@
       "total": 15
     },
     "app/lib/services/update_flow.dart": {
-      "covered": 124,
-      "total": 144
+      "covered": 137,
+      "total": 156
     },
     "app/lib/services/wifi_connector.dart": {
       "covered": 38,
@@ -201,6 +201,10 @@
       "covered": 11,
       "total": 13
     },
+    "packages/mesh_protocol/lib/src/route_timing.dart": {
+      "covered": 57,
+      "total": 57
+    },
     "packages/mesh_protocol/lib/src/telemetry_codec.dart": {
       "covered": 29,
       "total": 29
@@ -214,20 +218,20 @@
       "total": 20
     },
     "packages/ota_core/lib/src/block_hash.dart": {
-      "covered": 161,
-      "total": 165
+      "covered": 172,
+      "total": 177
     },
     "packages/ota_core/lib/src/delta.dart": {
       "covered": 123,
       "total": 130
     },
     "packages/ota_core/lib/src/node_info.dart": {
-      "covered": 44,
-      "total": 44
+      "covered": 47,
+      "total": 47
     },
     "packages/ota_core/lib/src/node_status.dart": {
-      "covered": 71,
-      "total": 75
+      "covered": 73,
+      "total": 79
     },
     "packages/ota_core/lib/src/ota_status.dart": {
       "covered": 57,
@@ -238,8 +242,8 @@
       "total": 115
     },
     "packages/ota_core/lib/src/transfer.dart": {
-      "covered": 233,
-      "total": 235
+      "covered": 240,
+      "total": 241
     },
     "packages/ota_core/lib/src/wifi_ota_status.dart": {
       "covered": 19,
