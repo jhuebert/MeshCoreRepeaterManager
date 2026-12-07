@@ -2,15 +2,15 @@
   "format": 1,
   "files": {
     "app/lib/app_state.dart": {
-      "covered": 801,
-      "total": 1092
+      "covered": 866,
+      "total": 1197
     },
     "app/lib/main.dart": {
       "covered": 4,
       "total": 14
     },
     "app/lib/screens/connect_screen.dart": {
-      "covered": 117,
+      "covered": 118,
       "total": 161
     },
     "app/lib/screens/firmware_screen.dart": {
@@ -38,8 +38,8 @@
       "total": 74
     },
     "app/lib/screens/transfer_screen.dart": {
-      "covered": 220,
-      "total": 247
+      "covered": 238,
+      "total": 255
     },
     "app/lib/screens/verify_screen.dart": {
       "covered": 56,
@@ -66,8 +66,8 @@
       "total": 143
     },
     "app/lib/services/literal_compression.dart": {
-      "covered": 35,
-      "total": 35
+      "covered": 37,
+      "total": 37
     },
     "app/lib/services/radio_plan.dart": {
       "covered": 72,
@@ -86,12 +86,12 @@
       "total": 15
     },
     "app/lib/services/update_flow.dart": {
-      "covered": 119,
-      "total": 139
+      "covered": 124,
+      "total": 144
     },
     "app/lib/services/wifi_connector.dart": {
-      "covered": 27,
-      "total": 27
+      "covered": 38,
+      "total": 38
     },
     "app/lib/services/wifi_ota_service.dart": {
       "covered": 10,
@@ -142,7 +142,7 @@
       "total": 126
     },
     "packages/device_link/lib/src/tcp_device_link.dart": {
-      "covered": 230,
+      "covered": 225,
       "total": 249
     },
     "packages/mesh_protocol/lib/src/airtime.dart": {
@@ -222,8 +222,8 @@
       "total": 130
     },
     "packages/ota_core/lib/src/node_info.dart": {
-      "covered": 43,
-      "total": 43
+      "covered": 44,
+      "total": 44
     },
     "packages/ota_core/lib/src/node_status.dart": {
       "covered": 71,
@@ -260,6 +260,10 @@
     "packages/wifi_ota_core/lib/src/client.dart": {
       "covered": 48,
       "total": 56
+    },
+    "packages/wifi_ota_core/lib/src/ops_client.dart": {
+      "covered": 93,
+      "total": 96
     }
   }
 }

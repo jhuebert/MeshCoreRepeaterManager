@@ -154,6 +154,9 @@ class AppState extends ChangeNotifier {
   /// Test seam for the update page HTTP client.
   WifiOtaClient? wifiClientFactory;
 
+  /// Test seam for the WiFi ops HTTP client.
+  WifiOtaOpsClient? wifiOpsClientFactory;
+
   RadioLink? _link;
   CompanionClient? _client;
   UpdateFlow? _flow;
@@ -234,6 +237,19 @@ class AppState extends ChangeNotifier {
       ? stockBoardEnvironment != null
       : (nodeInfo != null && nodeInfo!.slotSize > 0);
 
+  /// True when the fork serves LoRa OTA ops over WiFi. The app prefers this
+  /// path and falls back to the stock update page otherwise.
+  bool get wifiOpsSupported =>
+      !wifiOnlyMode &&
+      (nodeInfo?.supportsWifiOta ?? false) &&
+      (nodeInfo?.slotSize ?? 0) > 0;
+
+  /// True after a WiFi ops transfer reached ready. Commit then goes over
+  /// WiFi too; ElegantOTA reboots on upload and has no commit step.
+  bool _wifiOpsActive = false;
+
+  bool get wifiOpsActive => _wifiOpsActive;
+
   /// Stored credentials or a live station mean `start ota` serves on the LAN.
   /// Otherwise it opens the `MeshCore-OTA` hotspot.
   bool get wifiLanAvailable =>
@@ -252,6 +268,7 @@ class AppState extends ChangeNotifier {
   /// keeps it, so Transfer's Retry does not start a second web server.
   void clearWifiRun() {
     wifiOtaUrl = null;
+    _wifiOpsActive = false;
     wifiProgress = 0;
     wifiProblem = null;
     wifiPreflight = false;
@@ -1455,9 +1472,11 @@ class AppState extends ChangeNotifier {
       String? instruction;
       if (wifiMode == WifiUploadMode.hotspot) {
         final connector = wifiConnectorFactory ??
-            (Platform.isAndroid || Platform.isIOS
-                ? const ManualWifiConnector()
-                : PlatformWifiConnector());
+            (Platform.isAndroid
+                ? AndroidWifiConnector()
+                : Platform.isIOS
+                    ? const ManualWifiConnector()
+                    : PlatformWifiConnector());
         final joined = await connector.join('MeshCore-OTA');
         if (joined == WifiJoinResult.joined) {
           await reconnect();
@@ -1468,8 +1487,8 @@ class AppState extends ChangeNotifier {
           }
         } else {
           instruction = joined == WifiJoinResult.denied
-              ? 'The system refused the join. Join MeshCore-OTA in your device '
-                  'settings, then retry.'
+              ? 'The system refused the join. Allow nearby devices, join '
+                  'MeshCore-OTA in your device settings, or retry.'
               : 'Join MeshCore-OTA in your device settings, then retry.';
         }
       } else {
@@ -1493,6 +1512,20 @@ class AppState extends ChangeNotifier {
     }
 
     wifiPreflight = false;
+    if (wifiOpsSupported) {
+      try {
+        await _runWifiOpsTransfer(url);
+        return;
+      } on WifiOtaOpsException catch (e) {
+        if (!e.notFound) {
+          wifiProblem = e.friendly;
+          updatePhase = UpdatePhase.failed;
+          notifyListeners();
+          throw UpdateFlowException(e.friendly);
+        }
+        log_('WiFi ops not found, using update page');
+      }
+    }
     updatePhase = UpdatePhase.transferring;
     notifyListeners();
     try {
@@ -1540,6 +1573,147 @@ class AppState extends ChangeNotifier {
       wifiProblem = 'The repeater did not come back on the new firmware. '
           'Check it before trying again.';
     }
+    notifyListeners();
+  }
+
+  /// LoRa ops over WiFi. The op frames are the LoRa wire format sent as HTTP
+  /// windows to the ops server started by the same `start ota`. Full image
+  /// only, one POST per window, resume from the firmware next_expected.
+  Future<void> _runWifiOpsTransfer(Uri elegantBase) async {
+    final image = _selectedImage!;
+    final info = nodeInfo!;
+    if (image.length > info.slotSize) {
+      throw UpdateFlowException(
+          "image is larger than this repeater's update slot");
+    }
+    final opsBase = wifiOpsBase(elegantBase);
+    final client = wifiOpsClientFactory ?? WifiOtaOpsClient();
+    final ops = wireOpsFor([LiteralOp(image)]);
+    final sha = sha256List(image);
+    updatePhase = UpdatePhase.staging;
+    log_('arming the update over WiFi');
+    notifyListeners();
+    // Drop a stranded staging before arming, over the same WiFi link.
+    try {
+      final stale = OtaStatus.parse(await client.status(opsBase));
+      if (stale != null &&
+          (stale.state == OtaPhase.staging || stale.state == OtaPhase.ready)) {
+        await client.abort(opsBase);
+      }
+    } on WifiOtaOpsException catch (e) {
+      if (e.notFound) rethrow;
+    }
+    final shaHex = sha256.convert(image).toString();
+    final stageReply = await client.stage(
+      opsBase,
+      size: image.length,
+      shaHex: shaHex,
+      version: selectedVersion ?? 'unknown',
+    );
+    final token = parseStageToken(stageReply);
+    if (token == null) {
+      throw UpdateFlowException('staging was refused', deviceReply: stageReply);
+    }
+    final start = buildStart(
+      size: image.length,
+      sha256: sha,
+      targetId: info.targetId,
+      token: token,
+    );
+    final allFrames = <Uint8List>[start, ...ops.frames];
+    updatePhase = UpdatePhase.transferring;
+    notifyListeners();
+    var cursor = 0;
+    const windowSize = 4;
+    while (cursor < allFrames.length) {
+      if (cancelRequested) {
+        try {
+          await client.abort(opsBase);
+        } catch (_) {}
+        const message = 'The upload was stopped.';
+        wifiProblem = message;
+        updatePhase = UpdatePhase.failed;
+        notifyListeners();
+        throw UpdateFlowException(message);
+      }
+      final end = (cursor + windowSize).clamp(0, allFrames.length);
+      final window = allFrames.sublist(cursor, end);
+      late final WifiOtaOpsResult result;
+      try {
+        result = await client.postOps(opsBase, window);
+      } on WifiOtaOpsException catch (e) {
+        if (e.notFound && cursor == 0) rethrow;
+        // A dropped link is not proof of loss. Read the watermark.
+        try {
+          final statusText = await client.status(opsBase);
+          final parsed = OtaStatus.parse(statusText);
+          if (parsed == null) rethrow;
+          if (parsed.state == OtaPhase.error) {
+            throw UpdateFlowException(
+              'the staged image did not pass verification (${otaErrLabel(parsed.err)})',
+            );
+          }
+          // Resume point from status offset is ops applied only when the
+          // firmware reports it; fall back to resending this window.
+          rethrow;
+        } catch (inner) {
+          if (inner is UpdateFlowException) rethrow;
+          wifiProblem = inner is WifiOtaOpsException
+              ? inner.friendly
+              : 'WiFi update failed: $inner';
+          updatePhase = UpdatePhase.failed;
+          notifyListeners();
+          throw UpdateFlowException(wifiProblem!);
+        }
+      }
+      final status = OtaStatus.parse(result.status);
+      if (status != null && status.state == OtaPhase.error) {
+        throw UpdateFlowException(
+          'the staged image did not pass verification (${otaErrLabel(status.err)})',
+        );
+      }
+      final next = result.nextExpected;
+      if (next != null) {
+        // Index in allFrames is seq, START is seq 0 at index 0.
+        cursor = next.clamp(0, allFrames.length);
+      } else {
+        cursor = end;
+      }
+      wifiProgress = cursor / allFrames.length;
+      notifyListeners();
+      if (status != null && status.state == OtaPhase.ready) {
+        cursor = allFrames.length;
+      }
+    }
+    // The node verifies the SHA at OP_END in flash. Poll over WiFi until
+    // ready, never over the LoRa radio.
+    final deadline = DateTime.now().add(const Duration(seconds: 60));
+    for (;;) {
+      final text = await client.status(opsBase);
+      final status = OtaStatus.parse(text);
+      if (status == null) {
+        if (DateTime.now().isAfter(deadline)) {
+          throw UpdateFlowException('unparseable WiFi status',
+              deviceReply: text);
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+        continue;
+      }
+      if (status.state == OtaPhase.ready) break;
+      if (status.state == OtaPhase.error) {
+        throw UpdateFlowException(
+          'the staged image did not pass verification (${otaErrLabel(status.err)})',
+        );
+      }
+      if (DateTime.now().isAfter(deadline)) {
+        throw UpdateFlowException('the node did not finish verifying in time');
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+    }
+    _wifiOpsActive = true;
+    wifiProgress = 1;
+    updatePhase = UpdatePhase.readyToApply;
+    log_('the repeater verified the image over WiFi');
     notifyListeners();
   }
 
@@ -2294,7 +2468,20 @@ class AppState extends ChangeNotifier {
     for (var attempt = 1; attempt <= maxAttempts; attempt++) {
       late bool acknowledged;
       try {
-        acknowledged = await flow.apply(t);
+        if (_wifiOpsActive && wifiOtaUrl != null) {
+          final client = wifiOpsClientFactory ?? WifiOtaOpsClient();
+          try {
+            await client.apply(wifiOpsBase(wifiOtaUrl!));
+            acknowledged = true;
+          } on WifiOtaOpsException catch (e) {
+            // The node reboots before it can answer over WiFi either.
+            // A lost reply is unknown outcome, decided by the hash below.
+            acknowledged = false;
+            log_('apply not acknowledged (${e.friendly})');
+          }
+        } else {
+          acknowledged = await flow.apply(t);
+        }
       } catch (e) {
         updatePhase = UpdatePhase.failed;
         notifyListeners();
