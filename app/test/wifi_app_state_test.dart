@@ -402,6 +402,31 @@ void main() {
     expect(app.verifyMatched, isTrue);
   });
 
+  test('an online download reports a refused firmware download', () async {
+    const env = 'xiao_s3_wio_repeater_observer';
+    const version = 'v1.18.0-r4';
+    final app = await _appWithFlow({
+      'ota status':
+          'running=v1.1.0 sha=2979666babcfc001 state=error size=0 off=0 err=14',
+      'ota fetch ver': 'OK - online version set ver=$version',
+      'ota fetch sha': 'OK - online sha set sha=12345678',
+      'ota fetch start': 'OK - online fetch armed ver=$version',
+      'ota net': 'net=asset ver=$version sha=12345678 got=0 size=0 err=0',
+    });
+    app.nodeInfo = nodeInfo(
+        targetId: targetIdForEnvironment(env),
+        features: otaFeatDelta | otaFeatApply | otaFeatOnlineFetch);
+    await _selectImage(app, env, version);
+    app.setOtaMethod(OtaMethod.onlineFetch);
+
+    await expectLater(
+      app.runUpdate(version: version),
+      throwsA(isA<UpdateFlowException>().having((e) => e.message, 'message',
+          contains('the firmware download was refused'))),
+    );
+    expect(app.updatePhase, UpdatePhase.failed);
+  });
+
   test('method changes clear the saved update page', () async {
     final app = await _appWithFlow({});
     app.setOtaMethod(OtaMethod.wifi);
