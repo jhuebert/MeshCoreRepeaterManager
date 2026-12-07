@@ -273,7 +273,7 @@ class UpdateFlow {
     final effectiveTiming = timing ?? await _policyFor(target, route: route);
     final spacing = opSpacing ??
         effectiveTiming?.opSpacing(payloadBytes: otaMaxPayload) ??
-        await _pacing();
+        const Duration(milliseconds: 150);
     final engine = OtaTransfer(
       link: link,
       contact: target,
@@ -315,31 +315,6 @@ class UpdateFlow {
       return RouteTimingPolicy.fromContact(contact: target, radioParams: p);
     } catch (_) {
       return null;
-    }
-  }
-
-  /// Delay between queued ops, derived from the radio's airtime.
-  ///
-  /// A full-size op frame occupies the channel for its whole airtime, and the
-  /// node then commits it to flash. Queueing faster than that merely builds a
-  /// backlog of ops the node has not written yet, which the window report then
-  /// reads as "missing" — so every window gets re-broadcast. Falls back to a
-  /// safe constant when the radio parameters are unavailable.
-  Future<Duration> _pacing() async {
-    const fallback = Duration(milliseconds: 150);
-    try {
-      final p = await link.radioParams();
-      final airtime = loraTimeOnAirMicros(
-        payloadBytes: otaMaxPayload,
-        spreadingFactor: p.spreadingFactor,
-        bandwidthHz: p.bandwidthHz,
-        codingRate: p.codingRate,
-      );
-      final us = airtime.round() + 60000; // airtime + commit margin
-      final candidate = Duration(microseconds: us);
-      return candidate > fallback ? candidate : fallback;
-    } catch (_) {
-      return fallback;
     }
   }
 

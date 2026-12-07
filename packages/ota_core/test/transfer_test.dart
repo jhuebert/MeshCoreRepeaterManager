@@ -354,6 +354,54 @@ void main() {
     expect(progress.last.fraction, 1.0);
   });
 
+  test('timing supplies the engine defaults', () async {
+    final harness = _Harness();
+    final base = Uint8List.fromList(
+        List<int>.generate(8192, (i) => (i * 31 + 7) & 0xFF));
+    final target = _mutate(base, random);
+    harness.wire(base: base, target: target);
+    harness.node.arm(
+      size: target.length,
+      sha256: _sha256Bytes(target),
+      token: 0xBADC0FFE,
+    );
+    harness.link.binaryRequestHandler = (contact, reqData, tag) async {
+      if (reqData.length >= 2 && reqData[0] == reqTypeOta) {
+        final flen = reqData[1];
+        if (reqData.length < 2 + flen) return;
+        final frame = Uint8List.fromList(reqData.sublist(2, 2 + flen));
+        for (final response in harness.node.handlePacket(frame)) {
+          harness.link.simulatePush(binaryResponsePush(contact, tag, response));
+        }
+      }
+    };
+    final ops = computeDelta(base, target).ops;
+    final transfer = OtaTransfer(
+      link: harness.link,
+      contact: targetContact,
+      contract: OtaStartContract(
+        imageSize: target.length,
+        imageSha256: _sha256Bytes(target),
+        targetId: _testTargetId,
+        token: 0xBADC0FFE,
+      ),
+      ops: ops,
+      timing: RouteTimingPolicy(
+        radioParams: const RadioParams(
+          frequencyHz: 926000000,
+          bandwidthHz: 500000,
+          spreadingFactor: 7,
+          codingRate: 5,
+        ),
+        hops: 0,
+      ),
+    );
+    expect(transfer.windowSize, greaterThan(0));
+    final result = await transfer.run();
+    expect(harness.node.state, FakeNodeState.ready);
+    expect(result.packetsSent, greaterThan(0));
+  });
+
   test('the window boundary hook is awaited between windows', () async {
     final harness = _Harness();
     final base = Uint8List.fromList(
