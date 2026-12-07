@@ -10,6 +10,10 @@ enum WifiJoinResult { joined, denied, unavailable }
 abstract class WifiConnector {
   Future<bool> get supported;
   Future<WifiJoinResult> join(String ssid);
+
+  /// Release a hotspot binding created by [join]. A no-op where the platform
+  /// cannot bind the process to the network.
+  Future<void> leave();
 }
 
 /// The SSID and fixed gateway of the hotspot `start ota` opens when the
@@ -27,6 +31,9 @@ class ManualWifiConnector implements WifiConnector {
 
   @override
   Future<WifiJoinResult> join(String ssid) async => WifiJoinResult.unavailable;
+
+  @override
+  Future<void> leave() async {}
 }
 
 typedef ProcessRunner = Future<ProcessResult> Function(
@@ -74,6 +81,9 @@ class PlatformWifiConnector implements WifiConnector {
     }
   }
 
+  @override
+  Future<void> leave() async {}
+
   (String, List<String>) _command(String ssid) {
     if (_isLinux) return ('nmcli', ['device', 'wifi', 'connect', ssid]);
     if (_isMacOS) {
@@ -119,6 +129,18 @@ class AndroidWifiConnector implements WifiConnector {
       return WifiJoinResult.denied;
     }
   }
+
+  @override
+  Future<void> leave() async {
+    if (!_isAndroid) return;
+    try {
+      await _channel.invokeMethod<void>('leave');
+    } on MissingPluginException {
+      // Older build with no release hook; the process ends at the next stop.
+    } on PlatformException {
+      // Best effort.
+    }
+  }
 }
 
 class FakeWifiConnector implements WifiConnector {
@@ -126,6 +148,7 @@ class FakeWifiConnector implements WifiConnector {
 
   WifiJoinResult result;
   final List<String> joined = [];
+  bool left = false;
 
   @override
   Future<bool> get supported async => true;
@@ -134,5 +157,10 @@ class FakeWifiConnector implements WifiConnector {
   Future<WifiJoinResult> join(String ssid) async {
     joined.add(ssid);
     return result;
+  }
+
+  @override
+  Future<void> leave() async {
+    left = true;
   }
 }

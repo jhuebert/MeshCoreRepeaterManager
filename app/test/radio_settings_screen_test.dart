@@ -256,6 +256,22 @@ void main() {
     expect(find.text('Over the mesh'), findsOneWidget);
   });
 
+  testWidgets('a stock repeater offers only its WiFi page', (tester) async {
+    _bigView(tester);
+    final app = _app();
+    app.wifiOnlyMode = true;
+    app.stockBoardEnvironment = 'Xiao_S3_WIO_repeater_observer';
+    await tester.pumpWidget(wrap(app, const RadioSettingsScreen()));
+    await tester.pump();
+
+    expect(find.text('Over the mesh'), findsNothing);
+    expect(find.text('Over WiFi, repeater hotspot'), findsOneWidget);
+    expect(find.text('Download on the repeater'), findsNothing);
+    await tester.tap(find.text('Review'));
+    await tester.pumpAndSettle();
+    expect(app.otaMethod, OtaMethod.wifi);
+  });
+
   testWidgets('a non-ESP32 fork repeater hides the WiFi paths', (tester) async {
     _bigView(tester);
     final app = _app();

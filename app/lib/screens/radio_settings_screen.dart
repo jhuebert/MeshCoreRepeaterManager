@@ -51,7 +51,11 @@ class _RadioSettingsScreenState extends State<RadioSettingsScreen> {
     super.initState();
     final app = context.read<AppState>();
     _method = app.otaMethod;
-    if (_method == OtaMethod.onlineFetch &&
+    // A stock repeater has no LoRa OTA CLI at all; its only update path is
+    // the WiFi page, so never preselect the mesh method there.
+    if (app.wifiOnlyMode) {
+      _method = app.wifiUploadSupported ? OtaMethod.wifi : OtaMethod.lora;
+    } else if (_method == OtaMethod.onlineFetch &&
         !app.onlineFetchSelectionIsRelease) {
       _method = app.wifiUploadSupported ? OtaMethod.wifi : OtaMethod.lora;
     }
@@ -96,11 +100,12 @@ class _RadioSettingsScreenState extends State<RadioSettingsScreen> {
             onChanged: (value) => setState(() => _method = value ?? _method),
             child: Column(
               children: [
-                _methodTile(
-                  OtaMethod.lora,
-                  'Over the mesh',
-                  'Send the image on the channel chosen below.',
-                ),
+                if (!app.wifiOnlyMode)
+                  _methodTile(
+                    OtaMethod.lora,
+                    'Over the mesh',
+                    'Send the image on the channel chosen below.',
+                  ),
                 if (app.wifiUploadSupported)
                   _methodTile(
                     OtaMethod.wifi,

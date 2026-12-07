@@ -266,6 +266,22 @@ class AppState extends ChangeNotifier {
 
   bool get wifiOpsActive => _wifiOpsActive;
 
+  /// The connector that joined the local-only hotspot, so the Android
+  /// process binding can be released as soon as the update no longer needs
+  /// the AP. Without this, GitHub/asset lookups fail until the app restarts.
+  WifiConnector? _hotspotConnector;
+  bool _hotspotJoined = false;
+
+  Future<void> _leaveHotspot() async {
+    if (!_hotspotJoined) return;
+    _hotspotJoined = false;
+    final connector = _hotspotConnector;
+    _hotspotConnector = null;
+    try {
+      await connector?.leave();
+    } catch (_) {}
+  }
+
   /// Stored credentials or a live station mean `start ota` serves on the LAN.
   /// Otherwise it opens the `MeshCore-OTA` hotspot.
   bool get wifiLanAvailable =>
@@ -283,6 +299,7 @@ class AppState extends ChangeNotifier {
   /// Drop the page address so the next attempt re-arms it. A failed preflight
   /// keeps it, so Transfer's Retry does not start a second web server.
   void clearWifiRun() {
+    unawaited(_leaveHotspot());
     wifiOtaUrl = null;
     _wifiOpsActive = false;
     wifiProgress = 0;
@@ -1610,6 +1627,8 @@ class AppState extends ChangeNotifier {
                     : PlatformWifiConnector());
         final joined = await connector.join(wifiHotspotSsid);
         if (joined == WifiJoinResult.joined) {
+          _hotspotConnector = connector;
+          _hotspotJoined = true;
           try {
             // Bluetooth survives the WiFi switch; keep a healthy link rather
             // than disconnecting and reconnecting it. A TCP companion is on
@@ -1664,62 +1683,71 @@ class AppState extends ChangeNotifier {
         return;
       } on WifiOtaOpsException catch (e) {
         if (!e.notFound) {
+          await _leaveHotspot();
           wifiProblem = e.friendly;
           updatePhase = UpdatePhase.failed;
           notifyListeners();
           throw UpdateFlowException(e.friendly);
         }
         log_('WiFi ops not found, using update page');
+      } on UpdateFlowException {
+        await _leaveHotspot();
+        rethrow;
       }
     }
     updatePhase = UpdatePhase.transferring;
     notifyListeners();
     try {
-      await service.upload(
-        base: url,
-        image: image,
-        md5Hex: imageMd5(image),
-        filename: '${version.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_')}.bin',
-        onProgress: (sent, total) {
-          wifiProgress = total == 0 ? 0 : sent / total;
-          notifyListeners();
-        },
-        shouldCancel: () => cancelRequested,
-      );
-    } on WifiUploadCancelled {
-      const message = 'The upload was stopped.';
-      wifiProblem = message;
-      updatePhase = UpdatePhase.failed;
-      notifyListeners();
-      throw UpdateFlowException(message);
-    } on WifiOtaException catch (e) {
-      wifiProblem = e.friendly;
-      updatePhase = UpdatePhase.failed;
-      notifyListeners();
-      throw UpdateFlowException(e.friendly);
-    }
+      try {
+        await service.upload(
+          base: url,
+          image: image,
+          md5Hex: imageMd5(image),
+          filename:
+              '${version.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_')}.bin',
+          onProgress: (sent, total) {
+            wifiProgress = total == 0 ? 0 : sent / total;
+            notifyListeners();
+          },
+          shouldCancel: () => cancelRequested,
+        );
+      } on WifiUploadCancelled {
+        const message = 'The upload was stopped.';
+        wifiProblem = message;
+        updatePhase = UpdatePhase.failed;
+        notifyListeners();
+        throw UpdateFlowException(message);
+      } on WifiOtaException catch (e) {
+        wifiProblem = e.friendly;
+        updatePhase = UpdatePhase.failed;
+        notifyListeners();
+        throw UpdateFlowException(e.friendly);
+      }
 
-    // ElegantOTA reboots the node itself. There is no verified spare slot and
-    // no `ota apply`; prove the result with a version read and, on fork
-    // firmware, the running image hash.
-    updatePhase = UpdatePhase.verifying;
-    notifyListeners();
-    final matched = await flow.awaitVersion(
-      t,
-      adminPassword,
-      version,
-      expectedImageSha256: sha256List(image),
-    );
-    verificationLevel =
-        wifiOnlyMode ? VerificationLevel.versionOnly : VerificationLevel.hash;
-    verifyMatched = matched;
-    rolledBack = false;
-    updatePhase = matched ? UpdatePhase.done : UpdatePhase.failed;
-    if (!matched) {
-      wifiProblem = 'The repeater did not come back on the new firmware. '
-          'Check it before trying again.';
+      // ElegantOTA reboots the node itself. There is no verified spare slot
+      // and no `ota apply`; prove the result with a version read and, on fork
+      // firmware, the running image hash.
+      updatePhase = UpdatePhase.verifying;
+      notifyListeners();
+      final matched = await flow.awaitVersion(
+        t,
+        adminPassword,
+        version,
+        expectedImageSha256: sha256List(image),
+      );
+      verificationLevel =
+          wifiOnlyMode ? VerificationLevel.versionOnly : VerificationLevel.hash;
+      verifyMatched = matched;
+      rolledBack = false;
+      updatePhase = matched ? UpdatePhase.done : UpdatePhase.failed;
+      if (!matched) {
+        wifiProblem = 'The repeater did not come back on the new firmware. '
+            'Check it before trying again.';
+      }
+      notifyListeners();
+    } finally {
+      await _leaveHotspot();
     }
-    notifyListeners();
   }
 
   /// LoRa ops over WiFi. The op frames are the LoRa wire format sent as HTTP
@@ -2621,73 +2649,77 @@ class AppState extends ChangeNotifier {
     // verified staged image: re-applying a node that already flipped the
     // partition would flip it back to the old image.
     const maxAttempts = 3;
-    for (var attempt = 1; attempt <= maxAttempts; attempt++) {
-      late bool acknowledged;
-      try {
-        if (_wifiOpsActive && wifiOtaUrl != null) {
-          final client = wifiOpsClientFactory ?? WifiOtaOpsClient();
-          try {
-            await client.apply(wifiOpsBase(wifiOtaUrl!));
-            acknowledged = true;
-          } on WifiOtaOpsException catch (e) {
-            // The node reboots before it can answer over WiFi either.
-            // A lost reply is unknown outcome, decided by the hash below.
-            acknowledged = false;
-            log_('apply not acknowledged (${e.friendly})');
+    try {
+      for (var attempt = 1; attempt <= maxAttempts; attempt++) {
+        late bool acknowledged;
+        try {
+          if (_wifiOpsActive && wifiOtaUrl != null) {
+            final client = wifiOpsClientFactory ?? WifiOtaOpsClient();
+            try {
+              await client.apply(wifiOpsBase(wifiOtaUrl!));
+              acknowledged = true;
+            } on WifiOtaOpsException catch (e) {
+              // The node reboots before it can answer over WiFi either.
+              // A lost reply is unknown outcome, decided by the hash below.
+              acknowledged = false;
+              log_('apply not acknowledged (${e.friendly})');
+            }
+          } else {
+            acknowledged = await flow.apply(t);
           }
-        } else {
-          acknowledged = await flow.apply(t);
+        } catch (e) {
+          updatePhase = UpdatePhase.failed;
+          notifyListeners();
+          rethrow;
         }
-      } catch (e) {
-        updatePhase = UpdatePhase.failed;
+        log_(acknowledged
+            ? 'applied: node is rebooting'
+            : 'apply not acknowledged (attempt $attempt/$maxAttempts)');
+        updatePhase = UpdatePhase.verifying;
         notifyListeners();
-        rethrow;
-      }
-      log_(acknowledged
-          ? 'applied: node is rebooting'
-          : 'apply not acknowledged (attempt $attempt/$maxAttempts)');
-      updatePhase = UpdatePhase.verifying;
-      notifyListeners();
 
-      // `ota apply` leaves the state Ready in RAM until the reboot. Give an
-      // unacknowledged node time to come back before believing its status.
-      if (!acknowledged) {
-        await Future<void>.delayed(const Duration(seconds: 8));
+        // `ota apply` leaves the state Ready in RAM until the reboot. Give an
+        // unacknowledged node time to come back before believing its status.
+        if (!acknowledged) {
+          await Future<void>.delayed(const Duration(seconds: 8));
+        }
+        // A hung image gets three 60 s trial boots under the nRF52 hardware
+        // watchdog before Stage0 restores the previous image. Wait the whole
+        // window so the rollback is reported, not an unknown outcome. A lost
+        // apply reply resolves sooner whenever the node still reports the
+        // staged slot, so this cap only matters while the node is unreachable.
+        final outcome = await flow.awaitApplyOutcome(
+          t,
+          adminPassword,
+          expectedVersion,
+          expectedImageSha256: expectedSha,
+          expectedSize: expectedSize,
+          timeout: const Duration(seconds: 300),
+        );
+        applyOutcome = outcome;
+        if (outcome == ApplyOutcome.verified) {
+          verifyMatched = true;
+          updatePhase = UpdatePhase.done;
+          await _discardResumeRecord();
+          notifyListeners();
+          return;
+        }
+        if (outcome == ApplyOutcome.stagedNotApplied && attempt < maxAttempts) {
+          log_('staged image still ready: retrying apply '
+              '(${attempt + 1}/$maxAttempts)');
+          await Future<void>.delayed(const Duration(seconds: 3));
+          continue;
+        }
+        break;
       }
-      // A hung image gets three 60 s trial boots under the nRF52 hardware
-      // watchdog before Stage0 restores the previous image. Wait the whole
-      // window so the rollback is reported, not an unknown outcome. A lost
-      // apply reply resolves sooner whenever the node still reports the
-      // staged slot, so this cap only matters while the node is unreachable.
-      final outcome = await flow.awaitApplyOutcome(
-        t,
-        adminPassword,
-        expectedVersion,
-        expectedImageSha256: expectedSha,
-        expectedSize: expectedSize,
-        timeout: const Duration(seconds: 300),
-      );
-      applyOutcome = outcome;
-      if (outcome == ApplyOutcome.verified) {
-        verifyMatched = true;
-        updatePhase = UpdatePhase.done;
-        await _discardResumeRecord();
-        notifyListeners();
-        return;
-      }
-      if (outcome == ApplyOutcome.stagedNotApplied && attempt < maxAttempts) {
-        log_('staged image still ready: retrying apply '
-            '(${attempt + 1}/$maxAttempts)');
-        await Future<void>.delayed(const Duration(seconds: 3));
-        continue;
-      }
-      break;
+      verifyMatched = false;
+      updatePhase = UpdatePhase.failed;
+      // Keep the resume record: for `stagedNotApplied` the recovery screen
+      // can still commit this verified image without uploading it again.
+      notifyListeners();
+    } finally {
+      await _leaveHotspot();
     }
-    verifyMatched = false;
-    updatePhase = UpdatePhase.failed;
-    // Keep the resume record: for `stagedNotApplied` the recovery screen can
-    // still commit this verified image without uploading it again.
-    notifyListeners();
   }
 
   /// Roll back the freshly applied update. We cannot know the previous

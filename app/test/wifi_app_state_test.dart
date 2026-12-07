@@ -372,6 +372,7 @@ void main() {
     await app.runUpdate(version: version);
     expect(connector.joined, ['MeshCore-OTA']);
     expect(app.updatePhase, UpdatePhase.done);
+    expect(connector.left, isTrue);
     expect(app.wifiOtaUrl, Uri.parse('http://192.168.4.1/update'));
   });
 
@@ -402,6 +403,7 @@ void main() {
     await app.runUpdate(version: version);
     expect(connector.joined, [wifiHotspotSsid]);
     expect(app.updatePhase, UpdatePhase.done);
+    expect(connector.left, isTrue);
   });
 
   test('a healthy Bluetooth link is kept after joining the hotspot', () async {
@@ -428,6 +430,7 @@ void main() {
     expect(connector.joined, [wifiHotspotSsid]);
     expect(identical(app.link, link), isTrue);
     expect(app.updatePhase, UpdatePhase.done);
+    expect(connector.left, isTrue);
   });
 
   test('a hotspot join reports a companion link that did not return', () async {

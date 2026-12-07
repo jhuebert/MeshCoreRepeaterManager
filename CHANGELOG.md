@@ -67,6 +67,12 @@ All notable changes to MeshCoreRepeaterManager are documented here. The format f
   is not proof of a WiFi radio; nRF52/STM32/RP2040 builds (including the
   T1000-E) no longer offer the hotspot/page path, and the stock board matcher
   excludes those environments.
+- **A stock repeater offers only its WiFi page.** A stock build has no LoRa
+  OTA CLI, so the Radio step no longer shows the mesh method and starts on the
+  WiFi page.
+- **The hotspot network is released after an update.** The app unbinds the
+  local-only AP when the page or ops update finishes, so GitHub and asset
+  lookups work again without restarting the app.
 - **The selected firmware is highlighted consistently.** An imported image
   now shows the same check and highlight as a version row.
 - **Slow narrow presets and multi-hop routes now wait long enough.** Sign-in,

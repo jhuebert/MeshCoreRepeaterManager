@@ -8,6 +8,7 @@ void main() {
     const connector = ManualWifiConnector();
     expect(await connector.supported, isFalse);
     expect(await connector.join('MeshCore-OTA'), WifiJoinResult.unavailable);
+    await connector.leave();
   });
 
   test('fake connector records the requested network', () async {
@@ -15,6 +16,8 @@ void main() {
     expect(await connector.supported, isTrue);
     expect(await connector.join('MeshCore-OTA'), WifiJoinResult.joined);
     expect(connector.joined, ['MeshCore-OTA']);
+    await connector.leave();
+    expect(connector.left, isTrue);
   });
 
   test('denied and unavailable results are reported, never thrown', () async {
@@ -56,6 +59,7 @@ void main() {
       );
       expect(await connector.supported, isTrue);
       expect(await connector.join('MeshCore-OTA'), WifiJoinResult.joined);
+      await connector.leave();
     }
     expect(calls, hasLength(3));
     for (final call in calls) {

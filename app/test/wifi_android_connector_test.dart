@@ -37,6 +37,31 @@ void main() {
         WifiJoinResult.unavailable);
   });
 
+  test('Android connector releases the hotspot binding', () async {
+    const channel = MethodChannel('test/wifi/leave');
+    var calls = 0;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'leave') calls++;
+      return null;
+    });
+    await AndroidWifiConnector(channel: channel, isAndroid: true).leave();
+    expect(calls, 1);
+    await AndroidWifiConnector(channel: channel, isAndroid: false).leave();
+    expect(calls, 1);
+    // A channel without the hook and a platform error are both best effort.
+    await AndroidWifiConnector(
+            channel: const MethodChannel('test/wifi/leave-missing'),
+            isAndroid: true)
+        .leave();
+    const failing = MethodChannel('test/wifi/leave-failing');
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(failing, (call) async {
+      throw PlatformException(code: 'leave-failed');
+    });
+    await AndroidWifiConnector(channel: failing, isAndroid: true).leave();
+  });
+
   test('Android connector maps missing plugin and platform errors', () async {
     const channel = MethodChannel('test/wifi/missing');
     expect(
