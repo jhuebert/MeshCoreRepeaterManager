@@ -40,7 +40,7 @@ All notable changes to MeshCoreRepeaterManager are documented here. The format f
   resent instead of ending the transfer, and Retry re-enters a staging of the
   same image rather than aborting it, so the transfer continues from the
   repeater's watermark. A raw timeout now shows as a normal WiFi OTA failure.
-  Windows also use the firmware's full 2 KB batch instead of four frames, so
+  Each POST now uses the firmware's full 2 KB batch instead of four frames, so
   the same transfer needs fewer round trips.
 - **A WiFi page upload no longer fails when the repeater reboots before
   replying.** Once the image is sent, the lost reply is treated as an unknown
