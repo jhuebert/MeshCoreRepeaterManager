@@ -53,6 +53,9 @@ class MainActivity : FlutterActivity() {
       if (call.method == "join") {
         val ssid = call.argument<String>("ssid") ?: ""
         joinHotspot(ssid, result)
+      } else if (call.method == "leave") {
+        leaveHotspot()
+        result.success(null)
       } else {
         result.notImplemented()
       }
@@ -123,6 +126,18 @@ class MainActivity : FlutterActivity() {
       Log.e(wifiLogTag, "hotspot join state failure", e)
       result.success("unavailable")
     }
+  }
+
+  private fun leaveHotspot() {
+    val connectivity =
+      getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+    try {
+      wifiCallback?.let { connectivity.unregisterNetworkCallback(it) }
+    } catch (_: IllegalArgumentException) {
+      // Already gone.
+    }
+    wifiCallback = null
+    connectivity.bindProcessToNetwork(null)
   }
 
   private fun wifiPermission(): String {
