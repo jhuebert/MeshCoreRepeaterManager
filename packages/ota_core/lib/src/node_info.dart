@@ -144,7 +144,14 @@ Future<OtaNodeInfo?> queryNodeInfo(
   RadioLink link,
   Contact contact, {
   Duration timeout = const Duration(seconds: 3),
+  RouteTimingPolicy? timing,
 }) async {
+  final window = timing?.responseTimeout(
+    requestBytes: 32,
+    responseBytes: _infoReportLen,
+    floor: timeout,
+  );
+  final effective = window != null && window > timeout ? window : timeout;
   final done = Completer<OtaNodeInfo?>();
   int? askTag;
   late StreamSubscription<Uint8List> sub;
@@ -161,7 +168,8 @@ Future<OtaNodeInfo?> queryNodeInfo(
     final sent = await link
         .sendBinaryRequest(contact, [reqTypeOta, info.length, ...info]);
     askTag = sent.tag;
-    return await done.future.timeout(timeout, onTimeout: () => null);
+    final wait = effectiveTimeout(effective, sent.estTimeoutMs);
+    return await done.future.timeout(wait, onTimeout: () => null);
   } finally {
     await sub.cancel();
   }

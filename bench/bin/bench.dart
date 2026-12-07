@@ -198,23 +198,30 @@ class Bench {
     throw StateError('node did not come back within ${timeout.inSeconds}s');
   }
 
+  /// Route timing from the companion radio and `--path` (empty = zero hop).
+  Future<RouteTimingPolicy> timingFor() async {
+    final params = await link.radioParams();
+    final entered = routePath.trim();
+    if (entered.isEmpty) {
+      return RouteTimingPolicy(radioParams: params, hops: 0);
+    }
+    final route = OtaRoute.parsePathList(entered);
+    return RouteTimingPolicy(
+      radioParams: params,
+      hops:
+          route.path.isEmpty ? 0 : PathUtils.getHashCount(route.encodedPathLen),
+    );
+  }
+
   /// Delay between queued writes, derived from the radio's airtime when
-  /// `--spacing` was not given (mirrors the app's pacing rule).
+  /// `--spacing` was not given. Mirrors the app's hop-aware pacing so the
+  /// bench and the app cannot diverge.
   Future<Duration> spacingFor() async {
     if (spacingOverride != null) return spacingOverride!;
-    final params = await link.radioParams();
-    final airtime = loraTimeOnAirMicros(
-      payloadBytes: otaMaxPayload,
-      spreadingFactor: params.spreadingFactor,
-      bandwidthHz: params.bandwidthHz,
-      codingRate: params.codingRate,
-    );
-    final us = (airtime * 1.5).round() + 60000;
-    final derived = Duration(microseconds: us);
+    final timing = await timingFor();
+    final derived = timing.opSpacing(payloadBytes: otaMaxPayload);
     info('spacing: ${derived.inMilliseconds} ms (airtime-derived)');
-    return derived > const Duration(milliseconds: 150)
-        ? derived
-        : const Duration(milliseconds: 150);
+    return derived;
   }
 
   /// Push the `--path` override into the companion's contact record, like
@@ -232,8 +239,12 @@ class Bench {
   /// Ask the node for its `OP_INFO_REPORT`. Null on no answer.
   Future<OtaNodeInfo?> nodeInfo() async {
     try {
-      return await queryNodeInfo(link, target,
-          timeout: const Duration(seconds: 10));
+      return await queryNodeInfo(
+        link,
+        target,
+        timeout: const Duration(seconds: 10),
+        timing: await timingFor(),
+      );
     } catch (_) {
       return null;
     }
@@ -344,6 +355,7 @@ class Bench {
         askTimeout: askTimeout ?? const Duration(seconds: 10),
         maxRetriesPerWindow: maxRetries ?? 12,
         opSpacing: await spacingFor(),
+        timing: await timingFor(),
         resumeFrom: resumeFrom,
         shouldCancel: shouldCancel,
       );
@@ -523,6 +535,7 @@ Future<void> scenarioReject(Bench b, Uint8List image, {Uint8List? base}) async {
     ops: tampered,
     windowSize: b.windowSize,
     opSpacing: const Duration(milliseconds: 20),
+    timing: await b.timingFor(),
   );
   try {
     await tamperEngine.run();
@@ -557,6 +570,7 @@ Future<void> scenarioReject(Bench b, Uint8List image, {Uint8List? base}) async {
       ops: ops,
       windowSize: b.windowSize,
       opSpacing: await b.spacingFor(),
+      timing: await b.timingFor(),
       shouldCancel: () => ++seen > 3,
     );
     var cancelled = false;
@@ -712,6 +726,7 @@ Future<void> scenarioCancel(Bench b, Uint8List image, {Uint8List? base}) async {
         : computeDelta(base, image).ops,
     windowSize: b.windowSize,
     opSpacing: await b.spacingFor(),
+    timing: await b.timingFor(),
     shouldCancel: () => ops++ > 12, // a few windows in
   );
   var cancelled = false;
@@ -767,6 +782,7 @@ Future<void> scenarioResumeFull(Bench b, Uint8List image) async {
     ops: delta.ops,
     windowSize: b.windowSize,
     opSpacing: await b.spacingFor(),
+    timing: await b.timingFor(),
     resumeFrom: next,
   );
   final t = DateTime.now();

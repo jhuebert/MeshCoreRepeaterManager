@@ -283,12 +283,23 @@ class BlockHashClient {
     this.timeout = const Duration(seconds: 10),
     this.retries = 3,
     this.staged = false,
-  });
+    RouteTimingPolicy? timing,
+  }) : _timing = timing;
 
   final RadioLink link;
   final Contact contact;
   final Duration timeout;
   final int retries;
+  final RouteTimingPolicy? _timing;
+
+  Duration _window({required int requestBytes, required int responseBytes}) {
+    final window = _timing?.responseTimeout(
+      requestBytes: requestBytes,
+      responseBytes: responseBytes,
+      floor: timeout,
+    );
+    return window != null && window > timeout ? window : timeout;
+  }
 
   /// Read the staged slot instead of the running image. The request, report
   /// layout and retry logic are identical; only the op pair changes.
@@ -356,7 +367,11 @@ class BlockHashClient {
       final sent = await link
           .sendBinaryRequest(contact, [reqTypeOta, frame.length, ...frame]);
       _tag = sent.tag;
-      final report = await waiter.future.timeout(timeout);
+      final wait = effectiveTimeout(
+        _window(requestBytes: 32 + frame.length, responseBytes: 128),
+        sent.estTimeoutMs,
+      );
+      final report = await waiter.future.timeout(wait);
       return report.findOffsets?.cast<List<int>>() ?? const [];
     } on TimeoutException {
       throw const BlockHashException('no answer from the node');
@@ -382,7 +397,14 @@ class BlockHashClient {
       final sent = await link
           .sendBinaryRequest(contact, [reqTypeOta, frame.length, ...frame]);
       _tag = sent.tag;
-      final report = await waiter.future.timeout(timeout);
+      final wait = effectiveTimeout(
+        _window(
+          requestBytes: 32 + frame.length,
+          responseBytes: _expectedLen ?? 160,
+        ),
+        sent.estTimeoutMs,
+      );
+      final report = await waiter.future.timeout(wait);
       if (report.results.length != ranges.length) {
         throw const BlockHashException('report range count mismatch');
       }

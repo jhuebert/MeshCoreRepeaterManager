@@ -6,6 +6,16 @@ All notable changes to MeshCoreRepeaterManager are documented here. The format f
 
 ## [Unreleased]
 
+### Fixed
+
+- **Slow narrow presets and multi-hop routes now wait long enough.** Sign-in,
+  the capability check, the image comparison, and the transfer derive their
+  timeouts and spacing from the radio airtime and the stored route's hop
+  count instead of fixed values, and the companion's own timeout estimate is
+  honoured. On presets such as EU/UK Narrow (SF8/BW62.5/CR8) at one hop,
+  sign-in and transfer steps may take noticeably longer than before, but they
+  no longer expire early and masquerade as missing features.
+
 ## [1.2.0] - 2026-12-05
 
 later
