@@ -455,98 +455,61 @@ class _FirmwareScreenState extends State<FirmwareScreen>
 
   /// The node did not answer the capability handshake, so there is no board to
   /// pick its image automatically. Let the operator choose from this version's
-  /// images instead of leaving the row inert; [choices] are sorted by label
-  /// before the dialog is shown.
+  /// images instead of leaving the row inert.
   Future<void> _pickImageForUnknownBoard(
     BuildContext context,
     List<(String label, Future<void> Function() select)> choices,
   ) async {
-    final sorted = [...choices]..sort((a, b) => a.$1.compareTo(b.$1));
-    final picked = await showDialog<int>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Pick the image for your repeater'),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              const Text(
-                'Your repeater did not answer the capability check, so the '
-                'app cannot tell which board it is. Choose the image built '
-                'for your board. A mismatched image will be refused.',
-                style: TextStyle(
-                    color: OtaTheme.textMuted, fontSize: 12, height: 1.4),
-              ),
-              const SizedBox(height: 10),
-              for (var i = 0; i < sorted.length; i++)
-                ListTile(
-                  dense: true,
-                  title: Text(sorted[i].$1,
-                      style: const TextStyle(
-                          fontFamily: 'monospace', fontSize: 12)),
-                  onTap: () => Navigator.of(context).pop(i),
-                ),
-            ],
-          ),
-        ),
-        actions: [
-          OutlinedButton(
-            onPressed: () => Navigator.of(context).pop(),
-            child: const Text('Cancel'),
-          ),
-        ],
-      ),
+    final picked = await _showBoardPicker(
+      context,
+      title: 'Pick the image for your repeater',
+      description: 'Your repeater did not answer the capability check, so the '
+          'app cannot tell which board it is. Choose the image built for your '
+          'board. A mismatched image will be refused.',
+      labels: [
+        for (final choice in choices) choice.$1,
+      ],
     );
-    if (picked != null) await sorted[picked].$2();
+    if (picked == null) return;
+    await choices.firstWhere((c) => c.$1 == picked).$2();
   }
 
   /// The selected `.bin` has no board in its name and the node never answered
   /// OP_INFO. Ask for the build environment so the app can derive the target
   /// id the repeater checks in the OTA start op.
   Future<void> _pickBoardForImage(AppState app) async {
-    final envs = app.knownEnvironments.toList()..sort();
+    final envs = app.knownEnvironments.toList();
     if (envs.isEmpty) {
       _showSnack('No known boards. Refresh the release list first');
       return;
     }
-    final picked = await showDialog<String>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Which board is this image for?'),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              const Text(
-                'The repeater did not answer the capability check, so the app '
-                'cannot read its target id. Pick the build environment this '
-                'image came from. A wrong choice is refused at staging.',
-                style: TextStyle(
-                    color: OtaTheme.textMuted, fontSize: 12, height: 1.4),
-              ),
-              const SizedBox(height: 10),
-              for (final env in envs)
-                ListTile(
-                  dense: true,
-                  title: Text(env,
-                      style: const TextStyle(
-                          fontFamily: 'monospace', fontSize: 12)),
-                  onTap: () => Navigator.of(context).pop(env),
-                ),
-            ],
-          ),
-        ),
-        actions: [
-          OutlinedButton(
-            onPressed: () => Navigator.of(context).pop(),
-            child: const Text('Cancel'),
-          ),
-        ],
-      ),
+    final picked = await _showBoardPicker(
+      context,
+      title: 'Which board is this image for?',
+      description: 'The repeater did not answer the capability check, so the '
+          'app cannot read its target id. Pick the build environment this '
+          'image came from. A wrong choice is refused at staging.',
+      labels: envs,
     );
     if (picked != null) await app.setSelectedBoard(picked);
+  }
+
+  /// The shared board picker: [labels] sorted alphabetically with a search
+  /// field on top. Pops the chosen label, or null when cancelled.
+  Future<String?> _showBoardPicker(
+    BuildContext context, {
+    required String title,
+    required String description,
+    required List<String> labels,
+  }) {
+    return showDialog<String>(
+      context: context,
+      builder: (context) => _BoardPickerDialog(
+        title: title,
+        description: description,
+        labels: labels,
+      ),
+    );
   }
 
   /// The row for a catalog release, wired to the update or manager context.
@@ -1056,6 +1019,119 @@ class _VersionCard extends StatelessWidget {
         ),
         onTap: app.imageLoading ? null : onTap,
       ),
+    );
+  }
+}
+
+/// The board picker dialog: [labels] listed alphabetically with a search field
+/// pinned on top that filters by substring. Pops the chosen label, or null
+/// when cancelled.
+class _BoardPickerDialog extends StatefulWidget {
+  const _BoardPickerDialog({
+    required this.title,
+    required this.description,
+    required this.labels,
+  });
+
+  final String title;
+  final String description;
+  final List<String> labels;
+
+  @override
+  State<_BoardPickerDialog> createState() => _BoardPickerDialogState();
+}
+
+class _BoardPickerDialogState extends State<_BoardPickerDialog> {
+  String _search = '';
+  final _searchController = TextEditingController();
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    // Case-insensitive A to Z, with the original spelling as the tie-break.
+    final sorted = [...widget.labels]..sort((a, b) {
+        final byName = a.toLowerCase().compareTo(b.toLowerCase());
+        return byName != 0 ? byName : a.compareTo(b);
+      });
+    final query = _search.trim().toLowerCase();
+    final matches =
+        sorted.where((label) => label.toLowerCase().contains(query)).toList();
+
+    return AlertDialog(
+      title: Text(widget.title),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            widget.description,
+            style: const TextStyle(
+                color: OtaTheme.textMuted, fontSize: 12, height: 1.4),
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            key: const Key('board-search'),
+            controller: _searchController,
+            decoration: InputDecoration(
+              labelText: 'Search boards',
+              prefixIcon: const Icon(Icons.search),
+              isDense: true,
+              suffixIcon: _search.isEmpty
+                  ? null
+                  : IconButton(
+                      tooltip: 'Clear search',
+                      icon: const Icon(Icons.clear),
+                      onPressed: () {
+                        _searchController.clear();
+                        setState(() => _search = '');
+                      },
+                    ),
+            ),
+            autocorrect: false,
+            enableSuggestions: false,
+            onChanged: (value) => setState(() => _search = value),
+          ),
+          const SizedBox(height: 6),
+          Flexible(
+            child: matches.isEmpty
+                ? Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 8),
+                    child: Text(
+                      'No boards match "$_search".',
+                      style: const TextStyle(
+                          color: OtaTheme.textMuted, fontSize: 12, height: 1.4),
+                    ),
+                  )
+                : SingleChildScrollView(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        for (final label in matches)
+                          ListTile(
+                            dense: true,
+                            title: Text(label,
+                                style: const TextStyle(
+                                    fontFamily: 'monospace', fontSize: 12)),
+                            onTap: () => Navigator.of(context).pop(label),
+                          ),
+                      ],
+                    ),
+                  ),
+          ),
+        ],
+      ),
+      actions: [
+        OutlinedButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+      ],
     );
   }
 }

@@ -45,6 +45,10 @@ later
 
 ### Added
 
+- **Searchable, sorted board pickers.** The dialogs that ask which image to
+  install on an unrecognized repeater board, and which board a generic image
+  is for, now list the boards alphabetically and carry a search bar. Typing
+  narrows the list to the boards whose name contains the text, ignoring case.
 - **WiFi update methods on the Radio step.** An operator can now send the
   chosen image through the repeater's built-in update page instead of over
   LoRa. The app chooses between the repeater's `MeshCore-OTA` hotspot and the
