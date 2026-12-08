@@ -32,6 +32,18 @@ class MeshCoreUuids {
 /// [BluetoothDevice.platformName] after a device has changed its GAP name.
 /// The current name in the advertisement is authoritative; use the platform
 /// name only when the advertisement has no name.
+/// The typed error for a failed GATT write.
+///
+/// A write that fails at the BLE stack (device out of range, link torn
+/// down mid-write) means the companion link is gone, not that the device
+/// refused anything: callers must not see the platform exception raw, or
+/// they cannot tell lost contact from a programming error. The transfer
+/// classifies this kind as lost contact and pauses instead of aborting.
+/// The oversize-frame ArgumentError in the write path is a programming
+/// error and stays untyped.
+DeviceCommandError bleWriteDisconnected(Object error) =>
+    DeviceCommandError.disconnected(message: 'BLE write failed: $error');
+
 String bleCompanionDisplayName(ScanResult result) {
   final advertised = result.advertisementData.advName.trim();
   if (advertised.isNotEmpty) return advertised;
@@ -460,7 +472,11 @@ class BleDeviceLink
         'BLE payload exceeds $maxCompanionPayloadSize bytes',
       );
     }
-    await rx.write(frame, withoutResponse: false);
+    try {
+      await rx.write(frame, withoutResponse: false);
+    } catch (e) {
+      throw bleWriteDisconnected(e);
+    }
   }
 
   Future<T> _runExclusive<T>(Future<T> Function() action) {
