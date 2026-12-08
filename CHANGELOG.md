@@ -42,6 +42,12 @@ later
 
 ### Fixed
 
+- **A TCP companion now reconnects after an unexpected drop.** Suspending a
+  laptop, a WiFi reassociation or a companion reboot used to leave the app
+  reporting the companion as disconnected until the operator reconnected by
+  hand. The app now redials on its own with a growing delay between attempts,
+  and a paused transfer resumes on the re-established link. An intentional
+  disconnect still stays disconnected.
 - **A WiFi ops update now survives a dropped reply.** A stalled window is
   resent instead of ending the transfer, and Retry re-enters a staging of the
   same image rather than aborting it, so the transfer continues from the
