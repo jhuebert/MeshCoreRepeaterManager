@@ -212,8 +212,9 @@ on how fast the transfer is actually going**. It takes longer than the radio
 speed alone suggests, because the repeater pauses to write each batch to its
 storage. **Pause** is available at any time: it stops the upload but keeps the
 part the repeater already received, so you can continue later from the Connect
-screen without sending it again. Nothing is applied until you explicitly
-commit.
+screen without sending it again. If contact with the repeater is lost, or the
+companion link drops, the transfer pauses in the same way instead of failing.
+Nothing is applied until you explicitly commit.
 
 ### 8. Commit and verify
 
@@ -342,7 +343,7 @@ a wrong file cannot be installed by mistake.
 | "battery gate active; staging refused" | The repeater's battery is low. Charge or power it. |
 | "the node refused ... radio2" | radio2 cannot use that channel (it is too close to your live channel or cannot be scanned). Pick another frequency. |
 | "the image did not pass verification" | The app could not match the repeater's current firmware to a file in your library (or the file is damaged). Pick the file the repeater runs, or send the whole file. |
-| The transfer stalls | A lost reply, not necessarily a lost update. Wait for the retry, or cancel and retry; the partial transfer is discarded safely. |
+| The transfer stalls | A lost reply, not necessarily a lost update. Wait for the retry. If contact is lost for good, the transfer pauses and keeps the part the repeater received: reconnect and continue from the Connect screen. |
 | The repeater does not answer after the update | It may be switching back. Check again with the app; if it is back on the old version, the new firmware failed to start. |
 | "The repeater has no WiFi update page" | The board or build does not serve the update page, or WiFi update is disabled. Use the mesh method. |
 | "Join MeshCore-OTA in your device settings" | The repeater opened its hotspot. Join that network and tap Retry. To use your own network instead, go back to the Radio step and choose again. |

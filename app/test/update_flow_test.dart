@@ -8,6 +8,7 @@ import 'package:device_link/device_link.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mesh_protocol/mesh_protocol.dart';
 import 'package:meshcore_repeater_manager/app_state.dart';
+import 'package:meshcore_repeater_manager/services/firmware_library.dart';
 import 'package:meshcore_repeater_manager/services/radio_plan.dart';
 import 'package:meshcore_repeater_manager/services/resume_store.dart';
 import 'package:meshcore_repeater_manager/services/update_flow.dart';
@@ -116,6 +117,22 @@ class _FakeCompanion {
 
   /// Test seam: abort() invocations.
   int abortCount = 0;
+
+  /// Test seams: lose the companion link (further binary sends fail with
+  /// [dropLinkError], a disconnect by default) once this many binary
+  /// requests, or OP_ASKs, have been handled.
+  int binaryRequests = 0;
+  int? dropLinkAfterBinaryRequests;
+  int asks = 0;
+  int? dropLinkAfterAsks;
+  Object? dropLinkError;
+
+  void _maybeDropLink(bool reached) {
+    if (!reached) return;
+    link.rawTxError = dropLinkError ??
+        const DeviceCommandError.disconnected(message: 'simulated link drop');
+    link.simulateDrop();
+  }
 
   /// Test seam: observe `tempradio` arm/restore commands.
   final List<String> tempradioCommands = <String>[];
@@ -394,6 +411,7 @@ class _FakeCompanion {
 
   Future<void> _onBinaryRequest(
       Contact contact, List<int> reqData, int tag) async {
+    binaryRequests++;
     if (reqData.length < 2 || reqData[0] != reqTypeOta) return;
     final flen = reqData[1];
     if (reqData.length < 2 + flen) return;
@@ -410,6 +428,8 @@ class _FakeCompanion {
         ...response,
       ]));
     }
+    _maybeDropLink(dropLinkAfterBinaryRequests != null &&
+        binaryRequests >= dropLinkAfterBinaryRequests!);
   }
 
   Uint8List _handleInfoRequest() {
@@ -517,6 +537,8 @@ class _FakeCompanion {
 
     if (op == otaOpAsk) {
       if (!_stagingArmed) return const [];
+      asks++;
+      _maybeDropLink(dropLinkAfterAsks != null && asks >= dropLinkAfterAsks!);
       return [
         buildOp(otaOpReport, body: [_expect & 0xFF, (_expect >> 8) & 0xFF])
       ];
@@ -595,6 +617,45 @@ class _FakeCompanion {
     }
     return true;
   }
+}
+
+/// An app wired to [fake] for a fresh transfer of a 210-byte image sent as
+/// twenty-one 10-byte literal ops (plus OP_END), so a 16-op window completes
+/// and reports a watermark before the link-drop seams fire. The companion
+/// is put on a wide preset first, so the derived pacing stays in
+/// milliseconds instead of about a second per op.
+Future<({AppState app, Directory dir, Uint8List image, LibraryEntry entry})>
+    _contactLossApp(_FakeCompanion fake) async {
+  const env = 'Xiao_S3_WIO_repeater';
+  await fake.link.setRadioParams(const RadioParams(
+    frequencyHz: 910525000,
+    bandwidthHz: 500000,
+    spreadingFactor: 7,
+    codingRate: 5,
+  ));
+  final image =
+      Uint8List.fromList(List<int>.generate(210, (i) => (i * 7 + 3) & 0xFF));
+  final dir = await Directory.systemTemp.createTemp('contact_loss_pause_test');
+  final app = AppState();
+  app.resumeStore = ResumeStore(File('${dir.path}/ota_resume.bin'));
+  final lib = FakeLibrary();
+  app.library = lib;
+  app.tcpLinkFactory = (_, __) => fake.link;
+  await app.connectTcp(host: 'unused', port: 0);
+  final entry = lib.addImage(image, env: env, version: 'v1.18.0-r4');
+  app.libraryEntries = await lib.list();
+  app.selectTarget(fake.target);
+  await app.probe();
+  await app.selectLibraryEntryForUpdate(entry);
+  app.comparisonFactory = (img) async => remoteDiff(
+        ops: [
+          for (var off = 0; off < img.length; off += 10)
+            LiteralOp(Uint8List.sublistView(
+                img, off, off + 10 > img.length ? img.length : off + 10)),
+        ],
+        literalBytes: img.length,
+      );
+  return (app: app, dir: dir, image: image, entry: entry);
 }
 
 void main() {
@@ -1554,5 +1615,179 @@ void main() {
     expect(
         app.log.any((l) => l.contains('temporary channel renewed')), isFalse);
     expect(fake.link.calls.contains('setRadioParams'), isTrue);
+  });
+
+  test('lost contact is classified by type, never by message', () {
+    expect(isContactLostError(OtaContactLostException('any words')), isTrue);
+    expect(isContactLostError(CompanionTimeoutException('any words')), isTrue);
+    expect(isContactLostError(const DeviceCommandError.timeout()), isTrue);
+    expect(isContactLostError(const DeviceCommandError.disconnected()), isTrue);
+    // Definite node/protocol answers are not lost contact.
+    expect(isContactLostError(const DeviceCommandError.device(1)), isFalse);
+    expect(isContactLostError(const DeviceCommandError.disabled()), isFalse);
+    expect(isContactLostError(const DeviceCommandError.malformed()), isFalse);
+    expect(isContactLostError(CompanionDeviceError(1)), isFalse);
+    expect(isContactLostError(OtaTransferException('lost contact')), isFalse);
+    expect(isContactLostError(StateError('lost contact')), isFalse);
+    expect(isContactLostError(UpdateFlowException('lost contact')), isFalse);
+  });
+
+  test('a fresh transfer that loses its link pauses and keeps staging',
+      () async {
+    final h = await _contactLossApp(fake);
+    fake.dropLinkAfterAsks = 1;
+
+    await expectLater(
+      h.app.runUpdate(version: h.entry.version),
+      throwsA(isA<UpdatePausedException>()),
+    );
+
+    // Paused, not failed: no abort was sent and the node still holds the
+    // sixteen ops of the first window it acknowledged.
+    expect(h.app.updatePhase, UpdatePhase.idle);
+    expect(fake.abortCount, 0);
+    expect(fake.isStaging, isTrue);
+    expect(fake.stagedImage.length, 160);
+    // The resume plan was persisted at the reported watermark (op 17 is
+    // next), so reconnecting continues without re-sending those ops.
+    expect(h.app.resumePlan, isNotNull);
+    expect(h.app.resumePlan!.nextExpected, 17);
+    expect(h.app.resumePlan!.frames.length, 22);
+    final loaded = await h.app.resumeStore!.load();
+    expect(loaded?.nextExpected, 17);
+    expect(h.app.log.any((l) => l.contains('lost contact')), isTrue);
+    await h.dir.delete(recursive: true);
+  });
+
+  test('a companion timeout mid-transfer pauses instead of aborting', () async {
+    final h = await _contactLossApp(fake);
+    fake.dropLinkAfterAsks = 1;
+    fake.dropLinkError = CompanionTimeoutException('binary request timed out');
+
+    await expectLater(
+      h.app.runUpdate(version: h.entry.version),
+      throwsA(isA<UpdatePausedException>()),
+    );
+
+    expect(h.app.updatePhase, UpdatePhase.idle);
+    expect(fake.abortCount, 0);
+    expect(fake.isStaging, isTrue);
+    expect(h.app.resumePlan?.nextExpected, 17);
+    await h.dir.delete(recursive: true);
+  });
+
+  test('a link timeout mid-transfer pauses instead of aborting', () async {
+    final h = await _contactLossApp(fake);
+    fake.dropLinkAfterAsks = 1;
+    fake.dropLinkError = const DeviceCommandError.timeout();
+
+    await expectLater(
+      h.app.runUpdate(version: h.entry.version),
+      throwsA(isA<UpdatePausedException>()),
+    );
+
+    expect(h.app.updatePhase, UpdatePhase.idle);
+    expect(fake.abortCount, 0);
+    expect(fake.isStaging, isTrue);
+    expect(h.app.resumePlan?.nextExpected, 17);
+    await h.dir.delete(recursive: true);
+  });
+
+  test('a definite device error still fails a fresh transfer', () async {
+    final h = await _contactLossApp(fake);
+    fake.dropLinkAfterAsks = 1;
+    fake.dropLinkError = const DeviceCommandError.device(3);
+
+    await expectLater(
+      h.app.runUpdate(version: h.entry.version),
+      throwsA(isA<UpdateFlowException>()),
+    );
+
+    // Cleanup as before: the staged session is aborted on a fresh attempt.
+    expect(h.app.updatePhase, UpdatePhase.failed);
+    expect(fake.abortCount, 1);
+    expect(fake.isStaging, isFalse);
+    await h.dir.delete(recursive: true);
+  });
+
+  test('a resumed transfer that loses contact again pauses, then completes',
+      () async {
+    final h = await _contactLossApp(fake);
+    fake.dropLinkAfterAsks = 1;
+    await expectLater(
+      h.app.runUpdate(version: h.entry.version),
+      throwsA(isA<UpdatePausedException>()),
+    );
+    expect(h.app.resumePlan!.nextExpected, 17);
+
+    // Reconnect and resume: the link drops again after three more ops,
+    // before the resumed run can acknowledge them.
+    fake.link.rawTxError = null;
+    await fake.link.connect();
+    fake.dropLinkAfterAsks = null;
+    fake.binaryRequests = 0;
+    fake.dropLinkAfterBinaryRequests = 3;
+    h.app.resumeNextExpected = h.app.resumePlan!.nextExpected;
+    await expectLater(
+      h.app.resumeTransfer(),
+      throwsA(isA<UpdatePausedException>()),
+    );
+    expect(h.app.updatePhase, UpdatePhase.idle);
+    expect(fake.abortCount, 0);
+    expect(fake.isStaging, isTrue);
+    // The saved watermark did not regress on the resumed attempt.
+    expect(h.app.resumePlan!.nextExpected, 17);
+
+    // Reconnect once more and resume from the node's live watermark (it
+    // committed three more ops): only the missing ops go out.
+    fake.link.rawTxError = null;
+    await fake.link.connect();
+    fake.dropLinkAfterBinaryRequests = null;
+    final liveFlow =
+        UpdateFlow(client: CompanionClient(fake.link), link: fake.link);
+    h.app.resumeNextExpected = await liveFlow.nextExpected(fake.target);
+    expect(h.app.resumeNextExpected, 20);
+    fake.binaryRequests = 0;
+
+    await h.app.resumeTransfer();
+
+    expect(h.app.updatePhase, UpdatePhase.readyToApply);
+    expect(fake.abortCount, 0);
+    expect(fake.stagedImage, h.image);
+    // Remaining: two literal ops, OP_END and one ask. Nothing acknowledged
+    // was re-sent and OP_START was not re-armed.
+    expect(fake.binaryRequests, 4);
+    await h.dir.delete(recursive: true);
+  });
+
+  test('a failed radio restore does not mask a contact-loss pause', () async {
+    final h = await _contactLossApp(fake);
+    h.app.radioPlan = RadioPlan(
+      mode: RadioMode.tempRadio,
+      preset: RadioPlan.suggestTempRadio(h.app.livePreset!),
+    );
+    fake.dropLinkAfterAsks = 1;
+    // The comparison runs after the temporary channel is armed, so failing
+    // companion radio writes from there on makes the restore (which tunes
+    // the companion back) fail with a dead link, mid-pause.
+    final compare = h.app.comparisonFactory;
+    h.app.comparisonFactory = (img) async {
+      fake.link.radioParamsError =
+          const DeviceCommandError.disconnected(message: 'companion gone');
+      return compare!(img);
+    };
+
+    await expectLater(
+      h.app.runUpdate(version: h.entry.version),
+      throwsA(isA<UpdatePausedException>()),
+    );
+
+    // The plan was persisted before the restore ran, and the restore
+    // failure was logged instead of replacing the pause.
+    expect(h.app.resumePlan?.nextExpected, 17);
+    expect(fake.abortCount, 0);
+    expect(h.app.log.any((l) => l.contains('companion radio restore failed')),
+        isTrue);
+    await h.dir.delete(recursive: true);
   });
 }

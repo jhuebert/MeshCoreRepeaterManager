@@ -110,6 +110,20 @@ bool resumeNeedsClearing(ResumePlan plan, List<LibraryEntry> stale) =>
     _hasRetiredNaming(plan.version) ||
     stale.any((e) => e.sha256.toLowerCase() == plan.imageSha256.toLowerCase());
 
+/// True when [error] means contact was lost, so a transfer should pause
+/// (keeping the staged bytes on the node) rather than fail and abort them.
+///
+/// Classified by concrete type only, never by message text: the transfer
+/// engine's typed [OtaContactLostException], a companion timeout, and the
+/// link layer's timeout/disconnect errors. Definite device, disabled and
+/// malformed replies are not lost contact: they fail as before.
+bool isContactLostError(Object error) =>
+    error is OtaContactLostException ||
+    error is CompanionTimeoutException ||
+    (error is DeviceCommandError &&
+        (error.kind == DeviceCommandErrorKind.timeout ||
+            error.kind == DeviceCommandErrorKind.disconnected));
+
 /// Everything the UI binds to. The app has exactly one job — take a
 /// repeater to a chosen firmware — so one state object with explicit steps
 /// is the right shape. Navigation is a step flow (connect → target →
@@ -2174,6 +2188,23 @@ class AppState extends ChangeNotifier {
           shouldCancel: () => cancelRequested || tempRadioRenewal.abandoned,
         );
       } on OtaTransferException catch (e) {
+        if (e is OtaContactLostException) {
+          // Lost contact (asks unanswered, a window never acknowledged, or
+          // the companion link dropped). Pause exactly like an operator
+          // cancel: the node keeps its staged bytes, the plan below is
+          // persisted here, before the finally block restores the radios,
+          // and nothing is aborted on either a fresh or a resumed attempt.
+          log_('lost contact with the repeater: pausing the transfer');
+          await pauseTransfer(
+            t: t,
+            image: image,
+            targetId: targetId,
+            frames: wireOps.frames,
+            version: version,
+            nextExpected: (progress?.opsApplied ?? 0) + 1,
+          );
+          throw const UpdatePausedException();
+        }
         if (tempRadioRenewal.abandoned) {
           // The temporary window could not be renewed. Pause rather than
           // abort: the node keeps its staged bytes and resuming arms a fresh
@@ -2210,10 +2241,24 @@ class AppState extends ChangeNotifier {
         throw UpdateFlowException('transfer failed: ${e.message}');
       }
       // A transport-layer failure (e.g. the companion's binary-request
-      // timeout) throws something that is not an OtaTransferException; it must
-      // still end the staged session and leave the UI in the failed state,
-      // never stuck with a dead cancel button.
+      // timeout) throws something that is not an OtaTransferException.
+      // Lost contact pauses like the typed outcome above; a definite
+      // node/protocol error still ends the staged session on a fresh
+      // attempt and leaves the UI in the failed state, never stuck with a
+      // dead cancel button.
       catch (e) {
+        if (isContactLostError(e)) {
+          log_('lost contact with the companion: pausing the transfer');
+          await pauseTransfer(
+            t: t,
+            image: image,
+            targetId: targetId,
+            frames: wireOps.frames,
+            version: version,
+            nextExpected: (progress?.opsApplied ?? 0) + 1,
+          );
+          throw const UpdatePausedException();
+        }
         if (resume == null) await flow.abortQuietly(t);
         updatePhase = UpdatePhase.failed;
         log_('transfer failed: $e');
@@ -2262,7 +2307,10 @@ class AppState extends ChangeNotifier {
     } finally {
       // Put the radios back before the operator commits: the apply (and its
       // verification) belongs on the live mesh, and the temporary preset was
-      // only ever for the transfer.
+      // only ever for the transfer. A pause above has already persisted its
+      // resume plan before this runs, and _restoreRadioPlan is best effort
+      // (it logs its own failures), so a dead companion link here cannot
+      // mask the pause, the failure, or the completed transfer.
       if (_radioMoved) await _restoreRadioPlan(t);
     }
   }

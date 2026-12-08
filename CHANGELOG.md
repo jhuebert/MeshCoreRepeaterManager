@@ -20,6 +20,13 @@ All notable changes to MeshCoreRepeaterManager are documented here. The format f
   transfer phase was never set on a fresh update, so the step stayed unchecked
   while the progress bar advanced. It now appears once sending starts, as it
   already did after a pause and resume.
+- **Losing contact mid-transfer now pauses instead of failing.** If the
+  repeater stops answering, a window is never acknowledged, or the companion
+  link drops (TCP or Bluetooth), the transfer pauses with the staged part
+  kept on the repeater and the plan saved on this device. Reconnect and
+  continue from the Connect screen: only the missing part is sent, and
+  nothing is applied until you commit. A definite refusal by the repeater
+  still fails the transfer as before.
 
 ## [1.3.0] - 2026-12-08
 

@@ -105,6 +105,28 @@ class OtaTransferException implements Exception {
   String toString() => 'OtaTransferException: $message';
 }
 
+/// Contact with the node (or with the companion carrying the transfer) was
+/// lost: the asks went unanswered past [OtaTransfer.maxRetriesPerWindow], the
+/// node answered but never acknowledged a window past
+/// [OtaTransfer.maxResendRounds], or the link itself reported a
+/// timeout/disconnect while sending.
+///
+/// This is not a definite failure: the node keeps whatever staged bytes it
+/// committed, so a caller can pause and resume from its watermark instead of
+/// aborting. It extends [OtaTransferException] so existing handlers keep
+/// working; callers that can pause should distinguish it by type, never by
+/// message text. [cause] carries the underlying link error when there is one.
+class OtaContactLostException extends OtaTransferException {
+  OtaContactLostException(super.message, {this.cause});
+
+  final Object? cause;
+
+  @override
+  String toString() => cause == null
+      ? 'OtaContactLostException: $message'
+      : 'OtaContactLostException: $message ($cause)';
+}
+
 /// The `ota stage` contract the operator armed, handed to the transfer
 /// verbatim. The node arms exactly this image and nothing else.
 class OtaStartContract {
@@ -492,7 +514,9 @@ class OtaTransfer {
   bool get cancelRequested => _cancelRequested;
 
   /// Run the transfer to completion. Throws [OtaTransferException] on failure
-  /// (including cancellation — check [cancelRequested] to distinguish).
+  /// (including cancellation — check [cancelRequested] to distinguish), or
+  /// [OtaContactLostException] when contact was lost and the staged session
+  /// can be resumed instead of aborted.
   Future<TransferResult> run({
     void Function(TransferProgress)? onProgress,
     Future<void> Function()? onWindowBoundary,
@@ -596,7 +620,7 @@ class OtaTransfer {
         // A lost ask is not evidence about the node: just ask again.
         retries++;
         if (++failedAsks > maxRetriesPerWindow) {
-          throw OtaTransferException(
+          throw OtaContactLostException(
               'no report from the node after $failedAsks asks');
         }
         continue;
@@ -627,7 +651,7 @@ class OtaTransfer {
         retries++;
       }
     }
-    throw OtaTransferException('node did not acknowledge ops in this window '
+    throw OtaContactLostException('node did not acknowledge ops in this window '
         '(stalled at op $missing of $target)');
   }
 
@@ -656,8 +680,22 @@ class OtaTransfer {
   }
 
   Future<BinaryRequestSent> _sendOp(Uint8List otaFrame, {int? opIndex}) async {
-    final sent = await link
-        .sendBinaryRequest(contact, [reqTypeOta, otaFrame.length, ...otaFrame]);
+    final BinaryRequestSent sent;
+    try {
+      sent = await link.sendBinaryRequest(
+          contact, [reqTypeOta, otaFrame.length, ...otaFrame]);
+    } on DeviceCommandError catch (e) {
+      // A link timeout or disconnect mid-transfer is lost contact, not a
+      // definite refusal: the node may hold every op up to its watermark.
+      // Definite device errors stay typed as they are so callers can fail
+      // (and clean up) on them.
+      if (e.kind == DeviceCommandErrorKind.timeout ||
+          e.kind == DeviceCommandErrorKind.disconnected) {
+        throw OtaContactLostException('lost contact with the companion',
+            cause: e);
+      }
+      rethrow;
+    }
     packetsSent++;
     if (otaFrame.length > 6 && otaFrame[2] == otaOpLiteral) {
       literalBytesSent += (otaFrame[5] | (otaFrame[6] << 8));

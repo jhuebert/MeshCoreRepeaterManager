@@ -567,6 +567,10 @@ void main() {
     expect(() => OtaRoute.parsePathList(tooMany),
         throwsA(isA<OtaTransferException>()));
     expect(OtaTransferException('why').toString(), 'OtaTransferException: why');
+    expect(OtaContactLostException('why').toString(),
+        'OtaContactLostException: why');
+    expect(OtaContactLostException('why', cause: StateError('x')).toString(),
+        'OtaContactLostException: why (Bad state: x)');
     expect(
       () => OtaRoute.fromContactPath(
           outPathLen: 0x42, outPath: Uint8List.fromList([0xAA])), // wants 4
@@ -580,7 +584,7 @@ void main() {
     expect(wire.completeNextExpected, wire.frames.length);
   });
 
-  test('a node that acknowledges but never commits fails the window', () async {
+  test('a node that acknowledges but never commits loses contact', () async {
     final harness = _Harness();
     final base = Uint8List(0);
     final target = Uint8List.fromList(List<int>.generate(24, (i) => i));
@@ -618,10 +622,182 @@ void main() {
       opSpacing: Duration.zero,
       askSettle: Duration.zero,
     );
+    // Exhausted re-send rounds are lost contact, not a definite failure:
+    // the node keeps its staged bytes and the transfer can resume.
     await expectLater(
       transfer.run(),
-      throwsA(isA<OtaTransferException>()
+      throwsA(isA<OtaContactLostException>()
           .having((e) => e.message, 'message', contains('stalled'))),
+    );
+    // The ops (END included) reached the node: its staged slot was kept.
+    expect(harness.node.state, FakeNodeState.ready);
+  });
+
+  test('asks that go unanswered past the retry limit lose contact', () async {
+    final harness = _Harness();
+    final base = Uint8List(0);
+    final target = Uint8List.fromList(List<int>.generate(24, (i) => i));
+    harness.wire(base: base, target: target);
+    harness.node.arm(
+      size: target.length,
+      sha256: _sha256Bytes(target),
+      token: 0xBADC0FFE,
+    );
+    var asksDropped = 0;
+    harness.link.binaryRequestHandler = (contact, reqData, tag) async {
+      if (reqData.length >= 2 && reqData[0] == reqTypeOta) {
+        final flen = reqData[1];
+        if (reqData.length < 2 + flen) return;
+        final frame = Uint8List.fromList(reqData.sublist(2, 2 + flen));
+        // The node takes the ops but its reports never come back.
+        if (frame.length > 2 && frame[2] == otaOpAsk) asksDropped++;
+        for (final response in harness.node.handlePacket(frame)) {
+          if (frame.length > 2 && frame[2] == otaOpAsk) continue;
+          harness.link.simulatePush(binaryResponsePush(contact, tag, response));
+        }
+      }
+    };
+    final transfer = OtaTransfer(
+      link: harness.link,
+      contact: targetContact,
+      contract: OtaStartContract(
+        imageSize: target.length,
+        imageSha256: _sha256Bytes(target),
+        targetId: _testTargetId,
+        token: 0xBADC0FFE,
+      ),
+      ops: computeDelta(base, target).ops,
+      windowSize: 2,
+      askTimeout: const Duration(milliseconds: 20),
+      maxRetriesPerWindow: 2,
+      opSpacing: Duration.zero,
+      askSettle: Duration.zero,
+    );
+    await expectLater(
+      transfer.run(),
+      throwsA(isA<OtaContactLostException>()
+          .having((e) => e.message, 'message', contains('no report'))),
+    );
+    // 1 initial ask + 2 retries, then the typed outcome: the staged
+    // session on the node is untouched (nothing aborted it).
+    expect(asksDropped, 3);
+    // The ops (END included) reached the node: its staged slot was kept.
+    expect(harness.node.state, FakeNodeState.ready);
+  });
+
+  test('a link timeout while sending loses contact', () async {
+    final harness = _Harness();
+    final base = Uint8List(0);
+    final target = Uint8List.fromList(List<int>.generate(24, (i) => i));
+    harness.wire(base: base, target: target);
+    harness.node.arm(
+      size: target.length,
+      sha256: _sha256Bytes(target),
+      token: 0xBADC0FFE,
+    );
+    harness.link.rawTxError = const DeviceCommandError.timeout();
+    final transfer = OtaTransfer(
+      link: harness.link,
+      contact: targetContact,
+      contract: OtaStartContract(
+        imageSize: target.length,
+        imageSha256: _sha256Bytes(target),
+        targetId: _testTargetId,
+        token: 0xBADC0FFE,
+      ),
+      ops: computeDelta(base, target).ops,
+      opSpacing: Duration.zero,
+    );
+    await expectLater(
+      transfer.run(),
+      throwsA(isA<OtaContactLostException>().having(
+          (e) => e.cause,
+          'cause',
+          isA<DeviceCommandError>()
+              .having((e) => e.kind, 'kind', DeviceCommandErrorKind.timeout))),
+    );
+  });
+
+  test('a link disconnect mid-transfer loses contact', () async {
+    final harness = _Harness();
+    final base = Uint8List(0);
+    final target = Uint8List.fromList(List<int>.generate(64, (i) => i));
+    harness.wire(base: base, target: target);
+    harness.node.arm(
+      size: target.length,
+      sha256: _sha256Bytes(target),
+      token: 0xBADC0FFE,
+    );
+    var sent = 0;
+    harness.link.binaryRequestHandler = (contact, reqData, tag) async {
+      if (++sent > 2) {
+        harness.link.rawTxError =
+            const DeviceCommandError.disconnected(message: 'link dropped');
+        return;
+      }
+      if (reqData.length >= 2 && reqData[0] == reqTypeOta) {
+        final flen = reqData[1];
+        if (reqData.length < 2 + flen) return;
+        final frame = Uint8List.fromList(reqData.sublist(2, 2 + flen));
+        for (final response in harness.node.handlePacket(frame)) {
+          harness.link.simulatePush(binaryResponsePush(contact, tag, response));
+        }
+      }
+    };
+    final transfer = OtaTransfer(
+      link: harness.link,
+      contact: targetContact,
+      contract: OtaStartContract(
+        imageSize: target.length,
+        imageSha256: _sha256Bytes(target),
+        targetId: _testTargetId,
+        token: 0xBADC0FFE,
+      ),
+      ops: computeDelta(base, target).ops,
+      windowSize: 8,
+      askTimeout: const Duration(milliseconds: 20),
+      opSpacing: Duration.zero,
+      askSettle: Duration.zero,
+    );
+    await expectLater(
+      transfer.run(),
+      throwsA(isA<OtaContactLostException>().having(
+          (e) => e.cause,
+          'cause',
+          isA<DeviceCommandError>().having(
+              (e) => e.kind, 'kind', DeviceCommandErrorKind.disconnected))),
+    );
+    // The node only ever saw the first sends; it keeps them staged.
+    expect(harness.node.state, FakeNodeState.staging);
+  });
+
+  test('a definite device error while sending is not lost contact', () async {
+    final harness = _Harness();
+    final base = Uint8List(0);
+    final target = Uint8List.fromList(List<int>.generate(24, (i) => i));
+    harness.wire(base: base, target: target);
+    harness.node.arm(
+      size: target.length,
+      sha256: _sha256Bytes(target),
+      token: 0xBADC0FFE,
+    );
+    harness.link.rawTxError = const DeviceCommandError.device(3);
+    final transfer = OtaTransfer(
+      link: harness.link,
+      contact: targetContact,
+      contract: OtaStartContract(
+        imageSize: target.length,
+        imageSha256: _sha256Bytes(target),
+        targetId: _testTargetId,
+        token: 0xBADC0FFE,
+      ),
+      ops: computeDelta(base, target).ops,
+      opSpacing: Duration.zero,
+    );
+    await expectLater(
+      transfer.run(),
+      throwsA(isA<DeviceCommandError>()
+          .having((e) => e.kind, 'kind', DeviceCommandErrorKind.device)),
     );
   });
 
