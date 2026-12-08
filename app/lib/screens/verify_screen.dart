@@ -160,7 +160,7 @@ class _VerifyScreenState extends State<VerifyScreen> {
                                   'node. You can roll back below.',
                   textAlign: TextAlign.center,
                   style: const TextStyle(
-                      color: OtaTheme.textMuted, fontSize: 12.5, height: 1.5),
+                      color: OtaTheme.textMuted, fontSize: 12, height: 1.5),
                 ),
               ),
             ),

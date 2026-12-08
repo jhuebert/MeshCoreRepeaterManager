@@ -179,6 +179,25 @@ void main() {
     expect(find.text('Stop'), findsOneWidget);
   });
 
+  testWidgets('the log is rendered readably and can be selected',
+      (tester) async {
+    _bigView(tester);
+    final app = _CountingAppState();
+    app.target = contact('riley');
+    app.log.add('[00:00:00] staged 1024 bytes');
+
+    await tester.pumpWidget(wrap(app, const TransferScreen()));
+    await tester.pump();
+
+    final logLine = find.text('[00:00:00] staged 1024 bytes');
+    expect(logLine, findsOneWidget);
+    // Fractional sizes render blurry; the log used to sit at 10.5.
+    expect(tester.widget<Text>(logLine).style!.fontSize, 12);
+    // Operators can select and copy log lines.
+    expect(find.descendant(of: find.byType(SelectionArea), matching: logLine),
+        findsOneWidget);
+  });
+
   testWidgets('an identical image stops before staging', (tester) async {
     _bigView(tester);
     final app = _app();

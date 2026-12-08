@@ -45,6 +45,9 @@ All notable changes to MeshCoreRepeaterManager are documented here. The format f
   continue from the Connect screen: only the missing part is sent, and
   nothing is applied until you commit. A definite refusal by the repeater
   still fails the transfer as before.
+- **The transfer log is easier to read and can be copied.** The Transfer
+  screen's log now uses a larger, whole-number font size so the text renders
+  crisply, and its lines can be selected and copied on every platform.
 
 ## [1.3.0] - 2026-12-08
 

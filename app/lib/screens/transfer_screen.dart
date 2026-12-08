@@ -328,18 +328,22 @@ class _TransferScreenState extends State<TransferScreen> {
                 borderRadius: BorderRadius.circular(10),
                 border: Border.all(color: OtaTheme.surfaceHigh),
               ),
-              child: Scrollbar(
-                controller: _logController,
-                child: ListView.builder(
+              // SelectionArea makes the log lines selectable and copyable;
+              // the whole-number font size keeps the text crisply rendered.
+              child: SelectionArea(
+                child: Scrollbar(
                   controller: _logController,
-                  itemCount: app.log.length,
-                  itemBuilder: (context, index) => Text(
-                    app.log[index],
-                    style: const TextStyle(
-                      fontFamily: 'monospace',
-                      fontSize: 10.5,
-                      color: Color(0xFF9FE8B5),
-                      height: 1.35,
+                  child: ListView.builder(
+                    controller: _logController,
+                    itemCount: app.log.length,
+                    itemBuilder: (context, index) => Text(
+                      app.log[index],
+                      style: const TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 12,
+                        color: Color(0xFF9FE8B5),
+                        height: 1.35,
+                      ),
                     ),
                   ),
                 ),
@@ -553,7 +557,7 @@ class _TransferScreenState extends State<TransferScreen> {
           SizedBox(width: 18, height: 18, child: indicator),
           const SizedBox(width: 10),
           Expanded(
-            child: Text(label, style: TextStyle(color: color, fontSize: 12.5)),
+            child: Text(label, style: TextStyle(color: color, fontSize: 13)),
           ),
         ],
       ),
