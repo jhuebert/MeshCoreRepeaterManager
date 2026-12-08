@@ -2184,6 +2184,7 @@ class AppState extends ChangeNotifier {
             progress = p;
             notifyListeners();
           },
+          onLog: log_,
           onWindowBoundary: () => _renewTempRadioIfNeeded(t),
           shouldCancel: () => cancelRequested || tempRadioRenewal.abandoned,
         );

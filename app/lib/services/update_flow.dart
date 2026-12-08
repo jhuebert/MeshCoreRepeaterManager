@@ -281,6 +281,7 @@ class UpdateFlow {
     required List<DeltaOp> ops,
     required OtaRoute route,
     void Function(TransferProgress)? onProgress,
+    void Function(String)? onLog,
     // Awaited between windows (e.g. renewing the repeater's tempradio window).
     Future<void> Function()? onWindowBoundary,
     int? windowSize,
@@ -327,6 +328,7 @@ class UpdateFlow {
       opSpacing: spacing,
       timing: effectiveTiming,
       shouldCancel: shouldCancel,
+      onLog: onLog,
     );
     final result = await engine.run(
       onProgress: onProgress,

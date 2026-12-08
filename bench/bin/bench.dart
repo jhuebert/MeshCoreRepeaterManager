@@ -13,7 +13,7 @@
 //     --host 192.168.1.165 --port 5000 --password password \
 //     --contact XiaoS3 --env Xiao_S3_WIO_repeater_observer \
 //     --image /path/to/new.bin [--base /path/to/running.bin] [--path c0ff,c0c0] \
-//     --scenario all
+//     [--no-adapt] --scenario all
 //
 // Scenarios (comma separated):
 //   probe     read `ota status`, `version`, radio params
@@ -88,6 +88,7 @@ class Bench {
     required this.windowSize,
     required this.spacingOverride,
     this.routePath = '',
+    this.adaptivePacing = true,
   });
 
   final String host;
@@ -103,6 +104,10 @@ class Bench {
   /// Delay between queued writes: explicit `--spacing MS`, or airtime-derived
   /// when null (see [spacingFor]).
   final Duration? spacingOverride;
+
+  /// AIMD window/pacing adaptation. `--no-adapt` pins the static policy
+  /// window for before/after bench comparisons.
+  final bool adaptivePacing;
 
   late TcpDeviceLink link;
   late CompanionClient client;
@@ -358,6 +363,8 @@ class Bench {
         timing: await timingFor(),
         resumeFrom: resumeFrom,
         shouldCancel: shouldCancel,
+        adaptivePacing: adaptivePacing,
+        onLog: info,
       );
       try {
         result = await engine.run(onProgress: (p) {
@@ -377,11 +384,13 @@ class Bench {
     stdout.writeln('');
     final wall = DateTime.now().difference(t1);
     info('  transfer: ${_secs(wall)} wall, $packets packets, '
-        '$retries retries, engine ${_secs(result.elapsed)}');
+        '$retries retries (${result.failedAsks} failed asks), '
+        'engine ${_secs(result.elapsed)}');
     info('  amplification: ${result.amplificationLabel} literal bytes '
         '(${result.literalBytesSent}B sent for ${result.uniqueLiteralBytes}B '
         'of image), ops ${result.opAmplification.toStringAsFixed(2)}x '
-        '(${result.duplicateOps} re-broadcast of ${result.uniqueOps})');
+        '(${result.duplicateOps} re-broadcast of ${result.uniqueOps}, '
+        '${result.resendsPerKb.toStringAsFixed(2)} re-sends/KB)');
     return (result: result, delta: delta, arm: arm);
   }
 }
@@ -866,6 +875,7 @@ Future<void> main(List<String> argv) async {
         ? null
         : Duration(milliseconds: int.parse(args['spacing']!)),
     routePath: routePath,
+    adaptivePacing: args['no-adapt'] == null,
   );
 
   await b.connect();

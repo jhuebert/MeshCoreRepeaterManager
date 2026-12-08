@@ -21,6 +21,7 @@ class TransferProgress {
     required this.retries,
     required this.elapsed,
     this.opsThisRun,
+    this.effectiveWindowSize,
   });
 
   final TransferPhase phase;
@@ -43,6 +44,10 @@ class TransferProgress {
   /// Null for progress built without a resume (tests, other callers).
   final int? opsThisRun;
 
+  /// Window the sender will use for the next window, after AIMD adaptation
+  /// for this window. Null for progress built outside a live transfer.
+  final int? effectiveWindowSize;
+
   double? get fraction {
     final applied = opsApplied;
     if (applied == null || opsTotal == 0) return null;
@@ -63,10 +68,15 @@ class TransferResult {
     required this.duplicateOps,
     required this.literalBytesSent,
     required this.uniqueLiteralBytes,
+    required this.failedAsks,
   });
 
   final int packetsSent;
   final int retries;
+
+  /// Asks that got no OP_REPORT. Counted separately from [retries], which
+  /// also mixes in re-broadcast ops.
+  final int failedAsks;
   final Duration elapsed;
 
   /// Op frames that make up the image, sent once each (`OP_START` excluded).
@@ -94,6 +104,11 @@ class TransferResult {
 
   /// Whole-number form for display: "1.07x".
   String get amplificationLabel => '${amplification.toStringAsFixed(2)}x';
+
+  /// Re-broadcast ops per KiB of unique literal payload: the headline
+  /// congestion metric, independent of image size.
+  double get resendsPerKb =>
+      uniqueLiteralBytes <= 0 ? 0.0 : duplicateOps * 1024 / uniqueLiteralBytes;
 }
 
 class OtaTransferException implements Exception {
@@ -261,11 +276,12 @@ class OtaRoute {
 /// Protocol gotcha (mirrors the firmware): every applied op advances the
 /// node's `next_expected` watermark, OP_END included (`if (_state !=
 /// State::Error) _expect++;`). OP_END is not one of the ops the app counts, so
-/// once the whole stream has landed the report is `frames.length` *before*
-/// END is applied and `frames.length + 1` after — which is why the engine's
-/// completion test is `>=`, and why the reported figure is clamped for
-/// display. Whether OP_END actually landed is confirmed by the following
-/// `ota status` poll (state=ready), which the app must do anyway.
+/// once the whole stream has landed the report is `frames.length + 1` — the
+/// engine waits for that watermark, so a dropped OP_END is re-sent like any
+/// other lost op instead of being mistaken for completion. The reported
+/// figure is clamped for display. The following `ota status` poll
+/// (state=ready) still confirms the SHA gate passed, which the app must do
+/// anyway.
 class WireOps {
   WireOps(this.frames);
 
@@ -373,6 +389,8 @@ class OtaTransfer {
     this.maxResendRounds = 12,
     this.companionFrameLimit = otaStockCompanionFrameLimit,
     this.shouldCancel,
+    this.adaptivePacing = true,
+    this.onLog,
     RouteTimingPolicy? timing,
   })  : timing = timing,
         windowSize = windowSize ??
@@ -397,6 +415,8 @@ class OtaTransfer {
             wireOpsFor(ops,
                 literalChunk: otaLiteralChunkForBinaryReq(
                     frameLimit: companionFrameLimit)) {
+    _effectiveWindowSize = this.windowSize;
+    _effectiveOpSpacing = this.opSpacing;
     if (resumeFrom > 1) {
       // Include the already-sent prefix in the cumulative transfer metrics.
       // The session is still the same update: those bytes went out before the
@@ -434,14 +454,35 @@ class OtaTransfer {
   final WireOps wireOps;
 
   /// Ops per window. The companion's raw-TX pool is small; keep this under
-  /// it. Duty cycle, not the pool, is the real limiter.
+  /// it. Duty cycle, not the pool, is the real limiter. This is also the
+  /// ceiling for AIMD adaptation: the effective window starts here and
+  /// never exceeds it.
   final int windowSize;
 
   final Duration askTimeout;
   final int maxRetriesPerWindow;
 
   /// Small spacing between queued writes to spare the companion's TX pool.
+  /// This is the policy spacing adaptation starts from and decays back to.
   final Duration opSpacing;
+
+  /// AIMD adaptation of window, spacing and ask pacing from observed loss.
+  /// False keeps the static policy window and spacing (bench comparisons).
+  final bool adaptivePacing;
+
+  /// Receives one line when the effective window changes, so bench and
+  /// field logs show adaptation without new UI.
+  final void Function(String)? onLog;
+
+  int _effectiveWindowSize = 1;
+  Duration _effectiveOpSpacing = Duration.zero;
+
+  /// Window the next window will use. Starts at [windowSize], halves on
+  /// loss (floor 1), grows by one per clean window.
+  int get effectiveWindowSize => _effectiveWindowSize;
+
+  /// Spacing currently applied between queued writes.
+  Duration get effectiveOpSpacing => _effectiveOpSpacing;
 
   /// Cheap asks per window spent waiting for the node to catch up before one
   /// re-broadcast round. One is enough: it covers a node that is still
@@ -487,6 +528,9 @@ class OtaTransfer {
   int packetsSent = 0;
   int literalBytesSent = 0;
   int retries = 0;
+
+  /// Asks that got no OP_REPORT, counted separately from [retries].
+  int failedAsks = 0;
 
   /// Ops the node had already applied when this run started. The stopwatch
   /// starts fresh on resume, so only ops beyond this mark may be used to
@@ -549,14 +593,17 @@ class OtaTransfer {
       var cursor = (resumeFrom - 1).clamp(0, wireOps.frames.length);
       while (cursor < wireOps.frames.length) {
         _throwIfCancelled();
-        final windowEnd = (cursor + windowSize).clamp(0, wireOps.frames.length);
+        final windowEnd =
+            (cursor + _effectiveWindowSize).clamp(0, wireOps.frames.length);
         for (var i = cursor; i < windowEnd; i++) {
           _throwIfCancelled();
           await _sendOp(wireOps.frames[i], opIndex: i + 1);
         }
         final windowStart = cursor;
         cursor = windowEnd;
-        final applied = await _askUntilInSync(windowStart, cursor);
+        final outcome = await _askUntilInSync(windowStart, cursor);
+        if (outcome.cleanWindow) _growAfterCleanWindow();
+        final applied = outcome.nextExpected;
         _emitProgress(
           phase: TransferPhase.sending,
           opsApplied: applied - 1, // next_expected counts START as applied
@@ -568,6 +615,7 @@ class OtaTransfer {
       return TransferResult(
         packetsSent: packetsSent,
         retries: retries,
+        failedAsks: failedAsks,
         elapsed: _sw.elapsed,
         uniqueOps: wireOps.frames.length,
         duplicateOps: _duplicateOps,
@@ -592,41 +640,52 @@ class OtaTransfer {
   /// committed, not lost. An ask costs ~25 bytes of airtime and a re-sent op
   /// ~180, so it is worth [maxReasks] asks before one re-broadcast round, and a
   /// round only re-sends from what the node reports missing.
-  Future<int> _askUntilInSync(int windowStart, int windowEnd) async {
+  Future<({int nextExpected, bool cleanWindow})> _askUntilInSync(
+      int windowStart, int windowEnd) async {
     // Every applied op advances the node's watermark, OP_END included, but the
-    // op count the app displays excludes OP_END. A full window of K ops shows
-    // up as `windowEnd + 1` while more ops remain, and the final window
-    // completes at `frames.length` (all ops but END applied) or
-    // `frames.length + 1` (END applied too) — so the test is `>=`, never `==`.
-    final target = windowEnd < wireOps.frames.length
-        ? windowEnd + 1
-        : wireOps.frames.length;
+    // op count the app displays excludes OP_END. A window ending at frame
+    // `windowEnd` shows up as `windowEnd + 1` once applied, the final window
+    // included (END applied makes it `frames.length + 1`) — so the test is
+    // `>=`, never `==`, and a report at `frames.length` alone means END was
+    // lost and still has to be re-sent.
+    final target = windowEnd + 1;
     // First op of this window: what a stalled node still needs starts here.
     var missing = windowStart + 1;
     var stalledAsks = 0; // consecutive answers that showed no progress
-    var failedAsks = 0; // asks that got no answer at all
+    var consecutiveFailed = 0; // asks that got no answer at all, in a row
+    var windowFailedAsks = 0;
+    var answeredAsks = 0;
     var rounds = 0;
     while (true) {
       _throwIfCancelled();
       if (rounds == 0 &&
           stalledAsks == 0 &&
-          failedAsks == 0 &&
+          consecutiveFailed == 0 &&
           askSettle > Duration.zero) {
         await Future<void>.delayed(askSettle);
       }
       await _ask();
       final report = _lastReport;
       if (report == null) {
-        // A lost ask is not evidence about the node: just ask again.
         retries++;
-        if (++failedAsks > maxRetriesPerWindow) {
+        failedAsks++;
+        windowFailedAsks++;
+        if (++consecutiveFailed > maxRetriesPerWindow) {
           throw OtaContactLostException(
-              'no report from the node after $failedAsks asks');
+              'no report from the node after $consecutiveFailed asks');
         }
+        _shrinkWindow('ask unanswered');
+        await _askBackoff(consecutiveFailed);
         continue;
       }
-      failedAsks = 0;
-      if (report.nextExpected >= target) return report.nextExpected;
+      answeredAsks++;
+      consecutiveFailed = 0;
+      if (report.nextExpected >= target) {
+        return (
+          nextExpected: report.nextExpected,
+          cleanWindow: answeredAsks == 1 && windowFailedAsks == 0,
+        );
+      }
       if (report.nextExpected > missing) {
         missing = report.nextExpected; // it committed more: it is catching up
         stalledAsks = 0;
@@ -635,9 +694,12 @@ class OtaTransfer {
       if (++stalledAsks <= maxReasks) continue;
       // Stalled: re-broadcast exactly what it does not have.
       if (++rounds > maxResendRounds) break;
+      _shrinkWindow('window stalled');
       stalledAsks = 0;
       var resumeIdx = missing - 1;
-      if (resumeIdx >= wireOps.frames.length) return missing;
+      if (resumeIdx >= wireOps.frames.length) {
+        return (nextExpected: missing, cleanWindow: false);
+      }
       // Alternate rounds start one frame earlier. A retry that always sends the
       // same bytes in the same order can lock step with a periodic loss pattern
       // and never get through; one extra frame (which the node drops as an
@@ -653,6 +715,63 @@ class OtaTransfer {
     }
     throw OtaContactLostException('node did not acknowledge ops in this window '
         '(stalled at op $missing of $target)');
+  }
+
+  /// Halve the effective window (floor 1) and widen spacing 1.5x (cap 4x
+  /// policy spacing) after a loss signal. Logs only a real window change.
+  void _shrinkWindow(String reason) {
+    if (!adaptivePacing) return;
+    final before = _effectiveWindowSize;
+    final after = before ~/ 2 < 1 ? 1 : before ~/ 2;
+    _effectiveWindowSize = after;
+    final widened =
+        Duration(microseconds: _effectiveOpSpacing.inMicroseconds * 3 ~/ 2);
+    final cap = Duration(microseconds: opSpacing.inMicroseconds * 4);
+    _effectiveOpSpacing = widened > cap ? cap : widened;
+    if (after != before) {
+      onLog?.call('transfer window $before -> $after ($reason)');
+    }
+  }
+
+  /// Grow by one toward the policy ceiling after a clean window, and decay
+  /// spacing back toward policy spacing.
+  void _growAfterCleanWindow() {
+    if (!adaptivePacing) return;
+    if (_effectiveWindowSize < windowSize) {
+      final before = _effectiveWindowSize;
+      _effectiveWindowSize = before + 1;
+      onLog?.call('transfer window $before -> $_effectiveWindowSize '
+          '(clean window)');
+    }
+    final decayed =
+        Duration(microseconds: _effectiveOpSpacing.inMicroseconds * 2 ~/ 3);
+    _effectiveOpSpacing = decayed < opSpacing ? opSpacing : decayed;
+  }
+
+  /// Extra delay after the k-th consecutive unanswered ask: doubling per
+  /// failure, capped at 8x policy spacing per ask, so the total added delay
+  /// across the 13-ask failure threshold stays bounded. Cancellable, so a
+  /// stop lands promptly in backoff.
+  Future<void> _askBackoff(int consecutiveFailures) async {
+    if (!adaptivePacing) return;
+    if (_effectiveOpSpacing <= Duration.zero) return;
+    final shift = consecutiveFailures > 3 ? 3 : consecutiveFailures;
+    final scaled = Duration(
+        microseconds: _effectiveOpSpacing.inMicroseconds * (1 << shift));
+    final cap = Duration(microseconds: opSpacing.inMicroseconds * 8);
+    await _waitCancellable(scaled > cap ? cap : scaled);
+  }
+
+  static const _cancelPoll = Duration(milliseconds: 10);
+
+  Future<void> _waitCancellable(Duration delay) async {
+    var remaining = delay;
+    while (remaining > Duration.zero) {
+      _throwIfCancelled();
+      final chunk = remaining < _cancelPoll ? remaining : _cancelPoll;
+      await Future<void>.delayed(chunk);
+      remaining -= chunk;
+    }
   }
 
   /// Send OP_ASK and wait for the corresponding OP_REPORT. Leaves [_lastReport]
@@ -707,8 +826,8 @@ class OtaTransfer {
           (otaFrame[7] << 16) |
           (otaFrame[8] << 24);
     }
-    if (opSpacing > Duration.zero) {
-      await Future<void>.delayed(opSpacing);
+    if (_effectiveOpSpacing > Duration.zero) {
+      await Future<void>.delayed(_effectiveOpSpacing);
     }
     return sent;
   }
@@ -751,6 +870,7 @@ class OtaTransfer {
       opsThisRun: opsApplied == null
           ? null
           : (opsApplied - opsAtResume).clamp(0, total),
+      effectiveWindowSize: _effectiveWindowSize,
     ));
   }
 }

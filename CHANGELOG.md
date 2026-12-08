@@ -6,6 +6,17 @@ All notable changes to MeshCoreRepeaterManager are documented here. The format f
 
 ## [Unreleased]
 
+### Changed
+
+- **LoRa transfers ease off under loss and speed back up when it clears.**
+  The sender now watches for unanswered asks and stalled windows. When asks
+  go unanswered or a window has to be re-sent, it sends smaller windows with
+  wider spacing and spaces repeated asks out, so a busy mesh is not flooded.
+  Clean windows grow the window back toward the radio plan. The transfer log
+  notes each window change. If the final frame is lost, the sender now
+  re-sends it instead of mistaking the report for completion. A clean, fast
+  link is unchanged.
+
 ### Fixed
 
 - **A TCP companion now reconnects after an unexpected drop.** Suspending a

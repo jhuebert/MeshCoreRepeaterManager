@@ -602,7 +602,13 @@ class _FakeCompanion {
       if (_staging == null) return const [];
       final digest = sha256.convert(_staging!.sublist(0, _written)).bytes;
       _ready = _bytesEqual(digest, _expectedSha);
-      if (!_ready) _error = 4;
+      if (!_ready) {
+        _error = 4;
+      } else {
+        // The firmware advances the watermark after OP_END too
+        // (`if (_state != State::Error) _expect++;`).
+        _expect++;
+      }
       return const [];
     }
     return const [];
@@ -1151,18 +1157,24 @@ void main() {
 
       final ops = computeDelta(Uint8List(0), image).ops;
       final imageSha = Uint8List.fromList(sha256.convert(wrongImage).bytes);
-      await flow.transfer(
-        target: fake.target,
-        contract: OtaStartContract(
-          imageSize: image.length,
-          imageSha256: imageSha,
-          targetId: targetIdForEnvironment(env),
-          token: stage.token,
+      // The END digest cannot match, so the node errors and its watermark
+      // never reaches the END-applied value: the transfer ends stalled with
+      // the node left in its error state for the assertion below.
+      await expectLater(
+        flow.transfer(
+          target: fake.target,
+          contract: OtaStartContract(
+            imageSize: image.length,
+            imageSha256: imageSha,
+            targetId: targetIdForEnvironment(env),
+            token: stage.token,
+          ),
+          ops: ops,
+          route: OtaRoute.zeroHop(),
+          windowSize: 4,
+          opSpacing: Duration.zero,
         ),
-        ops: ops,
-        route: OtaRoute.zeroHop(),
-        windowSize: 4,
-        opSpacing: Duration.zero,
+        throwsA(isA<OtaTransferException>()),
       );
 
       expect(await flow.clearStaleStaging(fake.target), OtaPhase.error);
@@ -1204,18 +1216,24 @@ void main() {
     // Ops carry `image`: staged bytes != wrongImage → SHA mismatch at END.
     final ops = computeDelta(Uint8List(0), image).ops;
     final imageSha = Uint8List.fromList(sha256.convert(wrongImage).bytes);
-    await flow.transfer(
-      target: fake.target,
-      contract: OtaStartContract(
-        imageSize: image.length,
-        imageSha256: imageSha,
-        targetId: targetIdForEnvironment(env),
-        token: 0xDEADBEEF,
+    // The transfer itself ends stalled (the errored node's watermark never
+    // reaches the END-applied value); the status poll below then reports
+    // the SHA gate failure.
+    await expectLater(
+      flow.transfer(
+        target: fake.target,
+        contract: OtaStartContract(
+          imageSize: image.length,
+          imageSha256: imageSha,
+          targetId: targetIdForEnvironment(env),
+          token: 0xDEADBEEF,
+        ),
+        ops: ops,
+        route: OtaRoute.zeroHop(),
+        windowSize: 4,
+        opSpacing: Duration.zero, // tests are not paced to a radio
       ),
-      ops: ops,
-      route: OtaRoute.zeroHop(),
-      windowSize: 4,
-      opSpacing: Duration.zero, // tests are not paced to a radio
+      throwsA(isA<OtaTransferException>()),
     );
     expect(() => flow.awaitReady(fake.target),
         throwsA(isA<UpdateFlowException>()));

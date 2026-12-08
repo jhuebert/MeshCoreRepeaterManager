@@ -276,6 +276,12 @@ class _Harness {
   late FakeDeviceLink link;
   late FakeOtaNode node;
 
+  /// Scripted air loss for adaptation tests. Return true to lose an outgoing
+  /// OTA frame (the node never sees it), or to lose a response (the node
+  /// answered, the app sees silence).
+  bool Function(Uint8List frame)? dropOutgoing;
+  bool Function(Uint8List frame)? dropResponse;
+
   void wire({
     required Uint8List base,
     required Uint8List target,
@@ -299,6 +305,10 @@ class _Harness {
     required Uint8List base,
     int token = 0xBADC0FFE,
     int windowSize = 4,
+    bool adaptivePacing = true,
+    Duration opSpacing = Duration.zero,
+    Duration askTimeout = const Duration(milliseconds: 200),
+    void Function(String)? onLog,
   }) {
     node.arm(
       size: target.length,
@@ -310,7 +320,9 @@ class _Harness {
         final flen = reqData[1];
         if (reqData.length < 2 + flen) return;
         final frame = Uint8List.fromList(reqData.sublist(2, 2 + flen));
+        if (dropOutgoing?.call(frame) ?? false) return;
         for (final response in node.handlePacket(frame)) {
+          if (dropResponse?.call(frame) ?? false) continue;
           link.simulatePush(binaryResponsePush(contact, tag, response));
         }
       }
@@ -327,13 +339,20 @@ class _Harness {
       ),
       ops: ops,
       windowSize: windowSize,
-      askTimeout: const Duration(milliseconds: 200),
+      askTimeout: askTimeout,
       maxRetriesPerWindow: 32,
-      opSpacing: Duration.zero,
+      opSpacing: opSpacing,
       askSettle: Duration.zero,
+      adaptivePacing: adaptivePacing,
+      onLog: onLog,
     );
   }
 }
+
+int _seqOf(Uint8List frame) => frame[3] | (frame[4] << 8);
+
+Uint8List _patternImage(int length) =>
+    Uint8List.fromList(List<int>.generate(length, (i) => (i * 31 + 7) & 0xFF));
 
 void main() {
   final random = Random(0xC0FFEE);
@@ -1117,5 +1136,347 @@ void main() {
     expect(h.node.state, FakeNodeState.ready);
     expect(h.node.stagedImage, image);
     expect(result.literalBytesSent, image.length);
+  });
+
+  // --- AIMD adaptation -----------------------------------------------------
+  //
+  // Each pattern runs twice with fresh scripted-loss counters: adaptive at
+  // the policy window, and adaptation disabled pinned at the same window.
+  // The headline metric is re-sends per KB of unique literal payload
+  // (`TransferResult.resendsPerKb`), never the mixed `retries` counter.
+
+  test('dropped OP_END is re-sent instead of ending the transfer', () async {
+    final harness = _Harness();
+    final target = _patternImage(4096);
+    harness.wire(base: Uint8List(0), target: target);
+    final seen = <int>{};
+    // Lose the first transmission of the final frame (OP_END) only.
+    harness.dropOutgoing = (frame) =>
+        frame[2] != otaOpAsk && seen.add(_seqOf(frame)) && frame[2] == otaOpEnd;
+    final transfer = harness.makeTransfer(
+        target: target,
+        base: Uint8List(0),
+        windowSize: 4,
+        askTimeout: const Duration(milliseconds: 30));
+    final result = await transfer.run();
+    expect(harness.node.state, FakeNodeState.ready);
+    expect(harness.node.stagedImage, target);
+    expect(result.duplicateOps, greaterThan(0));
+  });
+
+  test('AIMD: every Nth ask reply dropped shrinks then recovers', () async {
+    Future<
+        ({
+          TransferResult result,
+          List<TransferProgress> progress,
+          List<String> logs
+        })> run(bool adaptive) async {
+      final harness = _Harness();
+      final target = _patternImage(32768);
+      harness.wire(base: Uint8List(0), target: target);
+      var asks = 0;
+      final seen = <int>{};
+      harness.dropOutgoing = (frame) {
+        if (frame[2] == otaOpAsk) return false;
+        final seq = _seqOf(frame);
+        return seq > 0 && seq % 19 == 0 && seq <= 95 && seen.add(seq);
+      };
+      harness.dropResponse = (frame) => ++asks % 3 == 0 && asks <= 45;
+      final logs = <String>[];
+      final transfer = harness.makeTransfer(
+        target: target,
+        base: Uint8List(0),
+        windowSize: 8,
+        adaptivePacing: adaptive,
+        askTimeout: const Duration(milliseconds: 30),
+        onLog: logs.add,
+      );
+      final progress = <TransferProgress>[];
+      final result = await transfer.run(onProgress: progress.add);
+      expect(harness.node.state, FakeNodeState.ready);
+      expect(harness.node.stagedImage, target);
+      return (result: result, progress: progress, logs: logs);
+    }
+
+    final adaptive = await run(true);
+    final disabled = await run(false);
+    final windows = [for (final p in adaptive.progress) p.effectiveWindowSize];
+    expect(windows, contains(8));
+    expect(windows.reduce((a, b) => a! < b! ? a : b), lessThan(8),
+        reason: 'window must shrink under ask loss: $windows');
+    expect(windows.last, 8,
+        reason: 'window must recover to the policy ceiling: $windows');
+    expect(adaptive.result.failedAsks, greaterThan(0));
+    expect(disabled.progress.every((p) => p.effectiveWindowSize == 8), isTrue);
+    expect(disabled.logs, isEmpty);
+    expect(adaptive.result.resendsPerKb, lessThan(disabled.result.resendsPerKb),
+        reason: 'adaptive ${adaptive.result.resendsPerKb}/KB '
+            '(${adaptive.result.duplicateOps} dup) vs disabled '
+            '${disabled.result.resendsPerKb}/KB '
+            '(${disabled.result.duplicateOps} dup)');
+  });
+
+  test('AIMD: a burst outage of unanswered asks backs off to a 1-op window',
+      () async {
+    Future<
+        ({
+          TransferResult result,
+          List<TransferProgress> progress,
+          List<String> logs
+        })> run(bool adaptive) async {
+      final harness = _Harness();
+      final target = _patternImage(32768);
+      harness.wire(base: Uint8List(0), target: target);
+      var asks = 0;
+      final seen = <int>{};
+      harness.dropOutgoing = (frame) {
+        if (frame[2] == otaOpAsk) return false;
+        final seq = _seqOf(frame);
+        return seq > 0 && seq % 19 == 0 && seq <= 95 && seen.add(seq);
+      };
+      // 13 consecutive ask replies lost, then replies resume.
+      harness.dropResponse = (frame) {
+        asks++;
+        return asks >= 8 && asks <= 20;
+      };
+      final logs = <String>[];
+      final transfer = harness.makeTransfer(
+        target: target,
+        base: Uint8List(0),
+        windowSize: 8,
+        adaptivePacing: adaptive,
+        askTimeout: const Duration(milliseconds: 30),
+        onLog: logs.add,
+      );
+      final progress = <TransferProgress>[];
+      final result = await transfer.run(onProgress: progress.add);
+      expect(harness.node.state, FakeNodeState.ready);
+      expect(harness.node.stagedImage, target);
+      return (result: result, progress: progress, logs: logs);
+    }
+
+    final adaptive = await run(true);
+    final disabled = await run(false);
+    final windows = [for (final p in adaptive.progress) p.effectiveWindowSize];
+    expect(windows, contains(1),
+        reason: 'burst outage must back the window off fully: $windows');
+    expect(windows.last, 8,
+        reason: 'window must recover to the policy ceiling: $windows');
+    expect(adaptive.result.failedAsks, greaterThanOrEqualTo(13));
+    expect(adaptive.logs.any((l) => l.contains('window 8 -> 4')), isTrue,
+        reason: 'shrink must be logged: ${adaptive.logs.take(3)}');
+    expect(adaptive.result.resendsPerKb, lessThan(disabled.result.resendsPerKb),
+        reason: 'adaptive ${adaptive.result.resendsPerKb}/KB '
+            '(${adaptive.result.duplicateOps} dup) vs disabled '
+            '${disabled.result.resendsPerKb}/KB '
+            '(${disabled.result.duplicateOps} dup)');
+  });
+
+  test('AIMD: specific dropped ops shrink the window and cost fewer re-sends',
+      () async {
+    Future<
+        ({
+          TransferResult result,
+          List<TransferProgress> progress,
+          List<String> logs
+        })> run(bool adaptive) async {
+      final harness = _Harness();
+      final target = _patternImage(32768);
+      harness.wire(base: Uint8List(0), target: target);
+      final seen = <int>{};
+      const droppedSeqs = {17, 33, 49, 65, 81};
+      harness.dropOutgoing = (frame) {
+        if (frame[2] == otaOpAsk) return false;
+        final seq = _seqOf(frame);
+        return droppedSeqs.contains(seq) && seen.add(seq);
+      };
+      final logs = <String>[];
+      final transfer = harness.makeTransfer(
+        target: target,
+        base: Uint8List(0),
+        windowSize: 8,
+        adaptivePacing: adaptive,
+        askTimeout: const Duration(milliseconds: 30),
+        onLog: logs.add,
+      );
+      final progress = <TransferProgress>[];
+      final result = await transfer.run(onProgress: progress.add);
+      expect(harness.node.state, FakeNodeState.ready);
+      expect(harness.node.stagedImage, target);
+      return (result: result, progress: progress, logs: logs);
+    }
+
+    final adaptive = await run(true);
+    final disabled = await run(false);
+    final windows = [for (final p in adaptive.progress) p.effectiveWindowSize];
+    expect(windows.reduce((a, b) => a! < b! ? a : b), lessThan(8),
+        reason: 'window must shrink on stalled windows: $windows');
+    expect(windows.last, 8,
+        reason: 'window must recover to the policy ceiling: $windows');
+    expect(adaptive.result.failedAsks, 0);
+    expect(adaptive.logs.any((l) => l.contains('window stalled')), isTrue,
+        reason: 'stalled shrink must be logged: ${adaptive.logs.take(3)}');
+    expect(adaptive.result.resendsPerKb, lessThan(disabled.result.resendsPerKb),
+        reason: 'adaptive ${adaptive.result.resendsPerKb}/KB '
+            '(${adaptive.result.duplicateOps} dup) vs disabled '
+            '${disabled.result.resendsPerKb}/KB '
+            '(${disabled.result.duplicateOps} dup)');
+  });
+
+  test('AIMD spacing widens under loss, caps at 4x, decays back on clean',
+      () async {
+    final harness = _Harness();
+    final target = _patternImage(8192);
+    harness.wire(base: Uint8List(0), target: target);
+    var asks = 0;
+    harness.dropResponse = (frame) => ++asks <= 6;
+    final transfer = harness.makeTransfer(
+      target: target,
+      base: Uint8List(0),
+      windowSize: 8,
+      askTimeout: const Duration(milliseconds: 20),
+      opSpacing: const Duration(milliseconds: 10),
+    );
+    final spacings = <Duration>[];
+    await transfer.run(onProgress: (_) {
+      spacings.add(transfer.effectiveOpSpacing);
+    });
+    expect(harness.node.state, FakeNodeState.ready);
+    expect(spacings.reduce((a, b) => a > b ? a : b),
+        const Duration(milliseconds: 40),
+        reason: 'spacing must cap at 4x the 10ms policy spacing');
+    expect(transfer.effectiveOpSpacing, const Duration(milliseconds: 10),
+        reason: 'spacing must decay back to policy after clean windows');
+    expect(transfer.effectiveWindowSize, 8);
+  });
+
+  test('patient re-asks are neutral: no shrink, no grow, no re-send', () async {
+    final harness = _Harness();
+    final base = _patternImage(8192);
+    final target = _mutate(base, Random(0x9E57));
+    harness.wire(base: base, target: target);
+    final logs = <String>[];
+    final transfer = harness.makeTransfer(
+        target: target,
+        base: base,
+        windowSize: 4,
+        askTimeout: const Duration(milliseconds: 30),
+        onLog: logs.add);
+    harness.node.commitPerAsk = 1;
+    final progress = <TransferProgress>[];
+    final result = await transfer.run(onProgress: progress.add);
+    expect(harness.node.state, FakeNodeState.ready);
+    expect(result.duplicateOps, 0);
+    expect(progress.every((p) => p.effectiveWindowSize == 4), isTrue,
+        reason: 'a lagging node must not shrink or grow the window');
+    expect(logs, isEmpty);
+  });
+
+  test('ask backoff spaces repeated unanswered asks further apart', () async {
+    final harness = _Harness();
+    final target = _patternImage(2048);
+    harness.wire(base: Uint8List(0), target: target);
+    final askTimes = <DateTime>[];
+    harness.dropOutgoing = (frame) {
+      if (frame[2] == otaOpAsk) askTimes.add(DateTime.now());
+      return false;
+    };
+    var asks = 0;
+    harness.dropResponse = (frame) => ++asks <= 3;
+    final transfer = harness.makeTransfer(
+      target: target,
+      base: Uint8List(0),
+      windowSize: 8,
+      askTimeout: const Duration(milliseconds: 30),
+      opSpacing: const Duration(milliseconds: 50),
+    );
+    await transfer.run();
+    expect(harness.node.state, FakeNodeState.ready);
+    expect(askTimes.length, greaterThanOrEqualTo(4));
+    final gaps = [
+      for (var i = 1; i < 4; i++) askTimes[i].difference(askTimes[i - 1])
+    ];
+    expect(gaps[1], greaterThan(gaps[0]),
+        reason: 'backoff must grow between failures: $gaps');
+    expect(gaps[2], greaterThan(gaps[1]),
+        reason: 'backoff must keep growing (capped): $gaps');
+  });
+
+  test('cancellation during ask backoff stops promptly', () async {
+    final harness = _Harness();
+    final target = _patternImage(2048);
+    harness.wire(base: Uint8List(0), target: target);
+    final firstAsk = Completer<void>();
+    var asks = 0;
+    harness.dropResponse = (frame) {
+      asks++;
+      if (!firstAsk.isCompleted) firstAsk.complete();
+      return true; // every reply lost: the sender sits in ask backoff
+    };
+    final transfer = harness.makeTransfer(
+      target: target,
+      base: Uint8List(0),
+      windowSize: 8,
+      askTimeout: const Duration(milliseconds: 30),
+      opSpacing: const Duration(milliseconds: 200),
+    );
+    final run = transfer.run();
+    final expectation = expectLater(
+      run,
+      throwsA(isA<OtaTransferException>()
+          .having((e) => e.message, 'message', 'cancelled')),
+    );
+    await firstAsk.future;
+    // Policy spacing 200ms: the ask send itself is paced, the reply wait is
+    // 30ms, then backoff (~600ms after widening) starts. Cancel inside it.
+    await Future<void>.delayed(const Duration(milliseconds: 400));
+    final stopwatch = Stopwatch()..start();
+    transfer.cancel();
+    await expectation;
+    expect(stopwatch.elapsed, lessThan(const Duration(milliseconds: 300)),
+        reason: 'cancel must interrupt ask backoff, not sleep through it');
+    expect(asks, greaterThan(0));
+  });
+
+  test('resendsPerKb is duplicates per KiB of unique literal payload', () {
+    final zero = TransferResult(
+      packetsSent: 1,
+      retries: 0,
+      failedAsks: 0,
+      elapsed: Duration.zero,
+      uniqueOps: 1,
+      duplicateOps: 3,
+      literalBytesSent: 0,
+      uniqueLiteralBytes: 0,
+    );
+    expect(zero.resendsPerKb, 0);
+    final some = TransferResult(
+      packetsSent: 9,
+      retries: 4,
+      failedAsks: 2,
+      elapsed: Duration.zero,
+      uniqueOps: 8,
+      duplicateOps: 4,
+      literalBytesSent: 4096,
+      uniqueLiteralBytes: 2048,
+    );
+    expect(some.resendsPerKb, 2.0);
+    expect(some.failedAsks, 2);
+  });
+
+  test('clean link: window stays at policy and nothing is re-sent', () async {
+    final harness = _Harness();
+    final target = _patternImage(8192);
+    harness.wire(base: Uint8List(0), target: target);
+    final transfer =
+        harness.makeTransfer(target: target, base: Uint8List(0), windowSize: 8);
+    final progress = <TransferProgress>[];
+    final result = await transfer.run(onProgress: progress.add);
+    expect(harness.node.state, FakeNodeState.ready);
+    expect(result.duplicateOps, 0);
+    expect(result.failedAsks, 0);
+    expect(result.resendsPerKb, 0);
+    expect(transfer.effectiveWindowSize, 8);
+    expect(progress.every((p) => p.effectiveWindowSize == 8), isTrue);
   });
 }
