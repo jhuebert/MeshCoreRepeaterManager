@@ -1317,6 +1317,51 @@ void main() {
     expect(app.cancelRequested, isFalse);
   });
 
+  test('a fresh transfer reports the transferring phase', () async {
+    const env = 'Xiao_S3_WIO_repeater';
+    final base = _FakeCompanion._pattern(0x33, 4096);
+    final image = Uint8List.fromList(base);
+    image[10] ^= 0xFF;
+    fake.setRunningForTest(base);
+    fake.advertiseNewOps = true;
+
+    final dir = await Directory.systemTemp.createTemp('transfer_phase_test');
+    final app = AppState();
+    app.resumeStore = ResumeStore(File('${dir.path}/ota_resume.bin'));
+    final lib = FakeLibrary();
+    app.library = lib;
+    app.tcpLinkFactory = (_, __) => fake.link;
+    await app.connectTcp(host: 'unused', port: 0);
+    final entry = lib.addImage(image, env: env, version: 'v1.18.0-r4');
+    app.libraryEntries = await lib.list();
+    app.selectTarget(fake.target);
+    await app.probe();
+    await app.selectLibraryEntryForUpdate(entry);
+    // The fake node does not implement the block-hash oracle; supply the
+    // same diff the real compare would produce, computed here.
+    app.comparisonFactory =
+        (img) async => remoteDiff(ops: computeDelta(base, img).ops);
+
+    final phasesWhileSending = <UpdatePhase>{};
+    void listener() {
+      if (app.progress != null) phasesWhileSending.add(app.updatePhase);
+    }
+
+    app.addListener(listener);
+    addTearDown(() async {
+      app.removeListener(listener);
+      await dir.delete(recursive: true);
+    });
+
+    await app.runUpdate(version: entry.version);
+
+    // The Transfer step keys off this phase. A fresh update used to stay in
+    // staging for the whole send, so the step never showed as active until
+    // the update was paused and resumed (which starts in transferring).
+    expect(phasesWhileSending, contains(UpdatePhase.transferring));
+    expect(app.updatePhase, UpdatePhase.readyToApply);
+  });
+
   test('nodeStatus and ping use the structured ops on the live link', () async {
     final link = FakeDeviceLink(snr: 6.0, rssi: -70);
     final target = contact('tower');

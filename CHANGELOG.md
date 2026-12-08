@@ -16,6 +16,10 @@ All notable changes to MeshCoreRepeaterManager are documented here. The format f
   silent, and refreshes its companion details on the new connection, so a
   paused transfer can be resumed on the re-established link. An intentional
   disconnect still stays disconnected.
+- **The Transfer step now shows as active during a fresh LoRa update.** The
+  transfer phase was never set on a fresh update, so the step stayed unchecked
+  while the progress bar advanced. It now appears once sending starts, as it
+  already did after a pause and resume.
 
 ## [1.3.0] - 2026-12-08
 

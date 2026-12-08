@@ -2148,6 +2148,11 @@ class AppState extends ChangeNotifier {
 
       try {
         final transferTiming = await _timingFor(t);
+        // A fresh update is still in staging here. Without this the Transfer
+        // step never shows as active (a resume already starts in
+        // transferring, which is why pause/resume appeared to fix it).
+        updatePhase = UpdatePhase.transferring;
+        notifyListeners();
         await flow.transfer(
           target: t,
           contract: OtaStartContract(
