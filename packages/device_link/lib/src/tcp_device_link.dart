@@ -245,13 +245,19 @@ class TcpDeviceLink implements RadioLink {
   /// like a network outage from here) and the redial loop is scheduled;
   /// a plain [disconnect] is the operator hanging up and never redials.
   Future<void> _disconnect({bool unexpected = false}) async {
-    _connectGeneration++;
+    final generation = ++_connectGeneration;
     _reconnectGeneration = null;
     final socket = _socket;
     _socket = null;
     _failAll(const DeviceCommandError.disconnected(message: 'disconnected'));
     await socket?.close();
     await socket?.done.catchError((_) {});
+    // A newer connect/disconnect may have superseded this teardown while
+    // the socket was closing (an intentional disconnect landing during a
+    // timeout teardown, say). It owns the state now: reporting
+    // disconnected, or scheduling a redial for an unexpected loss, would
+    // resurrect a link the operator just hung up.
+    if (generation != _connectGeneration) return;
     _setState(LinkState.disconnected);
     if (unexpected) _scheduleReconnect();
   }

@@ -366,6 +366,48 @@ void main() {
     expect(link.currentState, LinkState.disconnected);
   });
 
+  test('an intentional disconnect during a timeout teardown stays down',
+      () async {
+    device = await _DeviceInfoServer.start();
+    final first = _FakeSocket();
+    final second = _FakeSocket();
+    final dials = [first, second];
+    var attempts = 0;
+    link = TcpDeviceLink(
+      host: '127.0.0.1',
+      port: device.port,
+      requestTimeout: const Duration(milliseconds: 20),
+      reconnectDelay: const Duration(milliseconds: 5),
+      socketConnector: (host, port, timeout) async {
+        attempts++;
+        return dials.removeAt(0);
+      },
+    );
+    await link.connect();
+
+    // The reply never comes (fake socket stays silent), so the request
+    // times out and the link starts its unexpected-loss teardown, which
+    // waits for the socket to close. Hold that close open.
+    first.closeGate = Completer<void>();
+    final expectation = expectLater(
+      link.deviceInfo(),
+      throwsA(isA<DeviceCommandError>()
+          .having((e) => e.kind, 'kind', DeviceCommandErrorKind.timeout)),
+    );
+    await first.closeStarted.future;
+
+    // The operator hangs up while the teardown is still closing the old
+    // socket. That intentional disconnect must win: when the teardown
+    // resumes it must not schedule a redial over it.
+    await link.disconnect();
+    first.closeGate!.complete();
+    await expectation;
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+
+    expect(attempts, 1);
+    expect(link.currentState, LinkState.disconnected);
+  });
+
   test('a stream error drops the link like a close', () async {
     final (first, _) = await newFakeLink(autoReconnect: false);
     final dropped =
@@ -465,6 +507,12 @@ class _FakeSocket extends Stream<Uint8List> implements Socket {
   /// When set, [add] throws this instead of recording the write.
   Object? writeError;
 
+  /// When set, [close] waits for it before completing, so a test can hold
+  /// a teardown open mid-close. [closeStarted] completes when [close] is
+  /// first entered.
+  Completer<void>? closeGate;
+  final closeStarted = Completer<void>();
+
   bool destroyed = false;
 
   @override
@@ -499,6 +547,9 @@ class _FakeSocket extends Stream<Uint8List> implements Socket {
 
   @override
   Future<void> close() async {
+    if (!closeStarted.isCompleted) closeStarted.complete();
+    final gate = closeGate;
+    if (gate != null) await gate.future;
     if (!_done.isCompleted) _done.complete();
   }
 
