@@ -161,6 +161,12 @@ class AppState extends ChangeNotifier {
   CompanionClient? _client;
   UpdateFlow? _flow;
 
+  /// Watches the adopted link so a transport-level auto-reconnect (the TCP
+  /// link redials on its own after a drop) refreshes the companion facts
+  /// adopted at connect time instead of leaving them stale for the session.
+  StreamSubscription<LinkState>? _linkStateSub;
+  bool _linkWasDown = false;
+
   RadioLink? get link => _link;
   CompanionClient? get client => _client;
   UpdateFlow? get flow => _flow;
@@ -569,7 +575,11 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> _adoptLink(RadioLink link) async {
+    final previous = _link;
     _link = link;
+    await _linkStateSub?.cancel();
+    _linkWasDown = false;
+    _linkStateSub = link.state.listen((state) => _onLinkState(link, state));
     final factory = clientFactory;
     _client = factory != null
         ? factory(link)
@@ -577,21 +587,65 @@ class AppState extends ChangeNotifier {
             log_('unrelated msg from ${bytesToHex(m.senderPrefix)}: ${m.text}');
           });
     _flow = UpdateFlow(client: _client!, link: link, onLog: log_);
+    // [reconnect] adopts over the old link without [_disposeLink] (target
+    // and method must survive a network switch), but the superseded link
+    // must still be disconnected: a TCP link left adopted-out would keep
+    // redialing forever and kick the live connection off the companion,
+    // which serves a single TCP client at a time.
+    if (previous != null && !identical(previous, link)) {
+      try {
+        await previous.disconnect();
+      } catch (_) {}
+    }
     try {
-      final info = await link.selfInfo();
-      companionName = info.nodeName;
-      companionPreset = LoRaPreset(
-        frequencyHz: info.radioParams.frequencyHz,
-        bandwidthHz: info.radioParams.bandwidthHz,
-        spreadingFactor: info.radioParams.spreadingFactor,
-        codingRate: info.radioParams.codingRate,
-      );
+      _applySelfInfo(await link.selfInfo());
     } catch (_) {
       companionName = '';
     }
     await _refreshContacts();
     connectionPhase = ConnectionPhase.connected;
     notifyListeners();
+  }
+
+  void _applySelfInfo(ParsedSelfInfo info) {
+    companionName = info.nodeName;
+    companionPreset = LoRaPreset(
+      frequencyHz: info.radioParams.frequencyHz,
+      bandwidthHz: info.radioParams.bandwidthHz,
+      spreadingFactor: info.radioParams.spreadingFactor,
+      codingRate: info.radioParams.codingRate,
+    );
+  }
+
+  /// A transport-level drop silently redialed the companion. Refresh the
+  /// facts captured at adopt time (its preset or contacts may have changed
+  /// while it was away, e.g. a companion reboot). Contacts are skipped
+  /// mid-transfer so the refresh cannot interleave with op exchanges.
+  void _onLinkState(RadioLink link, LinkState state) {
+    if (!identical(_link, link)) return;
+    if (state == LinkState.disconnected) {
+      _linkWasDown = true;
+      return;
+    }
+    if (state != LinkState.connected || !_linkWasDown) return;
+    _linkWasDown = false;
+    unawaited(_refreshAfterReconnect(link));
+  }
+
+  Future<void> _refreshAfterReconnect(RadioLink link) async {
+    final ParsedSelfInfo info;
+    try {
+      info = await link.selfInfo();
+    } catch (_) {
+      return; // Keep the last known facts; the link may have dropped again.
+    }
+    if (!identical(_link, link)) return;
+    _applySelfInfo(info);
+    final midTransfer = updatePhase == UpdatePhase.staging ||
+        updatePhase == UpdatePhase.transferring ||
+        updatePhase == UpdatePhase.verifying;
+    if (!midTransfer) await _refreshContacts();
+    if (identical(_link, link)) notifyListeners();
   }
 
   Future<void> disconnect() async {
@@ -619,6 +673,9 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> _disposeLink() async {
+    await _linkStateSub?.cancel();
+    _linkStateSub = null;
+    _linkWasDown = false;
     try {
       await _link?.disconnect();
     } catch (_) {}
