@@ -574,4 +574,37 @@ void main() {
     );
     expect(next.onPressed, isNotNull);
   });
+
+  testWidgets('the board picker fits a short screen with many boards',
+      (tester) async {
+    // A short phone in portrait: with forty boards the dialog must scroll
+    // its list instead of overflowing. (The keyboard-up case is the same
+    // code path: the dialog is scrollable, so it can only ever clip.)
+    tester.view.physicalSize = const Size(360, 540);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    final app = AppState();
+    app.library = FakeLibrary();
+    app.catalog = catalog([
+      release('v9.9.9', images: [
+        for (var i = 0; i < 40; i++)
+          asset('board_${i.toString().padLeft(2, '0')}_repeater', 'v9.9.9',
+              size: 1024),
+      ]),
+    ]);
+    app.nodeInfo = null;
+
+    await tester.pumpWidget(wrap(app, const FirmwareScreen()));
+    await tester.pump();
+    await tester.tap(find.text('v9.9.9'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Pick the image for your repeater'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    await tester.enterText(find.byKey(const Key('board-search')), 'board_39');
+    await tester.pump();
+    expect(_pickerLabels(tester), ['board_39_repeater']);
+    expect(tester.takeException(), isNull);
+  });
 }

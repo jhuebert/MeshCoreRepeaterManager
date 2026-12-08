@@ -471,7 +471,12 @@ class _FirmwareScreenState extends State<FirmwareScreen>
       ],
     );
     if (picked == null) return;
-    await choices.firstWhere((c) => c.$1 == picked).$2();
+    for (final choice in choices) {
+      if (choice.$1 == picked) {
+        await choice.$2();
+        return;
+      }
+    }
   }
 
   /// The selected `.bin` has no board in its name and the node never answered
@@ -1061,8 +1066,17 @@ class _BoardPickerDialogState extends State<_BoardPickerDialog> {
     final query = _search.trim().toLowerCase();
     final matches =
         sorted.where((label) => label.toLowerCase().contains(query)).toList();
+    // Height for the list box: room for every match at a generous per-tile
+    // allowance, capped at 320. A fixed-height box around a plain scroll
+    // view because AlertDialog measures its content's intrinsic
+    // dimensions, which a viewport cannot answer; the dialog itself is
+    // scrollable (below) so a short window or an open keyboard scrolls
+    // instead of overflowing.
+    final listHeight =
+        matches.length * 56.0 > 320 ? 320.0 : matches.length * 56.0;
 
     return AlertDialog(
+      scrollable: true,
       title: Text(widget.title),
       content: Column(
         mainAxisSize: MainAxisSize.min,
@@ -1097,33 +1111,38 @@ class _BoardPickerDialogState extends State<_BoardPickerDialog> {
             onChanged: (value) => setState(() => _search = value),
           ),
           const SizedBox(height: 6),
-          Flexible(
-            child: matches.isEmpty
-                ? Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 8),
-                    child: Text(
-                      'No boards match "$_search".',
-                      style: const TextStyle(
-                          color: OtaTheme.textMuted, fontSize: 12, height: 1.4),
-                    ),
-                  )
-                : SingleChildScrollView(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        for (final label in matches)
-                          ListTile(
-                            dense: true,
-                            title: Text(label,
-                                style: const TextStyle(
-                                    fontFamily: 'monospace', fontSize: 12)),
-                            onTap: () => Navigator.of(context).pop(label),
-                          ),
-                      ],
-                    ),
-                  ),
-          ),
+          // The list gets its own fixed-height scroll box (see listHeight
+          // above); the dialog's own scrolling takes up any excess on
+          // short screens or with the keyboard up.
+          if (matches.isEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: Text(
+                'No boards match "$_search".',
+                style: const TextStyle(
+                    color: OtaTheme.textMuted, fontSize: 12, height: 1.4),
+              ),
+            )
+          else
+            SizedBox(
+              height: listHeight,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    for (final label in matches)
+                      ListTile(
+                        dense: true,
+                        title: Text(label,
+                            style: const TextStyle(
+                                fontFamily: 'monospace', fontSize: 12)),
+                        onTap: () => Navigator.of(context).pop(label),
+                      ),
+                  ],
+                ),
+              ),
+            ),
         ],
       ),
       actions: [
