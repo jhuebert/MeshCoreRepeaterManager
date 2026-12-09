@@ -6,6 +6,10 @@ All notable changes to MeshCoreRepeaterManager are documented here. The format f
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-09
+
+later
+
 ### Added
 
 - **Searchable, sorted board pickers.** The dialogs that ask which image to

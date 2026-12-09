@@ -3,7 +3,7 @@ description: >-
   OTA firmware updates for MeshCore repeaters, over LoRa, from your phone.
 publish_to: none
 
-version: 1.3.0+9
+version: 1.4.0+10
 
 environment:
   sdk: ^3.5.0
