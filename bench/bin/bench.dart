@@ -344,7 +344,12 @@ class Bench {
         final next = await nextExpected();
         if (next == null) {
           info('  ! node did not report its position; aborting the session');
-          await cli('ota abort');
+          try {
+            await cli('ota abort');
+          } catch (_) {
+            // The link that just failed to report the position may also be
+            // unable to deliver the abort; the session is lost either way.
+          }
           throw StateError('node lost its session');
         }
         info('  resuming from op $next (${(next - 1)} of '
