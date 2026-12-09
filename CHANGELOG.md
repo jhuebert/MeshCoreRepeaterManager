@@ -25,6 +25,12 @@ All notable changes to MeshCoreRepeaterManager are documented here. The format f
   hop. The scope is applied only around the app's flooded requests and the
   companion is put back to its default scope afterwards. Blank keeps today's
   behaviour.
+- **Find a new route.** After a sign-in gets no answer, the sign-in step
+  offers to clear the companion's saved route and sign in by flood. A
+  repeater replies on the route it last learned back to this companion; when
+  a relay on it has gone, every reply is lost. The flood sign-in makes it
+  learn a fresh route, and the companion learns one to it. The step now also
+  shows the saved route.
 
 ### Changed
 

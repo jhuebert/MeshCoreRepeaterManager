@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:mesh_protocol/mesh_protocol.dart';
 import 'package:provider/provider.dart';
 
 import '../app_state.dart';
@@ -68,6 +69,8 @@ class _LoginScreenState extends State<LoginScreen> {
                 : (target.name.isNotEmpty ? target.name : '(unnamed)'),
             mono: false,
           ),
+          if (target != null)
+            InfoRow(label: 'Route', value: _routeLabel(target), mono: false),
           InfoRow(
             label: 'Status',
             value: status == null
@@ -119,6 +122,37 @@ class _LoginScreenState extends State<LoginScreen> {
           if (app.probeError != null) ErrorBanner(app.probeError!),
           if (status == null && app.boardReply != null)
             InfoRow(label: 'Board', value: app.boardReply!, mono: false),
+          if (app.probeTimedOut && status == null && target != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
+              child: Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      const Text(
+                        'No answer? The repeater may be replying on an old '
+                        'route through a relay that has gone. Finding a new '
+                        'route clears the saved route and signs in by flood, '
+                        'so both ends learn a working one.',
+                        style: TextStyle(fontSize: 12, height: 1.4),
+                      ),
+                      const SizedBox(height: 10),
+                      OutlinedButton.icon(
+                        onPressed: app.probing || app.findingRoute
+                            ? null
+                            : app.findNewRoute,
+                        icon: const Icon(Icons.alt_route),
+                        label: Text(app.findingRoute
+                            ? 'Finding a route…'
+                            : 'Find a new route'),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
           if (status != null) ...[
             const SectionHeader('Node status'),
             Padding(
@@ -181,6 +215,22 @@ class _LoginScreenState extends State<LoginScreen> {
                 : null,
       ),
     );
+  }
+
+  static String _routeLabel(Contact c) {
+    if (!c.hasDirectRoute) return 'none saved (requests flood)';
+    final hops = PathUtils.getHashCount(c.outPathLen);
+    final size = PathUtils.getHashSize(c.outPathLen);
+    if (hops == 0) return 'direct (zero hop)';
+    final bytes = c.outPath.sublist(0, hops * size);
+    final hashes = [
+      for (var i = 0; i < hops; i++)
+        bytes
+            .sublist(i * size, (i + 1) * size)
+            .map((b) => b.toRadixString(16).padLeft(2, '0'))
+            .join()
+    ];
+    return '$hops hop(s) via ${hashes.join(' › ')}';
   }
 
   Future<void> _check(AppState app) async {

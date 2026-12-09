@@ -226,7 +226,17 @@ class AppState extends ChangeNotifier {
   String? radio2Status;
 
   bool probing = false;
+
+  /// True while [findNewRoute] clears the saved route and signs in by flood.
+  bool findingRoute = false;
   String? probeError;
+
+  /// True when the last sign-in probe went unanswered (a timeout), as
+  /// opposed to refused (wrong password) or answered without the OTA CLI.
+  /// Only then may the sign-in step offer [findNewRoute]: a dead route is
+  /// the one failure a flood sign-in can fix, and clearing a working
+  /// route over a wrong password would only lose it.
+  bool probeTimedOut = false;
 
   bool get otaSupported => nodeStatus != null;
 
@@ -915,6 +925,7 @@ class AppState extends ChangeNotifier {
     manualRoutePath = '';
     manualRouteError = null;
     probeError = null;
+    probeTimedOut = false;
     _resetWifiFacts();
   }
 
@@ -938,6 +949,7 @@ class AppState extends ChangeNotifier {
     final secret = password ?? adminPassword;
     probing = true;
     probeError = null;
+    probeTimedOut = false;
     notifyListeners();
     try {
       // With no saved route the sign-in floods, and the reads after it may
@@ -1010,9 +1022,65 @@ class AppState extends ChangeNotifier {
       radio2Status = null;
       radio2Preset = null;
       _resetWifiFacts();
+      probeTimedOut = e is CompanionTimeoutException;
       probeError = '$e';
     } finally {
       probing = false;
+      notifyListeners();
+    }
+  }
+
+  /// Clear the companion's saved route to the target and sign in again by
+  /// flood.
+  ///
+  /// A repeater answers a direct sign-in on the route it last learned back
+  /// to this companion. When a relay on that route has gone (moved, switched
+  /// off, renamed), every reply is lost and sign-in times out even though the
+  /// request arrives. A flood sign-in makes the repeater forget that route
+  /// and send a fresh one back with its reply, and the companion learns the
+  /// route to the repeater from it. Costs one flooded request.
+  Future<void> findNewRoute() async {
+    final t = target;
+    final link = _link;
+    if (t == null || link == null || probing) return;
+    findingRoute = true;
+    notifyListeners();
+    try {
+      // Keep the old route: if the flood sign-in also goes unanswered,
+      // put it back rather than leave the repeater unreachable.
+      final oldPathLen = t.outPathLen;
+      final oldPath = Uint8List.fromList(t.outPath);
+      final oldManualRoute = manualRoutePath;
+      log_('clearing the saved route to ${t.name} and signing in by flood');
+      await link.setContactPath(t, path: const [], encodedPathLen: -1);
+      t
+        ..outPathLen = -1
+        ..outPath = Uint8List(0);
+      manualRoutePath = '';
+      await probe();
+      // Pick up the route the companion learned from the reply.
+      await _refreshContacts();
+      final learned = _contactFor(t.publicKeyHex);
+      if (nodeStatus != null && learned != null && learned.hasDirectRoute) {
+        t
+          ..outPathLen = learned.outPathLen
+          ..outPath = learned.outPath;
+        log_('new route to ${t.name}: '
+            '${PathUtils.getHashCount(learned.outPathLen)} hop(s)');
+      } else if (nodeStatus == null && oldPathLen >= 0) {
+        await link.setContactPath(t, path: oldPath, encodedPathLen: oldPathLen);
+        t
+          ..outPathLen = oldPathLen
+          ..outPath = oldPath;
+        manualRoutePath = oldManualRoute;
+        log_('no answer by flood either; the saved route was restored');
+      } else if (learned != null) {
+        log_('no route learned to ${t.name} yet');
+      }
+    } catch (e) {
+      probeError = 'Could not clear the saved route: $e';
+    } finally {
+      findingRoute = false;
       notifyListeners();
     }
   }
