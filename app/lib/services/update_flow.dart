@@ -343,16 +343,22 @@ class UpdateFlow {
       {OtaRoute? route}) async {
     try {
       final p = await link.radioParams();
+      double? duty;
+      try {
+        duty = pacingDutyCycle(await link.tuningParams());
+      } catch (_) {}
       if (route != null) {
         if (route.path.isEmpty) {
-          return RouteTimingPolicy(radioParams: p, hops: 0);
+          return RouteTimingPolicy(radioParams: p, hops: 0, dutyCycle: duty);
         }
         return RouteTimingPolicy(
           radioParams: p,
           hops: otaRouteHopCount(route),
+          dutyCycle: duty,
         );
       }
-      return RouteTimingPolicy.fromContact(contact: target, radioParams: p);
+      return RouteTimingPolicy.fromContact(
+          contact: target, radioParams: p, dutyCycle: duty);
     } catch (_) {
       return null;
     }

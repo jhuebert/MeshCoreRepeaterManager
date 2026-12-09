@@ -932,12 +932,23 @@ class AppState extends ChangeNotifier {
     final planned = armed && radioPlan.usesRadio ? radioPlan.preset : null;
     final preset = planned ?? nodePreset ?? companionPreset;
     final zero = zeroHop || armed;
+    // Duty-aware pacing: floor the op spacing at the sustained TX budget
+    // the companion reports, so a low-duty (e.g. UK 10%) companion/relay
+    // queue never builds into the retry snowball. Unreadable tuning
+    // (old firmware, fakes) keeps the legacy spacing.
+    double? duty;
+    if (link != null) {
+      try {
+        duty = pacingDutyCycle(await link.tuningParams());
+      } catch (_) {}
+    }
     try {
       if (preset != null) {
         return RouteTimingPolicy.fromContact(
           contact: t,
           radioParams: _paramsFor(preset),
           zeroHop: zero,
+          dutyCycle: duty,
         );
       }
       if (link == null) return null;
@@ -946,6 +957,7 @@ class AppState extends ChangeNotifier {
         contact: t,
         radioParams: params,
         zeroHop: zero,
+        dutyCycle: duty,
       );
     } catch (_) {
       return null;

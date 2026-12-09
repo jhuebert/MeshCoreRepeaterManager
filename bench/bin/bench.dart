@@ -206,15 +206,21 @@ class Bench {
   /// Route timing from the companion radio and `--path` (empty = zero hop).
   Future<RouteTimingPolicy> timingFor() async {
     final params = await link.radioParams();
+    double? duty;
+    try {
+      duty = pacingDutyCycle(await link.tuningParams());
+      info('duty cycle: ${(duty * 100).toStringAsFixed(1)}% (tuning params)');
+    } catch (_) {}
     final entered = routePath.trim();
     if (entered.isEmpty) {
-      return RouteTimingPolicy(radioParams: params, hops: 0);
+      return RouteTimingPolicy(radioParams: params, hops: 0, dutyCycle: duty);
     }
     final route = OtaRoute.parsePathList(entered);
     return RouteTimingPolicy(
       radioParams: params,
       hops:
           route.path.isEmpty ? 0 : PathUtils.getHashCount(route.encodedPathLen),
+      dutyCycle: duty,
     );
   }
 

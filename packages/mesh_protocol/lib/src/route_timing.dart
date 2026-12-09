@@ -23,6 +23,7 @@ class RouteTimingPolicy {
     this.flooded = false,
     this.safetyFactor = 1.25,
     this.opSpacingFloor = const Duration(milliseconds: 150),
+    this.dutyCycle,
   });
 
   /// Radio the exchange runs on (companion preset, or node preset once
@@ -45,6 +46,19 @@ class RouteTimingPolicy {
   /// behaviour.
   final Duration opSpacingFloor;
 
+  /// Sustained TX duty-cycle budget (fraction, 0–1) the pacing must
+  /// respect, or null when unknown (legacy spacing). The firmware budget
+  /// (`Dispatcher`) defers TX once the bucket empties, so offering more
+  /// than `airtime / dutyCycle` per packet builds a queue whose delayed
+  /// replies read as timeouts and multiply retries. See [pacingDutyCycle].
+  final double? dutyCycle;
+
+  double? get _effectiveDuty {
+    final d = dutyCycle;
+    if (d == null || d <= 0) return null;
+    return d > 1 ? 1.0 : d;
+  }
+
   /// Whether the route counts as slow: flooded, 2+ hops, or a preset whose
   /// max-packet airtime exceeds 800 ms.
   bool get isSlow =>
@@ -61,16 +75,20 @@ class RouteTimingPolicy {
     required Contact contact,
     required RadioParams radioParams,
     bool zeroHop = false,
+    double? dutyCycle,
   }) {
     if (zeroHop) {
-      return RouteTimingPolicy(radioParams: radioParams, hops: 0);
+      return RouteTimingPolicy(
+          radioParams: radioParams, hops: 0, dutyCycle: dutyCycle);
     }
     if (!contact.hasDirectRoute) {
-      return RouteTimingPolicy(radioParams: radioParams, flooded: true);
+      return RouteTimingPolicy(
+          radioParams: radioParams, flooded: true, dutyCycle: dutyCycle);
     }
     return RouteTimingPolicy(
       radioParams: radioParams,
       hops: PathUtils.getHashCount(contact.outPathLen),
+      dutyCycle: dutyCycle,
     );
   }
 
@@ -78,8 +96,10 @@ class RouteTimingPolicy {
   factory RouteTimingPolicy.forHops({
     required RadioParams radioParams,
     required int hops,
+    double? dutyCycle,
   }) =>
-      RouteTimingPolicy(radioParams: radioParams, hops: hops);
+      RouteTimingPolicy(
+          radioParams: radioParams, hops: hops, dutyCycle: dutyCycle);
 
   /// LoRa time-on-air for one frame of [payloadBytes] on this radio.
   Duration airtimeFor(int payloadBytes) => Duration(
@@ -159,11 +179,21 @@ class RouteTimingPolicy {
   Duration opSpacing({required int payloadBytes}) {
     final air = airtimeFor(payloadBytes);
     final stride = flooded ? 1 : (hops ?? 1);
-    final candidate = air +
+    var candidate = air +
         Duration(
           microseconds: (air.inMicroseconds * stride ~/ 2) + 60000,
         );
-    return candidate > opSpacingFloor ? candidate : opSpacingFloor;
+    if (candidate < opSpacingFloor) candidate = opSpacingFloor;
+    final duty = _effectiveDuty;
+    if (duty != null) {
+      // Sustained-rate floor: never offer TX faster than the budget
+      // refills, or the companion/relay queue grows without bound and
+      // delayed replies masquerade as timeouts (the UK 10% snowball).
+      final dutyFloor =
+          Duration(microseconds: (air.inMicroseconds / duty).round());
+      if (dutyFloor > candidate) candidate = dutyFloor;
+    }
+    return candidate;
   }
 
   /// Ops per window so a window fits roughly one [budget] of spacing.
@@ -185,6 +215,21 @@ class RouteTimingPolicy {
     final stride = flooded ? 1 : (hops ?? 1);
     return spacing * (1 + stride) + const Duration(milliseconds: 100);
   }
+}
+
+/// Sustained duty fraction for a firmware airtime factor sent scaled by
+/// 1000 (`TuningParams.airtimeFactorMs`): duty = 1/(1+factor). Factor 0
+/// means 100% (no firmware limit).
+double dutyCycleForAirtimeFactorMs(int airtimeFactorMs) =>
+    1.0 / (1.0 + airtimeFactorMs / 1000.0);
+
+/// Duty the pacing should respect for a companion with [tuning]: its own
+/// airtime-factor duty, capped at the 50% firmware default every relay
+/// and target runs (their factors are not readable from here, and every
+/// packet is forwarded by a relay whenever hops > 0).
+double pacingDutyCycle(TuningParams tuning) {
+  final duty = dutyCycleForAirtimeFactorMs(tuning.airtimeFactorMs);
+  return duty > 0.5 ? 0.5 : duty;
 }
 
 /// Companion-authoritative timeout: `RESP_CODE_SENT.estTimeoutMs` already

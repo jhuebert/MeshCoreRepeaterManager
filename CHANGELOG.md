@@ -23,6 +23,15 @@ All notable changes to MeshCoreRepeaterManager are documented here. The format f
   notes each window change. If the final frame is lost, the sender now
   re-sends it instead of mistaking the report for completion. A clean, fast
   link is unchanged.
+- **Transfers respect the companion's duty-cycle limit.** On slow presets
+  the sender could offer packets faster than the companion (and any relay)
+  may legally transmit, so the radio queue grew until replies timed out
+  and retries snowballed — the failure mode reported on UK 10% duty-cycle
+  setups through a repeater. Op spacing is now floored at the sustained
+  budget rate derived from the companion's airtime factor (capped at the
+  50% firmware default relays run), so queueing never builds up in the
+  first place. This makes slow multi-hop transfers slower but steady
+  instead of stalling out partway.
 
 ### Fixed
 
