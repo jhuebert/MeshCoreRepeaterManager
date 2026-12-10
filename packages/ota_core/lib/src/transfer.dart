@@ -417,6 +417,7 @@ class OtaTransfer {
                     frameLimit: companionFrameLimit)) {
     _effectiveWindowSize = this.windowSize;
     _effectiveOpSpacing = this.opSpacing;
+    _spacingFloor = this.opSpacing;
     // Slow or multi-hop timing opens at a small window and ramps up
     // through clean windows: opening at the ceiling guarantees a stall
     // (and a go-back-N resend) on any constrained link, and the ramp
@@ -493,6 +494,11 @@ class OtaTransfer {
   /// Clean windows counted toward the next probe step above the fast
   /// recovery zone (3/4 of [_stallCeiling]).
   int _probeCleans = 0;
+
+  /// Spacing floor for decay: the policy spacing, raised by stalls
+  /// (see [_shrinkWindow]) until the window proves itself above the
+  /// stall ceiling.
+  Duration _spacingFloor = Duration.zero;
 
   /// Window the next window will use. Starts at [windowSize] (small on
   /// slow/multi-hop timing), halves on loss (floor 1), grows by one per
@@ -759,6 +765,9 @@ class OtaTransfer {
         Duration(microseconds: _effectiveOpSpacing.inMicroseconds * 3 ~/ 2);
     final cap = Duration(microseconds: opSpacing.inMicroseconds * 4);
     _effectiveOpSpacing = widened > cap ? cap : widened;
+    if (stalled && _effectiveOpSpacing > _spacingFloor) {
+      _spacingFloor = _effectiveOpSpacing;
+    }
     if (after != before) {
       onLog?.call('transfer window $before -> $after ($reason'
           '${stalled ? ', ceiling $before' : ''})');
@@ -791,15 +800,23 @@ class OtaTransfer {
     _decaySpacing();
     final before = _effectiveWindowSize;
     _effectiveWindowSize = before + 1;
+    if (ceiling != null && _effectiveWindowSize > ceiling) {
+      // The link just carried a window larger than the one that
+      // stalled: forget the ceiling and the sticky spacing floor.
+      _stallCeiling = null;
+      _spacingFloor = opSpacing;
+    }
     onLog?.call('transfer window $before -> $_effectiveWindowSize '
         '(clean window)');
   }
 
-  /// Decay spacing one step back toward policy (by 1/4).
+  /// Decay spacing one step back toward its floor (by 1/4). The floor is
+  /// the policy spacing, raised by stalls (see [_shrinkWindow]).
   void _decaySpacing() {
+    final floor = _spacingFloor;
     final decayed =
         Duration(microseconds: _effectiveOpSpacing.inMicroseconds * 3 ~/ 4);
-    _effectiveOpSpacing = decayed < opSpacing ? opSpacing : decayed;
+    _effectiveOpSpacing = decayed < floor ? floor : decayed;
   }
 
   /// Extra delay after the k-th consecutive unanswered ask: doubling per

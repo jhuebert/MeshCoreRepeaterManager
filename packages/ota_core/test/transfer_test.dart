@@ -1381,8 +1381,42 @@ void main() {
     expect(
         spacings[widenedAt + 1], greaterThan(const Duration(milliseconds: 10)),
         reason: 'spacing must not snap straight back to policy: $spacings');
-    expect(spacings.last, const Duration(milliseconds: 10),
-        reason: 'spacing eventually decays back to policy: $spacings');
+    // The stall was at the policy window (8), so the ceiling is never
+    // beaten and the widened spacing floor holds to the end.
+    expect(spacings.last, const Duration(milliseconds: 15),
+        reason: 'spacing must not decay below the stall floor: $spacings');
+  });
+
+  test('AIMD spacing floor sticks until the ceiling is beaten', () async {
+    final harness = _Harness();
+    final target = _patternImage(16384);
+    harness.wire(base: Uint8List(0), target: target);
+    final seen = <int>{};
+    harness.dropOutgoing = (frame) {
+      if (frame[2] == otaOpAsk) return false;
+      final seq = _seqOf(frame);
+      return seq == 17 && seen.add(seq);
+    };
+    final transfer = harness.makeTransfer(
+      target: target,
+      base: Uint8List(0),
+      windowSize: 12,
+      askTimeout: const Duration(milliseconds: 30),
+      opSpacing: const Duration(milliseconds: 10),
+    );
+    final spacings = <Duration>[];
+    await transfer.run(onProgress: (_) {
+      spacings.add(transfer.effectiveOpSpacing);
+    });
+
+    expect(harness.node.state, FakeNodeState.ready);
+    // seq 17 stalls the second window at 12: spacing widens 10 -> 15 ms
+    // and that becomes the floor. The window recovers to the policy
+    // ceiling of 12 but never beats it, so the floor holds to the end.
+    expect(spacings, contains(const Duration(milliseconds: 15)));
+    expect(spacings.last, const Duration(milliseconds: 15),
+        reason: 'spacing must not decay below the stall floor: $spacings');
+    expect(transfer.effectiveWindowSize, 12);
   });
 
   test('AIMD: a stalled window becomes a ceiling probed gently', () async {
