@@ -55,6 +55,16 @@ later
   50% firmware default relays run), so queueing never builds up in the
   first place. This makes slow multi-hop transfers slower but steady
   instead of stalling out partway.
+- **Transfers settle at a sustainable window instead of sawtoothing.**
+  When a window stalled, the sender halved the window and then climbed
+  straight back to the same size at full speed, stalling again every few
+  minutes. It now remembers the size that stalled (the log line says
+  `ceiling`), recovers quickly to three quarters of it, and probes upward
+  one step per three clean windows, so a constrained link cruises below
+  the failing size. Small windows step down by one on a stall instead of
+  halving, spacing widened by a stall decays only on cleans that grow
+  the window, and slow or multi-hop transfers open at a small window
+  instead of the ceiling.
 - **Transfer logs start with the channel facts.** Each LoRa transfer now
   logs its preset, route, spacing, window, duty cycle and the node's
   running version up front, and ends with packet, re-send and failed-ask

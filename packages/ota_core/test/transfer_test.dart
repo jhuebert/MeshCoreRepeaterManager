@@ -309,6 +309,7 @@ class _Harness {
     Duration opSpacing = Duration.zero,
     Duration askTimeout = const Duration(milliseconds: 200),
     void Function(String)? onLog,
+    RouteTimingPolicy? timing,
   }) {
     node.arm(
       size: target.length,
@@ -345,6 +346,7 @@ class _Harness {
       askSettle: Duration.zero,
       adaptivePacing: adaptivePacing,
       onLog: onLog,
+      timing: timing,
     );
   }
 }
@@ -1348,6 +1350,155 @@ void main() {
     expect(transfer.effectiveOpSpacing, const Duration(milliseconds: 10),
         reason: 'spacing must decay back to policy after clean windows');
     expect(transfer.effectiveWindowSize, 8);
+  });
+
+  test('AIMD spacing stays widened through the window after a stall', () async {
+    final harness = _Harness();
+    final target = _patternImage(8192);
+    harness.wire(base: Uint8List(0), target: target);
+    final seen = <int>{};
+    harness.dropOutgoing = (frame) {
+      if (frame[2] == otaOpAsk) return false;
+      final seq = _seqOf(frame);
+      return seq == 17 && seen.add(seq);
+    };
+    final transfer = harness.makeTransfer(
+      target: target,
+      base: Uint8List(0),
+      windowSize: 8,
+      askTimeout: const Duration(milliseconds: 30),
+      opSpacing: const Duration(milliseconds: 10),
+    );
+    final spacings = <Duration>[];
+    await transfer.run(onProgress: (_) {
+      spacings.add(transfer.effectiveOpSpacing);
+    });
+    expect(harness.node.state, FakeNodeState.ready);
+    final widenedAt =
+        spacings.indexWhere((s) => s == const Duration(milliseconds: 15));
+    expect(widenedAt, greaterThanOrEqualTo(0),
+        reason: 'one stall widens spacing 1.5x: $spacings');
+    expect(
+        spacings[widenedAt + 1], greaterThan(const Duration(milliseconds: 10)),
+        reason: 'spacing must not snap straight back to policy: $spacings');
+    expect(spacings.last, const Duration(milliseconds: 10),
+        reason: 'spacing eventually decays back to policy: $spacings');
+  });
+
+  test('AIMD: a stalled window becomes a ceiling probed gently', () async {
+    Future<({TransferResult result, List<int> windows, List<String> logs})> run(
+        bool adaptive) async {
+      final harness = _Harness();
+      final target = _patternImage(65536);
+      harness.wire(base: Uint8List(0), target: target);
+      final seen = <int>{};
+      late OtaTransfer transfer;
+      harness.dropOutgoing = (frame) {
+        if (frame[2] == otaOpAsk) return false;
+        final seq = _seqOf(frame);
+        // The link only carries windows up to 8: a first transmission sent
+        // at a larger window is lost (its resend gets through).
+        return seq > 0 && transfer.effectiveWindowSize > 8 && seen.add(seq);
+      };
+      final logs = <String>[];
+      transfer = harness.makeTransfer(
+        target: target,
+        base: Uint8List(0),
+        windowSize: 12,
+        askTimeout: const Duration(milliseconds: 30),
+        adaptivePacing: adaptive,
+        onLog: logs.add,
+      );
+      final progress = <TransferProgress>[];
+      final result = await transfer.run(onProgress: progress.add);
+      expect(harness.node.state, FakeNodeState.ready);
+      expect(harness.node.stagedImage, target);
+      return (
+        result: result,
+        windows: [
+          for (final p in progress) p.effectiveWindowSize ?? transfer.windowSize
+        ],
+        logs: logs,
+      );
+    }
+
+    final adaptive = await run(true);
+    final disabled = await run(false);
+    final stallLogs =
+        adaptive.logs.where((l) => l.contains('window stalled')).toList();
+    expect(stallLogs, isNotEmpty);
+    expect(stallLogs.first, contains('ceiling'),
+        reason: 'the stall that sets the ceiling is logged: $stallLogs');
+    final firstShrink = adaptive.windows.indexWhere((w) => w < 12);
+    expect(firstShrink, greaterThanOrEqualTo(0));
+    final settled = adaptive.windows.sublist(firstShrink);
+    expect(settled.reduce((a, b) => a > b ? a : b), lessThanOrEqualTo(10),
+        reason: 'after the first stall the window settles below the '
+            'opening ceiling instead of re-climbing to it: $settled');
+    expect(adaptive.result.resendsPerKb, lessThan(disabled.result.resendsPerKb),
+        reason: 'ceiling learning must cost fewer re-sends than a fixed '
+            'window: ${adaptive.result.resendsPerKb}/KB vs '
+            '${disabled.result.resendsPerKb}/KB');
+  });
+
+  test('slow timing opens at a small window, fast at full', () {
+    final target = _patternImage(4096);
+    final slowHarness = _Harness();
+    slowHarness.wire(base: Uint8List(0), target: target);
+    final slowTransfer = slowHarness.makeTransfer(
+      target: target,
+      base: Uint8List(0),
+      windowSize: 14,
+      timing: RouteTimingPolicy(
+        radioParams: const RadioParams(
+          frequencyHz: 926000000,
+          bandwidthHz: 62500,
+          spreadingFactor: 8,
+          codingRate: 5,
+        ),
+        hops: 1,
+      ),
+    );
+    expect(slowTransfer.effectiveWindowSize, 4,
+        reason: 'a slow 1-hop link must not open at the policy ceiling');
+
+    final fastHarness = _Harness();
+    fastHarness.wire(base: Uint8List(0), target: target);
+    final fastTransfer = fastHarness.makeTransfer(
+      target: target,
+      base: Uint8List(0),
+      windowSize: 14,
+      timing: RouteTimingPolicy(
+        radioParams: const RadioParams(
+          frequencyHz: 926000000,
+          bandwidthHz: 500000,
+          spreadingFactor: 7,
+          codingRate: 5,
+        ),
+        hops: 0,
+      ),
+    );
+    expect(fastTransfer.effectiveWindowSize, 14,
+        reason: 'a fast zero-hop link keeps opening at the ceiling');
+
+    final floodedHarness = _Harness();
+    floodedHarness.wire(base: Uint8List(0), target: target);
+    final floodedTransfer = floodedHarness.makeTransfer(
+      target: target,
+      base: Uint8List(0),
+      windowSize: 14,
+      timing: RouteTimingPolicy(
+        radioParams: const RadioParams(
+          frequencyHz: 926000000,
+          bandwidthHz: 500000,
+          spreadingFactor: 7,
+          codingRate: 5,
+        ),
+        flooded: true,
+      ),
+    );
+    expect(floodedTransfer.effectiveWindowSize, 4,
+        reason: 'a flooded transfer opens small: the path length is unknown');
   });
 
   test('patient re-asks are neutral: no shrink, no grow, no re-send', () async {
