@@ -193,6 +193,62 @@ void main() {
     });
   });
 
+  test('op descriptions and counts', () {
+    expect(const CopyOp(3, 40).toString(), contains('base=3 len=40'));
+    expect(LiteralOp(Uint8List(9)).toString(), contains('len=9'));
+    expect(
+        computeDelta(Uint8List(0), Uint8List.fromList([1, 2, 3])).opCount, 1);
+  });
+
+  test('applyDelta rejects a wrong expected length', () {
+    expect(
+      () => applyDelta(
+          Uint8List(0),
+          [
+            LiteralOp(Uint8List.fromList([1]))
+          ],
+          expectedLength: 2),
+      throwsStateError,
+    );
+  });
+
+  group('postProcessPlannedOps', () {
+    test('adjacent contiguous copies coalesce, short copies fold', () {
+      final target = _randomBytes(Random(5), 4000);
+      final result = postProcessPlannedOps([
+        CopyOp(100, 1000),
+        CopyOp(1100, 1000), // contiguous with the previous: merge
+        CopyOp(3000, 40), // below the fold: becomes literal
+        LiteralOp(Uint8List.sublistView(target, 2040, 2100)),
+      ], target);
+      final copies = result.ops.whereType<CopyOp>().toList();
+      expect(copies, hasLength(1));
+      expect(copies.single.baseOffset, 100);
+      expect(copies.single.length, 2000);
+      expect(result.copyBytes, 2000);
+      expect(result.literalBytes, 100);
+      // The folded copy's bytes plus the literal merge into one run.
+      final literals = result.ops.whereType<LiteralOp>().toList();
+      expect(literals, hasLength(1));
+      expect(literals.single.data, Uint8List.sublistView(target, 2000, 2100));
+    });
+
+    test('compressed and stream ops pass through untouched', () {
+      final target = _randomBytes(Random(6), 500);
+      final compressed = CompressedLiteralOp(Uint8List.fromList([7, 7]), 100);
+      final stream = StreamBlockOp(Uint8List.fromList([8, 8]), 120);
+      final result = postProcessPlannedOps([
+        LiteralOp(Uint8List.sublistView(target, 0, 50)),
+        compressed,
+        stream,
+        LiteralOp(Uint8List.sublistView(target, 270, 300)),
+      ], target);
+      expect(result.ops.whereType<CompressedLiteralOp>(), [compressed]);
+      expect(result.ops.whereType<StreamBlockOp>(), [stream]);
+      expect(result.literalBytes, 50 + 2 + 2 + 30);
+    });
+  });
+
   test('stream block ops describe themselves and refuse local apply', () {
     final op = StreamBlockOp(Uint8List.fromList([1, 2, 3]), 1024);
     expect(op.toString(), contains('1024'));

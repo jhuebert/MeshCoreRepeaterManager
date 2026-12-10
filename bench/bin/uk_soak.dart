@@ -469,7 +469,19 @@ Future<void> main(List<String> argv) async {
     ),
     ops: ops,
     prebuiltOps: wire,
-    timing: timing,
+    // --flat-spacing pins the legacy uniform spacing (no timing policy),
+    // isolating planner/chunk effects from per-size pacing.
+    timing: args['flat-spacing'] == 'true' ? null : timing,
+    opSpacing: args['flat-spacing'] == 'true'
+        ? timing.opSpacing(payloadBytes: otaMaxPayload)
+        : null,
+    askTimeout: args['flat-spacing'] == 'true'
+        ? timing.responseTimeout(
+            requestBytes: 32,
+            responseBytes: 48,
+            floor: const Duration(seconds: 10))
+        : null,
+    askSettle: args['flat-spacing'] == 'true' ? timing.askSettle : null,
     adaptivePacing: adaptive,
     selectiveAck: args['sack'] == 'true',
     onLog: (s) => stdout.writeln('  $s'),

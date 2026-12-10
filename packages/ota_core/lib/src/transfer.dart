@@ -513,6 +513,10 @@ class OtaTransfer {
   /// so a constrained link settles instead of sawtoothing.
   int? _stallCeiling;
 
+  /// Hold depth reported by a selective-ack node; the effective window
+  /// never grows past it. Null until a selective report arrives.
+  int? _depthCap;
+
   /// Clean windows counted toward the next probe step above the fast
   /// recovery zone (3/4 of [_stallCeiling]).
   int _probeCleans = 0;
@@ -785,9 +789,13 @@ class OtaTransfer {
       answeredAsks++;
       consecutiveFailed = 0;
       if (report.selective) {
-        // Never offer more ops than the node can hold past its gap.
-        if (report.depth > 0 && _effectiveWindowSize > report.depth) {
-          _effectiveWindowSize = report.depth;
+        // Never offer more ops than the node can hold past its gap. The
+        // cap sticks: AIMD growth must not climb back over the depth.
+        if (report.depth > 0) {
+          _depthCap = report.depth;
+          if (_effectiveWindowSize > report.depth) {
+            _effectiveWindowSize = report.depth;
+          }
         }
         if (report.nextExpected >= target) {
           return (
@@ -924,6 +932,11 @@ class OtaTransfer {
   /// immediately.
   void _growAfterCleanWindow() {
     if (!adaptivePacing) return;
+    final cap = _depthCap;
+    if (cap != null && _effectiveWindowSize >= cap && cap < windowSize) {
+      _decaySpacing();
+      return;
+    }
     if (_effectiveWindowSize >= windowSize) {
       _decaySpacing();
       return;

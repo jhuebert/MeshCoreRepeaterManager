@@ -114,6 +114,22 @@ DeltaResult planLocalDelta(
   int foldCopyBelowBytes = 80,
 }) {
   final raw = _computeDelta(base, target, seed: seedSize, byteExtend: true);
+  return postProcessPlannedOps(raw.ops, target,
+      foldCopyBelowBytes: foldCopyBelowBytes);
+}
+
+/// Fold-and-coalesce pass over a planned op stream: copies shorter than
+/// [foldCopyBelowBytes] become literal bytes (sliced from [target] at
+/// their output position), adjacent copies and literals merge, compressed
+/// and stream ops pass through untouched. Split out of [planLocalDelta]
+/// so the fold/coalesce pricing can be tested on crafted op streams;
+/// [planLocalDelta]'s own matcher rarely emits adjacent copies, but other
+/// planners (and future ones) may.
+DeltaResult postProcessPlannedOps(
+  List<DeltaOp> rawOps,
+  Uint8List target, {
+  int foldCopyBelowBytes = 80,
+}) {
   final ops = <DeltaOp>[];
   var literalBytes = 0;
   var copyBytes = 0;
@@ -134,7 +150,7 @@ DeltaResult planLocalDelta(
     litEnd = end;
   }
 
-  for (final op in raw.ops) {
+  for (final op in rawOps) {
     switch (op) {
       case CopyOp(:final baseOffset, :final length):
         if (length < foldCopyBelowBytes) {

@@ -727,6 +727,22 @@ void main() {
           reason: 'sack ${sack.duplicateOps} vs go-back-N ${gbn.duplicateOps}');
     });
 
+    test('the window is capped at the reported hold depth', () async {
+      final harness = _Harness();
+      final base = Uint8List.fromList(
+          List<int>.generate(8192, (i) => (i * 13 + 5) & 0xFF));
+      final target = _mutate(base, Random(0x5AC4));
+      harness.wire(base: base, target: target);
+      harness.node.sackDepth = 8;
+      final transfer = harness.makeTransfer(
+          target: target, base: base, windowSize: 14, selectiveAck: true);
+      final windows = <int?>[];
+      await transfer.run(onProgress: (p) => windows.add(p.effectiveWindowSize));
+      expect(harness.node.state, FakeNodeState.ready);
+      // The first progress after a selective report already shows the cap.
+      expect(windows.whereType<int>().first, lessThanOrEqualTo(8));
+    });
+
     test('without the feature the node never answers, so it fails', () async {
       final harness = _Harness();
       final base =
