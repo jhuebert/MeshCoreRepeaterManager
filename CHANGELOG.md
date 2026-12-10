@@ -61,9 +61,10 @@ later
   minutes. It now remembers the size that stalled (the log line says
   `ceiling`), recovers quickly to three quarters of it, and probes upward
   one step per three clean windows, so a constrained link cruises below
-  the failing size. Spacing widened by a stall also decays more slowly,
-  and slow or multi-hop transfers open at a small window instead of the
-  ceiling.
+  the failing size. Small windows step down by one on a stall instead of
+  halving, spacing widened by a stall decays only on cleans that grow
+  the window, and slow or multi-hop transfers open at a small window
+  instead of the ceiling.
 
 ### Fixed
 

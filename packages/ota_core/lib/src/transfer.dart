@@ -748,7 +748,12 @@ class OtaTransfer {
       _stallCeiling = before;
       _probeCleans = 0;
     }
-    final after = before ~/ 2 < 1 ? 1 : before ~/ 2;
+    // Halve a large window; step down by one from a small one, where
+    // halving would throw away most of a rate that is already minimal
+    // and a stall is as likely to be a single lost op as overload.
+    final after = before > 6
+        ? (before ~/ 2 < 1 ? 1 : before ~/ 2)
+        : (before - 1 < 1 ? 1 : before - 1);
     _effectiveWindowSize = after;
     final widened =
         Duration(microseconds: _effectiveOpSpacing.inMicroseconds * 3 ~/ 2);
@@ -766,15 +771,16 @@ class OtaTransfer {
   /// After a stall the window first recovers quickly to 3/4 of the size
   /// that stalled, then probes upward one step per three clean windows:
   /// a link that stalled at 9 should cruise below it, not re-stall at 9
-  /// every few minutes. Spacing decays by 1/4 per clean window, so a
-  /// stall's widening is still in effect for the next window instead of
-  /// vanishing immediately.
+  /// every few minutes. Widened spacing decays by 1/4 only on cleans
+  /// that grow the window (or at the policy ceiling), so probing cleans
+  /// keep the protection a stall asked for instead of shedding it
+  /// immediately.
   void _growAfterCleanWindow() {
     if (!adaptivePacing) return;
-    final decayed =
-        Duration(microseconds: _effectiveOpSpacing.inMicroseconds * 3 ~/ 4);
-    _effectiveOpSpacing = decayed < opSpacing ? opSpacing : decayed;
-    if (_effectiveWindowSize >= windowSize) return;
+    if (_effectiveWindowSize >= windowSize) {
+      _decaySpacing();
+      return;
+    }
     final ceiling = _stallCeiling;
     if (ceiling != null) {
       final fastCap = (ceiling * 3) ~/ 4;
@@ -782,10 +788,18 @@ class OtaTransfer {
       if (_effectiveWindowSize >= cap && ++_probeCleans < 3) return;
       _probeCleans = 0;
     }
+    _decaySpacing();
     final before = _effectiveWindowSize;
     _effectiveWindowSize = before + 1;
     onLog?.call('transfer window $before -> $_effectiveWindowSize '
         '(clean window)');
+  }
+
+  /// Decay spacing one step back toward policy (by 1/4).
+  void _decaySpacing() {
+    final decayed =
+        Duration(microseconds: _effectiveOpSpacing.inMicroseconds * 3 ~/ 4);
+    _effectiveOpSpacing = decayed < opSpacing ? opSpacing : decayed;
   }
 
   /// Extra delay after the k-th consecutive unanswered ask: doubling per
