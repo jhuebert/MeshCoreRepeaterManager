@@ -297,7 +297,8 @@ class WireOps {
   late final int uniqueLiteralBytes = frames.fold<int>(0, (sum, f) {
     if (f.length < 7) return sum;
     if (f[2] == otaOpLiteral) return sum + (f[5] | (f[6] << 8));
-    if (f[2] == otaOpLiteralZ && (f[11] & otaLzStart) != 0) {
+    if ((f[2] == otaOpLiteralZ || f[2] == otaOpStreamChunk) &&
+        (f[11] & otaLzStart) != 0) {
       return sum + (f[5] | (f[6] << 8) | (f[7] << 16) | (f[8] << 24));
     }
     return sum;
@@ -311,7 +312,8 @@ class WireOps {
 /// fit the companion's frame (see [otaLiteralChunkForBinaryReq]), which is
 /// always the tighter bound — an oversized frame is dropped silently by the
 /// companion, so the op never lands and the transfer stalls.
-WireOps wireOpsFor(List<DeltaOp> ops, {int literalChunk = otaLiteralChunk}) {
+WireOps wireOpsFor(List<DeltaOp> ops,
+    {int literalChunk = otaLiteralChunk, int lzMaxData = otaLzMaxData}) {
   assert(literalChunk >= 1 && literalChunk <= otaLiteralChunk);
   final frames = <Uint8List>[];
   var seq = 1;
@@ -334,7 +336,7 @@ WireOps wireOpsFor(List<DeltaOp> ops, {int literalChunk = otaLiteralChunk}) {
         }
       case CompressedLiteralOp(:final compressed, :final originalLength):
         final chunk = literalChunk - (otaLzBodyOverhead - 2);
-        final dataChunk = chunk < otaLzMaxData ? chunk : otaLzMaxData;
+        final dataChunk = chunk < lzMaxData ? chunk : lzMaxData;
         var offset = 0;
         while (offset < compressed.length) {
           final end = offset + dataChunk > compressed.length
@@ -344,6 +346,25 @@ WireOps wireOpsFor(List<DeltaOp> ops, {int literalChunk = otaLiteralChunk}) {
           if (offset == 0) flags |= otaLzStart;
           if (end >= compressed.length) flags |= otaLzEnd;
           frames.add(buildLiteralZChunk(
+            seq: seq,
+            originalLength: originalLength,
+            compressedTotal: compressed.length,
+            flags: flags,
+            data: Uint8List.sublistView(compressed, offset, end),
+          ));
+          seq++;
+          offset = end;
+        }
+      case StreamBlockOp(:final compressed, :final originalLength):
+        var offset = 0;
+        while (offset < compressed.length) {
+          final end = offset + lzMaxData > compressed.length
+              ? compressed.length
+              : offset + lzMaxData;
+          var flags = 0;
+          if (offset == 0) flags |= otaLzStart;
+          if (end >= compressed.length) flags |= otaLzEnd;
+          frames.add(buildStreamChunk(
             seq: seq,
             originalLength: originalLength,
             compressedTotal: compressed.length,
@@ -389,6 +410,7 @@ class OtaTransfer {
     this.maxResendRounds = 12,
     this.companionFrameLimit = otaStockCompanionFrameLimit,
     this.shouldCancel,
+    this.selectiveAck = false,
     this.adaptivePacing = true,
     this.onLog,
     RouteTimingPolicy? timing,
@@ -437,7 +459,7 @@ class OtaTransfer {
         if (frame.length >= 7 && frame[2] == otaOpLiteral) {
           literalBytesSent += frame[5] | (frame[6] << 8);
         } else if (frame.length > 9 &&
-            frame[2] == otaOpLiteralZ &&
+            (frame[2] == otaOpLiteralZ || frame[2] == otaOpStreamChunk) &&
             (frame[11] & otaLzStart) != 0) {
           literalBytesSent +=
               frame[5] | (frame[6] << 8) | (frame[7] << 16) | (frame[8] << 24);
@@ -508,6 +530,42 @@ class OtaTransfer {
   /// Spacing currently applied between queued writes.
   Duration get effectiveOpSpacing => _effectiveOpSpacing;
 
+  /// Delay after sending [otaFrame] under the current timing policy.
+  ///
+  /// With route timing, each frame is priced at its own raw on-air size
+  /// ([RouteTimingPolicy.spacingForRawBytes]) and the AIMD adaptation
+  /// scales that price by the same ratio it applies to the policy
+  /// spacing, so a widened-after-stall spacing stays widened for small
+  /// frames too. Without timing, the flat [effectiveOpSpacing] applies.
+  /// Exposed for bench comparisons and tests.
+  Duration spacingAfterFrame(Uint8List otaFrame) {
+    final policy = timing;
+    if (policy == null || opSpacing <= Duration.zero) {
+      return _effectiveOpSpacing;
+    }
+    final raw =
+        otaRawPacketBytes(otaFrame.length, pathBytes: policy.pathBytesTotal);
+    final base = policy.spacingForRawBytes(raw);
+    final scaledMicros = base.inMicroseconds *
+        _effectiveOpSpacing.inMicroseconds ~/
+        opSpacing.inMicroseconds;
+    return Duration(microseconds: scaledMicros);
+  }
+
+  /// Ask timeout currently in force: the configured [askTimeout] raised
+  /// to 1.5x the slowest report round trip observed this run (capped at
+  /// 90 s). A link that slows down mid-transfer (duty deferral building
+  /// up, a relay queue draining) teaches the next ask to wait for it
+  /// instead of paying a failed ask and a shrink for a reply that was
+  /// merely late. The companion's own estimate still wins when larger
+  /// (see [_ask]).
+  Duration get effectiveAskTimeout {
+    final raised = _observedAskWait;
+    return raised > askTimeout ? raised : askTimeout;
+  }
+
+  Duration _observedAskWait = Duration.zero;
+
   /// Cheap asks per window spent waiting for the node to catch up before one
   /// re-broadcast round. One is enough: it covers a node that is still
   /// committing the tail of the window, and waiting longer does not help when
@@ -542,6 +600,25 @@ class OtaTransfer {
   /// Checked alongside [cancel] at every op boundary — lets a UI bind a
   /// cancel flag without holding a reference to this engine.
   final bool Function()? shouldCancel;
+
+  /// Ask with `OP_ASK_SACK` and re-send only the ops the node reports
+  /// missing. Set it only for a node that advertises `otaFeatSack`: one that
+  /// does not drops the ask unanswered, and the transfer fails for want of
+  /// reports. The effective window is additionally capped at the hold
+  /// depth the node reports, so no window outruns its buffer.
+  ///
+  /// Without it, a node drops every op that arrives past a gap, so one lost
+  /// op costs the rest of its window. Over a lossy relay that is most of the
+  /// airtime: on a route losing a third of its frames, a window of twelve
+  /// re-sent from the first loss sends each op about twice.
+  final bool selectiveAck;
+
+  /// Re-sends of OP_END alone, without selective acks, before a node still
+  /// waiting for it is taken to be firmware from before v1.18.0-dev.8, which
+  /// never advances its watermark past OP_END. Nodes with selective acks
+  /// are all newer and get no such allowance: a lost OP_END there is
+  /// re-sent until it lands.
+  static const legacyEndResends = 2;
 
   /// Awaited at a window boundary, before the next window is sent. Unlike
   /// `onProgress` (which is synchronous and only reports state), this lets a
@@ -680,6 +757,9 @@ class OtaTransfer {
     var windowFailedAsks = 0;
     var answeredAsks = 0;
     var rounds = 0;
+    var endResends = 0;
+    var lastHave = 0;
+    var progressAsks = 0;
     while (true) {
       _throwIfCancelled();
       if (rounds == 0 &&
@@ -704,11 +784,58 @@ class OtaTransfer {
       }
       answeredAsks++;
       consecutiveFailed = 0;
+      if (report.selective) {
+        // Never offer more ops than the node can hold past its gap.
+        if (report.depth > 0 && _effectiveWindowSize > report.depth) {
+          _effectiveWindowSize = report.depth < 1 ? 1 : report.depth;
+        }
+        if (report.nextExpected >= target) {
+          return (
+            nextExpected: report.nextExpected,
+            cleanWindow: answeredAsks == 1 && windowFailedAsks == 0,
+          );
+        }
+        // Progress is anything new arriving, applied or held: that is the
+        // tail of the window still landing, worth one more ask before
+        // re-sending into it.
+        final have = _heldCount(report, windowEnd);
+        if (report.nextExpected > missing || have > lastHave) {
+          missing = report.nextExpected;
+          lastHave = have;
+          stalledAsks = 0;
+          if (++progressAsks <= maxReasks) continue;
+        }
+        progressAsks = 0;
+        if (++rounds > maxResendRounds) break;
+        _shrinkWindow('window stalled');
+        stalledAsks = 0;
+        // Only the gaps, oldest first: the node applies in order, so the
+        // first gap is the one that unblocks everything held behind it.
+        for (var seq = report.nextExpected;
+            seq <= windowEnd && seq <= wireOps.frames.length;
+            seq++) {
+          if (report.has(seq)) continue;
+          _throwIfCancelled();
+          await _sendOp(wireOps.frames[seq - 1]);
+          _duplicateOps++;
+          retries++;
+        }
+        continue;
+      }
       if (report.nextExpected >= target) {
         return (
           nextExpected: report.nextExpected,
           cleanWindow: answeredAsks == 1 && windowFailedAsks == 0,
         );
+      }
+      // Firmware that never advances past OP_END reports frames.length for
+      // ever. Without selective acks the node may be that old: after
+      // [legacyEndResends] re-sends of OP_END alone it is taken to be, and
+      // the staged image is left to the status check that follows.
+      if (report.nextExpected == wireOps.frames.length &&
+          windowEnd >= wireOps.frames.length &&
+          endResends >= legacyEndResends) {
+        return (nextExpected: report.nextExpected, cleanWindow: false);
       }
       if (report.nextExpected > missing) {
         missing = report.nextExpected; // it committed more: it is catching up
@@ -724,6 +851,7 @@ class OtaTransfer {
       if (resumeIdx >= wireOps.frames.length) {
         return (nextExpected: missing, cleanWindow: false);
       }
+      if (missing == wireOps.frames.length) endResends++;
       // Alternate rounds start one frame earlier. A retry that always sends the
       // same bytes in the same order can lock step with a periodic loss pattern
       // and never get through; one extra frame (which the node drops as an
@@ -739,6 +867,16 @@ class OtaTransfer {
     }
     throw OtaContactLostException('node did not acknowledge ops in this window '
         '(stalled at op $missing of $target)');
+  }
+
+  /// Seqs of this window a selective report shows the node holding past its
+  /// gap.
+  int _heldCount(OtaReport report, int windowEnd) {
+    var n = 0;
+    for (var seq = report.nextExpected + 1; seq <= windowEnd; seq++) {
+      if (report.has(seq)) n++;
+    }
+    return n;
   }
 
   /// Halve the effective window (floor 1) and widen spacing 1.5x (cap 4x
@@ -856,12 +994,32 @@ class OtaTransfer {
     // _onPush) scopes it to the target.
     _askTag = null;
     _lastReport = null;
-    final ask = buildAsk();
+    final ask = selectiveAck ? buildAskSack() : buildAsk();
+    // The spacing delay after the ask send rides inside _sendOp; exclude
+    // it from the round trip so the observed RTT is airtime, not pacing.
+    final spacing = spacingAfterFrame(ask);
+    final sw = Stopwatch()..start();
     final sent = await _sendOp(ask);
     _askTag = sent.tag;
-    final wait = effectiveTimeout(askTimeout, sent.estTimeoutMs);
+    final wait = effectiveTimeout(effectiveAskTimeout, sent.estTimeoutMs);
     try {
       _lastReport = await waiter.future.timeout(wait);
+      sw.stop();
+      var rtt = sw.elapsed - spacing;
+      if (rtt < Duration.zero) rtt = Duration.zero;
+      final candidate = Duration(microseconds: rtt.inMicroseconds * 3 ~/ 2);
+      final capped = candidate > const Duration(seconds: 90)
+          ? const Duration(seconds: 90)
+          : candidate;
+      if (capped > _observedAskWait) {
+        final before = effectiveAskTimeout;
+        _observedAskWait = capped;
+        final after = effectiveAskTimeout;
+        if (after > before) {
+          onLog?.call('ask timeout ${before.inMilliseconds}ms -> '
+              '${after.inMilliseconds}ms (observed RTT)');
+        }
+      }
     } on TimeoutException {
       _lastReport = null;
     } finally {
@@ -890,15 +1048,16 @@ class OtaTransfer {
     if (otaFrame.length > 6 && otaFrame[2] == otaOpLiteral) {
       literalBytesSent += (otaFrame[5] | (otaFrame[6] << 8));
     } else if (otaFrame.length > 9 &&
-        otaFrame[2] == otaOpLiteralZ &&
+        (otaFrame[2] == otaOpLiteralZ || otaFrame[2] == otaOpStreamChunk) &&
         (otaFrame[11] & otaLzStart) != 0) {
       literalBytesSent += otaFrame[5] |
           (otaFrame[6] << 8) |
           (otaFrame[7] << 16) |
           (otaFrame[8] << 24);
     }
-    if (_effectiveOpSpacing > Duration.zero) {
-      await Future<void>.delayed(_effectiveOpSpacing);
+    final spacing = spacingAfterFrame(otaFrame);
+    if (spacing > Duration.zero) {
+      await Future<void>.delayed(spacing);
     }
     return sent;
   }
