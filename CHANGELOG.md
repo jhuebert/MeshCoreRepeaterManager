@@ -65,8 +65,18 @@ later
   halving, spacing widened by a stall decays only on cleans that grow
   the window, and slow or multi-hop transfers open at a small window
   instead of the ceiling.
+- **Transfer logs start with the channel facts.** Each LoRa transfer now
+  logs its preset, route, spacing, window, duty cycle and the node's
+  running version up front, and ends with packet, re-send and failed-ask
+  counts, so a pasted log can be triaged on its own.
 
 ### Fixed
+
+- **Copied transfer logs keep their line feeds.** The log is now a single
+  selectable text joined with newlines, so copying it no longer runs every
+  line together (the pasted logs users share for support were unreadable
+  walls of text). The log also holds up to 2000 lines instead of 300, so
+  the opening lines of a long transfer are not evicted mid-run.
 
 - **A TCP companion now reconnects after an unexpected drop.** Suspending a
   laptop, a WiFi reassociation or a companion reboot used to leave the app

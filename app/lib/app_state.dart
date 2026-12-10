@@ -1156,6 +1156,32 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  /// The channel facts a pasted transfer log is triaged by, as one log
+  /// line: preset, route, derived pacing, and the node's running version.
+  /// Null when there is no timing to describe.
+  @visibleForTesting
+  String? channelLogLine(RouteTimingPolicy? timing) {
+    if (timing == null) return null;
+    final preset = LoRaPreset(
+      frequencyHz: timing.radioParams.frequencyHz,
+      bandwidthHz: timing.radioParams.bandwidthHz,
+      spreadingFactor: timing.radioParams.spreadingFactor,
+      codingRate: timing.radioParams.codingRate,
+    );
+    final route = timing.flooded
+        ? 'flooded'
+        : (timing.hops ?? 0) == 0
+            ? 'direct'
+            : '${timing.hops} hop(s)';
+    final duty = timing.dutyCycle;
+    final info = nodeInfo;
+    return 'channel: ${preset.label}, $route, '
+        'spacing ${timing.opSpacing(payloadBytes: otaMaxPayload).inMilliseconds} ms, '
+        'window ${timing.windowSizeFor(payloadBytes: otaMaxPayload)}'
+        '${duty == null ? '' : ', duty ${(duty * 100).round()}%'}'
+        '${info == null ? '' : ', running ${info.runningVersion}'}';
+  }
+
   // ---------------- firmware selection ----------------
 
   Future<void> loadCatalog({bool forceRefresh = false}) async {
@@ -2396,14 +2422,17 @@ class AppState extends ChangeNotifier {
       progress = null;
       notifyListeners();
 
+      TransferResult? transferResult;
       try {
         final transferTiming = await _timingFor(t);
+        final channelLine = channelLogLine(transferTiming);
+        if (channelLine != null) log_(channelLine);
         // A fresh update is still in staging here. Without this the Transfer
         // step never shows as active (a resume already starts in
         // transferring, which is why pause/resume appeared to fix it).
         updatePhase = UpdatePhase.transferring;
         notifyListeners();
-        await flow.transfer(
+        transferResult = await flow.transfer(
           target: t,
           contract: OtaStartContract(
             imageSize: image.length,
@@ -2523,6 +2552,13 @@ class AppState extends ChangeNotifier {
       await flow.awaitReady(t);
       updatePhase = UpdatePhase.readyToApply;
       log_('staged and verified: ready to apply');
+      // Reaching here means the transfer returned (every failure path
+      // rethrows above), so transferResult is set.
+      log_('transfer done: '
+          '${transferResult.elapsed.toString().split('.').first}, '
+          '${transferResult.packetsSent} packets, '
+          '${transferResult.duplicateOps} re-sends, '
+          '${transferResult.failedAsks} failed asks');
       notifyListeners();
     } on UpdateComparisonCancelledException catch (_) {
       // Nothing was staged, so there is no resumable upload to keep.
@@ -3092,7 +3128,10 @@ class AppState extends ChangeNotifier {
   void log_(String message) {
     final ts = DateTime.now().toIso8601String().substring(11, 19);
     log.add('[$ts] $message');
-    if (log.length > 300) log.removeRange(0, log.length - 300);
+    // Cap well above any single transfer's line count (window changes are
+    // the bulk of it), so the opening lines a pasted log is triaged by
+    // are never evicted mid-run.
+    if (log.length > 2000) log.removeRange(0, log.length - 2000);
     notifyListeners();
   }
 
