@@ -16,7 +16,9 @@ import 'services/ble_device_link.dart';
 import 'services/firmware_library.dart';
 import 'services/github_source.dart';
 import 'services/literal_compression.dart';
+import 'services/local_oracle.dart';
 import 'services/radio_plan.dart';
+import 'services/stream_planner.dart';
 import 'services/resume_controller.dart';
 import 'services/board_family.dart';
 import 'services/wifi_connector.dart';
@@ -406,6 +408,21 @@ class AppState extends ChangeNotifier {
   /// The diff computed by hashing the node's running image. No local copy of
   /// the old firmware is needed: the node is the oracle for its bytes.
   RemoteDiffResult? remoteDiff;
+
+  LocalOracle? _localOracle;
+
+  /// Tier 1 (bonus) local-base oracle. Created on first use so tests that
+  /// never compare never touch the library/catalog machinery.
+  LocalOracle _oracle() => _localOracle ??= LocalOracle(
+        openLibrary: _openLibrary,
+        catalogProvider: () async {
+          if (catalog == null && !offlineMode) await loadCatalog();
+          return catalog;
+        },
+        offline: () => offlineMode,
+        downloadAsset: (asset) async =>
+            (await _openSource()).downloadAsset(asset),
+      );
   RemoteDiffProgress? compareProgress;
   bool comparing = false;
   String? compareError;
@@ -423,12 +440,23 @@ class AppState extends ChangeNotifier {
   bool get blockHashSupported =>
       nodeInfo != null && (nodeInfo!.features & otaFeatBlockHash) != 0;
 
+  /// True when [remoteDiff] came from the Tier 1 local planner. Its ops
+  /// have many small literal runs, so trial compression starts lower.
+  bool diffIsLocalPlan = false;
+
+  /// The verified local base the current local plan was computed against,
+  /// kept so the stream planner can price PATCH tokens. Null for a remote
+  /// (Tier 0) plan, which never emits PATCH.
+  Uint8List? diffBaseImage;
+
   /// Drop a comparison that belongs to another node or another image.
   void clearComparison() {
     remoteDiff = null;
     compareProgress = null;
     compareError = null;
     comparing = false;
+    diffIsLocalPlan = false;
+    diffBaseImage = null;
   }
 
   // ---------------- radio ----------------
@@ -1541,6 +1569,71 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  /// Tier 1 bonus path: when the exact running image is on this device (or
+  /// one download away), plan the delta locally and skip the hundred
+  /// exchanges of the repeater-side comparison. Strictly best-effort: every
+  /// miss, mismatch or failure returns null and the caller runs Tier 0
+  /// byte-for-byte as before. One metadata exchange still verifies that the
+  /// node's running SHA-256 is the base we planned against.
+  Future<RemoteDiffResult?> _localPlanWhileArmed(
+      Contact t, Uint8List image) async {
+    final info = nodeInfo;
+    if (info == null || !info.supportsDelta) return null;
+    if (info.runningSha256.every((b) => b == 0)) return null;
+    final link = _link;
+    if (link == null) return null;
+    final oracle = _oracle();
+    Uint8List? base;
+    try {
+      base = await oracle.findBaseImage(
+        nodeInfo: info,
+        env: environmentForTargetId(info.targetId),
+        log: log_,
+      );
+    } catch (_) {
+      return null;
+    }
+    if (base == null) return null;
+    clearComparison();
+    comparing = true;
+    notifyListeners();
+    final timing = await _timingFor(t);
+    final client = BlockHashClient(
+      link: link,
+      contact: t,
+      timeout: const Duration(seconds: 10),
+      retries: comparisonRetries,
+      timing: timing,
+    );
+    try {
+      final node = await client.metadata();
+      if (!node.canHash || !_sameBytes(node.sha256, info.runningSha256)) {
+        log_('local base no longer matches the repeater: '
+            'comparing on the repeater');
+        return null;
+      }
+      final result = oracle.planDiff(base: base, image: image, node: node);
+      remoteDiff = result;
+      diffIsLocalPlan = true;
+      diffBaseImage = base;
+      return result;
+    } catch (_) {
+      return null;
+    } finally {
+      await client.close();
+      comparing = false;
+      notifyListeners();
+    }
+  }
+
+  static bool _sameBytes(List<int> a, List<int> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
+
   /// Ask the node to hash ranges of its running image and derive the op
   /// stream. Called from [runUpdate] *after* the radio plan is armed, so the
   /// comparison's REQ/RESPONSE traffic uses the channel the operator chose.
@@ -1565,6 +1658,11 @@ class AppState extends ChangeNotifier {
         notifyListeners();
       }
     }
+    // Tier 1 first (best effort, no picker): a verified local base plans
+    // the delta here and skips the repeater comparison entirely, including
+    // its block-hash requirement. A miss runs Tier 0 below unchanged.
+    final local = await _localPlanWhileArmed(t, image);
+    if (local != null) return local;
     await ensureComparable();
     clearComparison();
     comparing = true;
@@ -2387,12 +2485,32 @@ class AppState extends ChangeNotifier {
       // do not advertise DEFLATE get raw literals instead of a stream they
       // would refuse at staging.
       final canCompress = supportsDeflate(caps);
+      // Delta-stream blocks replace the LZ encoding wholesale on nodes
+      // that advertise them (inflater builds). PATCH tokens only ever
+      // come from a Tier 1 local plan, which is the only one with a base.
+      final useStream =
+          resume == null && canCompress && nodeInfo?.supportsStream == true;
       final ops = resume == null
-          ? (canCompress ? compressLiteralRuns(diff!.ops) : diff!.ops)
+          ? (useStream
+              ? planStreamOps(diff!.ops,
+                  base: diffIsLocalPlan ? diffBaseImage : null)
+              : (canCompress
+                  ? compressLiteralRuns(diff!.ops,
+                      minRun: diffIsLocalPlan ? 128 : 2048)
+                  : diff!.ops))
           : const <DeltaOp>[];
       final wireOps = resume != null
           ? WireOps(resume.plan.frames)
-          : wireOpsFor(ops, literalChunk: otaLiteralChunkForBinaryReq());
+          : wireOpsFor(
+              ops,
+              literalChunk: otaLiteralChunkForTransfer(),
+              // 124-byte LZ chunks share the 120-byte packet's padding
+              // block, but only newer firmware accepts them (older nodes
+              // abort staging), so the codec bit decides.
+              lzMaxData: caps?.supportsCodec(otaCodecLz124) == true
+                  ? otaLzMaxDataWide
+                  : otaLzMaxData,
+            );
       if (resume == null) {
         final rawOps = diff!.ops;
         final rawLiteral = rawOps
@@ -2405,6 +2523,13 @@ class AppState extends ChangeNotifier {
             '${diff.literalBytes} to send (${diff.queries} queries)');
         if (compressedLiteral > 0) {
           log_('compressed $rawLiteral literal bytes to $compressedLiteral');
+        }
+        if (useStream) {
+          final blocks = ops.whereType<StreamBlockOp>().toList();
+          final compressedBytes =
+              blocks.fold<int>(0, (sum, b) => sum + b.compressed.length);
+          log_('stream encoding: ${blocks.length} blocks, '
+              '$compressedBytes compressed bytes');
         }
         // The node keeps staged bytes only while it stays powered. Save the
         // frames now so a dead app can resume without rebuilding the diff.
@@ -2432,6 +2557,12 @@ class AppState extends ChangeNotifier {
         // transferring, which is why pause/resume appeared to fix it).
         updatePhase = UpdatePhase.transferring;
         notifyListeners();
+        // Selective acks are on only if the node says it has them, and over a
+        // lossy relay the sign-in probe is often lost. A lost answer is not a
+        // node without the feature: ask again rather than fall back silently.
+        if (nodeInfo == null) await retryNodeInfo();
+        final (selectiveAck, why) = selectiveAckFor(nodeInfo);
+        log_(why);
         transferResult = await flow.transfer(
           target: t,
           contract: OtaStartContract(
@@ -2445,6 +2576,7 @@ class AppState extends ChangeNotifier {
           resumeFrom: resume?.nextExpected ?? 1,
           route: route,
           timing: transferTiming,
+          selectiveAck: selectiveAck,
           onProgress: (p) {
             progress = p;
             notifyListeners();
@@ -3218,4 +3350,20 @@ class OfflineVersion {
   /// How many images the whole version has; equal to [entries.length] when
   /// the catalog is unavailable.
   final int totalAssets;
+}
+
+/// Whether a transfer uses selective acks, and the log line that says so. A
+/// node that never answered the handshake is told apart from one without the
+/// feature, because the first is a lost frame and the second is old firmware.
+(bool, String) selectiveAckFor(OtaNodeInfo? info) {
+  if (info == null) {
+    return (
+      false,
+      'selective acks: off (the node did not answer the handshake)'
+    );
+  }
+  if (!info.supportsSelectiveAck) {
+    return (false, 'selective acks: off (this node does not support them)');
+  }
+  return (true, 'selective acks: on');
 }

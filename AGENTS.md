@@ -72,9 +72,14 @@ and `ota rollback`. The app also carries a version-based offline library, a
 three-way radio plan (live mesh / temporary private preset / the repeater's
 radio2). The diff is computed by the repeater hashing its own running image;
 no previous image is needed on the device. Release version strings are labels
-for the offline library only, never diff inputs. `FirmwareLibrary.findBaseForSha`
-and `findBaseFor` are legacy helpers with no production caller; do not
-reintroduce a base picker or base matching.
+for the offline library only, never diff inputs. As a bonus tier on top of
+the repeater-side comparison, the app may plan the delta locally when it
+holds the node's exact running image (SHA-256 equality with the `OP_INFO`
+running hash, from the library or a catalog download); that path is
+automatic and picker-free, and any miss falls back to the repeater
+comparison unchanged. `FirmwareLibrary.findBaseFor` remains a legacy helper
+with no production caller; do not reintroduce a base picker or loose
+(version/board) base matching.
 
 The Radio step also chooses among three update paths: LoRa (the original
 pipeline), the ESP32 update page over WiFi, and a direct download performed by

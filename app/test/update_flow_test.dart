@@ -604,6 +604,12 @@ class _FakeCompanion {
       _ready = _bytesEqual(digest, _expectedSha);
       if (!_ready) {
         _error = 4;
+        // Like the firmware's abortStaging: the write offset and watermark
+        // reset. (The real node also goes silent on asks in Error; this
+        // fake keeps answering so tests terminate on the resend-rounds
+        // limit instead of the ask timeout.)
+        _written = 0;
+        _expect = 1;
       } else {
         // The firmware advances the watermark after OP_END too
         // (`if (_state != State::Error) _expect++;`).

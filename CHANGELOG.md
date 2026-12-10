@@ -6,6 +6,16 @@ All notable changes to MeshCoreRepeaterManager are documented here. The format f
 
 ## [Unreleased]
 
+### Added
+
+- **Local delta planning when the running image is on hand.** When the app
+  holds the exact firmware the repeater is running (same SHA-256, from the
+  firmware library or a one-time download), it plans the update on the
+  device and skips the long on-air comparison against the repeater's flash.
+  Anything else (offline with nothing saved, a custom build, a hash
+  mismatch) falls back to the repeater comparison exactly as before. No new
+  screens and no choices: the transfer log says which path ran.
+
 ## [1.4.0] - 2026-12-09
 
 later
