@@ -2,28 +2,28 @@
   "format": 1,
   "files": {
     "app/lib/app_state.dart": {
-      "covered": 892,
-      "total": 1236
+      "covered": 1135,
+      "total": 1432
     },
     "app/lib/main.dart": {
       "covered": 4,
       "total": 14
     },
     "app/lib/screens/connect_screen.dart": {
-      "covered": 118,
-      "total": 161
+      "covered": 124,
+      "total": 167
     },
     "app/lib/screens/firmware_screen.dart": {
-      "covered": 358,
-      "total": 409
+      "covered": 390,
+      "total": 439
     },
     "app/lib/screens/login_screen.dart": {
-      "covered": 65,
-      "total": 71
+      "covered": 89,
+      "total": 95
     },
     "app/lib/screens/radio_settings_screen.dart": {
-      "covered": 185,
-      "total": 191
+      "covered": 192,
+      "total": 198
     },
     "app/lib/screens/resume_screen.dart": {
       "covered": 78,
@@ -34,24 +34,24 @@
       "total": 61
     },
     "app/lib/screens/target_screen.dart": {
-      "covered": 71,
-      "total": 74
+      "covered": 94,
+      "total": 97
     },
     "app/lib/screens/transfer_screen.dart": {
-      "covered": 238,
-      "total": 255
+      "covered": 237,
+      "total": 254
     },
     "app/lib/screens/verify_screen.dart": {
       "covered": 56,
       "total": 87
     },
     "app/lib/services/ble_device_link.dart": {
-      "covered": 0,
-      "total": 332
+      "covered": 2,
+      "total": 337
     },
     "app/lib/services/board_family.dart": {
-      "covered": 13,
-      "total": 13
+      "covered": 16,
+      "total": 16
     },
     "app/lib/services/firmware_library.dart": {
       "covered": 74,
@@ -86,20 +86,20 @@
       "total": 15
     },
     "app/lib/services/update_flow.dart": {
-      "covered": 137,
-      "total": 156
+      "covered": 141,
+      "total": 157
     },
     "app/lib/services/wifi_connector.dart": {
-      "covered": 38,
-      "total": 38
+      "covered": 47,
+      "total": 47
     },
     "app/lib/services/wifi_ota_service.dart": {
       "covered": 10,
       "total": 11
     },
     "app/lib/services/wifi_status.dart": {
-      "covered": 8,
-      "total": 8
+      "covered": 10,
+      "total": 10
     },
     "app/lib/theme.dart": {
       "covered": 6,
@@ -108,6 +108,14 @@
     "app/lib/widgets/common.dart": {
       "covered": 43,
       "total": 43
+    },
+    "app/lib/widgets/flood_scope_field.dart": {
+      "covered": 28,
+      "total": 29
+    },
+    "app/lib/widgets/path_hash_banner.dart": {
+      "covered": 22,
+      "total": 24
     },
     "app/lib/widgets/wizard.dart": {
       "covered": 43,
@@ -127,23 +135,23 @@
     },
     "packages/device_link/lib/src/fake_device_link.dart": {
       "covered": 165,
-      "total": 177
+      "total": 180
     },
     "packages/device_link/lib/src/link_metrics.dart": {
       "covered": 113,
-      "total": 118
+      "total": 120
     },
     "packages/device_link/lib/src/radio_link.dart": {
-      "covered": 74,
-      "total": 75
+      "covered": 80,
+      "total": 81
     },
     "packages/device_link/lib/src/shared_radio_link.dart": {
       "covered": 106,
-      "total": 126
+      "total": 128
     },
     "packages/device_link/lib/src/tcp_device_link.dart": {
-      "covered": 225,
-      "total": 249
+      "covered": 299,
+      "total": 305
     },
     "packages/mesh_protocol/lib/src/airtime.dart": {
       "covered": 14,
@@ -202,8 +210,8 @@
       "total": 13
     },
     "packages/mesh_protocol/lib/src/route_timing.dart": {
-      "covered": 57,
-      "total": 57
+      "covered": 69,
+      "total": 69
     },
     "packages/mesh_protocol/lib/src/telemetry_codec.dart": {
       "covered": 29,
@@ -242,8 +250,8 @@
       "total": 115
     },
     "packages/ota_core/lib/src/transfer.dart": {
-      "covered": 240,
-      "total": 241
+      "covered": 296,
+      "total": 297
     },
     "packages/ota_core/lib/src/wifi_ota_status.dart": {
       "covered": 19,
@@ -262,12 +270,12 @@
       "total": 41
     },
     "packages/wifi_ota_core/lib/src/client.dart": {
-      "covered": 48,
-      "total": 56
+      "covered": 53,
+      "total": 61
     },
     "packages/wifi_ota_core/lib/src/ops_client.dart": {
-      "covered": 93,
-      "total": 96
+      "covered": 110,
+      "total": 113
     }
   }
 }
