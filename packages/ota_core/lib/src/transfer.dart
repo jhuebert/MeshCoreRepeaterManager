@@ -650,6 +650,12 @@ class OtaTransfer {
   Completer<OtaReport>? _reportWaiter;
   OtaReport? _lastReport;
 
+  /// The START frame of this run, while the node has not yet answered.
+  Uint8List? _start;
+
+  /// Whether the node has answered any ask in this run.
+  bool _heardNode = false;
+
   /// Tag the companion used for the OP_ASK currently outstanding, to match
   /// the `PUSH_CODE_BINARY_RESPONSE` a node sends back.
   int? _askTag;
@@ -691,6 +697,10 @@ class OtaTransfer {
         targetId: contract.targetId,
         token: contract.token,
       );
+      // Kept until the node first answers: an idle node answers no ask, so a
+      // lost START would otherwise look like every later packet lost.
+      _start = resumeFrom <= 1 ? start : null;
+      _heardNode = false;
       if (resumeFrom <= 1) await _sendOp(start);
 
       // Send the stream in windows; after each window, ask for the report and
@@ -782,12 +792,25 @@ class OtaTransfer {
           throw OtaContactLostException(
               'no report from the node after $consecutiveFailed asks');
         }
+        // Silence before the node has ever answered may be a START that
+        // never arrived: the node is still idle, and idle nodes answer no
+        // ask. Send it again; a node already staging ignores a second
+        // START (true on current and production firmware alike).
+        final start = _start;
+        if (start != null &&
+            !_heardNode &&
+            (consecutiveFailed == 2 || consecutiveFailed % 4 == 0)) {
+          await _sendOp(start);
+          _duplicateOps++;
+          retries++;
+        }
         _shrinkWindow('ask unanswered');
         await _askBackoff(consecutiveFailed);
         continue;
       }
       answeredAsks++;
       consecutiveFailed = 0;
+      _heardNode = true;
       if (report.selective) {
         // Never offer more ops than the node can hold past its gap. The
         // cap sticks: AIMD growth must not climb back over the depth.

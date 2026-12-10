@@ -1294,6 +1294,32 @@ void main() {
     expect(result.uniqueLiteralBytes, greaterThan(0));
   });
 
+  test('a lost OP_START is sent again instead of losing contact', () async {
+    final harness = _Harness();
+    final target = Uint8List.fromList(
+        List<int>.generate(4096, (i) => (i * 31 + 7) & 0xFF));
+    harness.wire(base: Uint8List(0), target: target);
+    // The first send is the START: lose it, and the node stays idle and
+    // answers no ask until a START arrives.
+    harness.link.dropPredicate = (n) => n == 1;
+    final transfer = harness.makeTransfer(target: target, base: Uint8List(0));
+    final result = await transfer.run();
+    expect(harness.node.state, FakeNodeState.ready);
+    expect(harness.node.stagedImage, target);
+    expect(result.duplicateOps, greaterThan(0));
+  });
+
+  test('a START is not repeated once the node has answered', () async {
+    final harness = _Harness();
+    final target = Uint8List.fromList(
+        List<int>.generate(4096, (i) => (i * 31 + 7) & 0xFF));
+    harness.wire(base: Uint8List(0), target: target);
+    final transfer = harness.makeTransfer(target: target, base: Uint8List(0));
+    final result = await transfer.run();
+    expect(harness.node.state, FakeNodeState.ready);
+    expect(result.duplicateOps, 0);
+  });
+
   test('a dropped link resumes from the node next_expected', () async {
     final harness = _Harness();
     final base = Uint8List.fromList(
@@ -2047,7 +2073,10 @@ void main() {
     ];
     expect(gaps[1], greaterThan(gaps[0]),
         reason: 'backoff must grow between failures: $gaps');
-    expect(gaps[2], greaterThan(gaps[1]),
+    // gaps[1] also carries the re-sent START (sent after the second
+    // unanswered ask, before the node has ever answered), so growth is
+    // asserted against gaps[0] again rather than against gaps[1].
+    expect(gaps[2], greaterThan(gaps[0]),
         reason: 'backoff must keep growing (capped): $gaps');
   });
 

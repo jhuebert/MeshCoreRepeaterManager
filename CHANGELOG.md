@@ -6,6 +6,13 @@ All notable changes to MeshCoreRepeaterManager are documented here. The format f
 
 ## [Unreleased]
 
+### Fixed
+
+- **A lost transfer start no longer strands the update.** If the first
+  packet of a transfer is lost, the repeater stays idle and answers
+  nothing. The app now sends the start again after a couple of unanswered
+  checks; a repeater that is already staging ignores the repeat.
+
 ### Added
 
 - **Local delta planning when the running image is on hand.** When the app
