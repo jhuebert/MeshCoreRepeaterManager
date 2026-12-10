@@ -39,6 +39,23 @@ void main() {
     expect(wire.uniqueLiteralBytes, 4000);
   });
 
+  test('feature getters read the SACK and stream bits', () {
+    OtaNodeInfo info(int features) => OtaNodeInfo(
+          wireVersion: otaWireVersion,
+          targetId: 0,
+          slotSize: 0,
+          maxLiteral: 0,
+          features: features,
+          runningVersion: '',
+          runningSha256: Uint8List(32),
+        );
+    expect(info(otaFeatSack).supportsSelectiveAck, isTrue);
+    expect(info(otaFeatSack).supportsStream, isFalse);
+    expect(info(otaFeatStream).supportsStream, isTrue);
+    expect(info(otaFeatStream).supportsSelectiveAck, isFalse);
+    expect(info(0).supportsStream, isFalse);
+  });
+
   test('the legacy LZ cap splits stream blocks when not advertised', () {
     final wire = wireOpsFor([StreamBlockOp(Uint8List(300), 4000)]);
     expect(wire.frames.first.length, 14 + otaLzMaxData);

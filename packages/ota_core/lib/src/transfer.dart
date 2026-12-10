@@ -787,7 +787,7 @@ class OtaTransfer {
       if (report.selective) {
         // Never offer more ops than the node can hold past its gap.
         if (report.depth > 0 && _effectiveWindowSize > report.depth) {
-          _effectiveWindowSize = report.depth < 1 ? 1 : report.depth;
+          _effectiveWindowSize = report.depth;
         }
         if (report.nextExpected >= target) {
           return (

@@ -1955,10 +1955,12 @@ void main() {
     final target = _patternImage(4096);
     final harness = _Harness();
     harness.wire(base: Uint8List(0), target: target);
+    final logs = <String>[];
     final transfer = harness.makeTransfer(
       target: target,
       base: Uint8List(0),
       askTimeout: const Duration(milliseconds: 120),
+      onLog: logs.add,
     );
     // Every node answer lands ~100 ms late: inside the first timeout, but
     // slow enough that 1.5x the observed RTT must raise the floor.
@@ -1977,6 +1979,8 @@ void main() {
     expect(harness.node.state, FakeNodeState.ready);
     expect(transfer.effectiveAskTimeout,
         greaterThan(const Duration(milliseconds: 120)));
+    expect(logs.any((l) => l.contains('ask timeout')), isTrue,
+        reason: 'the raise is logged once, when it first bites');
   });
 
   test('patient re-asks are neutral: no shrink, no grow, no re-send', () async {
