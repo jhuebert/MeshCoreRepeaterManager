@@ -120,6 +120,79 @@ void main() {
     });
   });
 
+  group('planLocalDelta', () {
+    test('round trip reassembles the target (localized edits)', () {
+      final random = Random(4242);
+      final base = _randomBytes(random, 100000);
+      final target = Uint8List.fromList(base);
+      for (var c = 0; c < 60; c++) {
+        final at = random.nextInt(target.length - 40);
+        for (var i = 0; i < 30; i++) {
+          target[at + i] = random.nextInt(256);
+        }
+      }
+      final planned = planLocalDelta(base, target);
+      final rebuilt =
+          applyDelta(base, planned.ops, expectedLength: target.length);
+      expect(rebuilt, target);
+      expect(planned.literalBytes + planned.copyBytes, target.length);
+    });
+
+    test('finer seed finds matches the 64-byte seed misses', () {
+      final random = Random(77);
+      final base = _randomBytes(random, 20000);
+      // A 40-byte slice of the base, alone between fresh bytes: too short
+      // for computeDelta's 64-byte seed, findable at seed 32.
+      final slice = base.sublist(10000, 10040);
+      final target = Uint8List.fromList([
+        ..._randomBytes(random, 500),
+        ...slice,
+        ..._randomBytes(random, 500),
+      ]);
+      final coarse = computeDelta(base, target);
+      expect(coarse.copyBytes, lessThan(40));
+      final planned = planLocalDelta(base, target, foldCopyBelowBytes: 16);
+      expect(planned.copyBytes, greaterThanOrEqualTo(40));
+      expect(
+          applyDelta(base, planned.ops, expectedLength: target.length), target);
+    });
+
+    test('short copies fold into the surrounding literal', () {
+      final random = Random(78);
+      final base = _randomBytes(random, 20000);
+      // One isolated 36-byte match (below the default 55-byte fold) between
+      // fresh regions: it must come out as literal, not a 1-packet COPY.
+      final target = Uint8List.fromList([
+        ..._randomBytes(random, 300),
+        ...base.sublist(5000, 5036),
+        ..._randomBytes(random, 300),
+      ]);
+      final planned = planLocalDelta(base, target);
+      expect(planned.copyBytes, 0);
+      expect(planned.ops.whereType<CopyOp>(), isEmpty);
+      expect(
+          applyDelta(base, planned.ops, expectedLength: target.length), target);
+    });
+
+    test('adjacent literals coalesce and long copies stay copies', () {
+      final random = Random(79);
+      final base = _randomBytes(random, 20000);
+      final target = Uint8List.fromList([
+        ...base.sublist(0, 5000),
+        ..._randomBytes(random, 100),
+        ...base.sublist(5000, 9000),
+      ]);
+      final planned = planLocalDelta(base, target);
+      // The two long base runs survive as copies; the gap is one literal.
+      expect(planned.ops.whereType<CopyOp>().length, 2);
+      final literals = planned.ops.whereType<LiteralOp>().toList();
+      expect(literals, hasLength(1));
+      expect(literals.single.data.length, 100);
+      expect(
+          applyDelta(base, planned.ops, expectedLength: target.length), target);
+    });
+  });
+
   test('compressed literal ops describe themselves and refuse local apply', () {
     final op = CompressedLiteralOp(Uint8List.fromList([1, 2, 3]), 1024);
     expect(op.toString(), contains('1024'));
