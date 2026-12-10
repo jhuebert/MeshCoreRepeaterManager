@@ -63,7 +63,9 @@ later
   one step per three clean windows, so a constrained link cruises below
   the failing size. Small windows step down by one on a stall instead of
   halving, spacing widened by a stall decays only on cleans that grow
-  the window, and slow or multi-hop transfers open at a small window
+  the window and then only down to the widened level until the window
+  beats the stalled size, and slow or multi-hop transfers open at a
+  small window
   instead of the ceiling.
 - **Transfer logs start with the channel facts.** Each LoRa transfer now
   logs its preset, route, spacing, window, duty cycle and the node's
