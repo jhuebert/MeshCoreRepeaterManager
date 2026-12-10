@@ -417,6 +417,14 @@ class OtaTransfer {
                     frameLimit: companionFrameLimit)) {
     _effectiveWindowSize = this.windowSize;
     _effectiveOpSpacing = this.opSpacing;
+    // Slow or multi-hop timing opens at a small window and ramps up
+    // through clean windows: opening at the ceiling guarantees a stall
+    // (and a go-back-N resend) on any constrained link, and the ramp
+    // costs little on a healthy one.
+    final routeTiming = this.timing;
+    if (routeTiming != null && routeTiming.isSlow && this.windowSize > 4) {
+      _effectiveWindowSize = 4;
+    }
     if (resumeFrom > 1) {
       // Include the already-sent prefix in the cumulative transfer metrics.
       // The session is still the same update: those bytes went out before the
@@ -477,8 +485,18 @@ class OtaTransfer {
   int _effectiveWindowSize = 1;
   Duration _effectiveOpSpacing = Duration.zero;
 
-  /// Window the next window will use. Starts at [windowSize], halves on
-  /// loss (floor 1), grows by one per clean window.
+  /// Largest window that has stalled this run, or null before the first
+  /// stall. Growth back toward it is slowed (see [_growAfterCleanWindow])
+  /// so a constrained link settles instead of sawtoothing.
+  int? _stallCeiling;
+
+  /// Clean windows counted toward the next probe step above the fast
+  /// recovery zone (3/4 of [_stallCeiling]).
+  int _probeCleans = 0;
+
+  /// Window the next window will use. Starts at [windowSize] (small on
+  /// slow/multi-hop timing), halves on loss (floor 1), grows by one per
+  /// clean window up to the learned stall ceiling's probe zone.
   int get effectiveWindowSize => _effectiveWindowSize;
 
   /// Spacing currently applied between queued writes.
@@ -722,6 +740,14 @@ class OtaTransfer {
   void _shrinkWindow(String reason) {
     if (!adaptivePacing) return;
     final before = _effectiveWindowSize;
+    final stalled = reason == 'window stalled';
+    if (stalled) {
+      // Remember the size that just failed. Conditions change, so a later
+      // stall simply re-records it; growth back toward it is slowed in
+      // _growAfterCleanWindow instead of re-stalling at full speed.
+      _stallCeiling = before;
+      _probeCleans = 0;
+    }
     final after = before ~/ 2 < 1 ? 1 : before ~/ 2;
     _effectiveWindowSize = after;
     final widened =
@@ -729,23 +755,37 @@ class OtaTransfer {
     final cap = Duration(microseconds: opSpacing.inMicroseconds * 4);
     _effectiveOpSpacing = widened > cap ? cap : widened;
     if (after != before) {
-      onLog?.call('transfer window $before -> $after ($reason)');
+      onLog?.call('transfer window $before -> $after ($reason'
+          '${stalled ? ', ceiling $before' : ''})');
     }
   }
 
   /// Grow by one toward the policy ceiling after a clean window, and decay
   /// spacing back toward policy spacing.
+  ///
+  /// After a stall the window first recovers quickly to 3/4 of the size
+  /// that stalled, then probes upward one step per three clean windows:
+  /// a link that stalled at 9 should cruise below it, not re-stall at 9
+  /// every few minutes. Spacing decays by 1/4 per clean window, so a
+  /// stall's widening is still in effect for the next window instead of
+  /// vanishing immediately.
   void _growAfterCleanWindow() {
     if (!adaptivePacing) return;
-    if (_effectiveWindowSize < windowSize) {
-      final before = _effectiveWindowSize;
-      _effectiveWindowSize = before + 1;
-      onLog?.call('transfer window $before -> $_effectiveWindowSize '
-          '(clean window)');
-    }
     final decayed =
-        Duration(microseconds: _effectiveOpSpacing.inMicroseconds * 2 ~/ 3);
+        Duration(microseconds: _effectiveOpSpacing.inMicroseconds * 3 ~/ 4);
     _effectiveOpSpacing = decayed < opSpacing ? opSpacing : decayed;
+    if (_effectiveWindowSize >= windowSize) return;
+    final ceiling = _stallCeiling;
+    if (ceiling != null) {
+      final fastCap = (ceiling * 3) ~/ 4;
+      final cap = fastCap < 1 ? 1 : fastCap;
+      if (_effectiveWindowSize >= cap && ++_probeCleans < 3) return;
+      _probeCleans = 0;
+    }
+    final before = _effectiveWindowSize;
+    _effectiveWindowSize = before + 1;
+    onLog?.call('transfer window $before -> $_effectiveWindowSize '
+        '(clean window)');
   }
 
   /// Extra delay after the k-th consecutive unanswered ask: doubling per

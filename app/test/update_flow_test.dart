@@ -650,6 +650,12 @@ Future<({AppState app, Directory dir, Uint8List image, LibraryEntry entry})>
   await app.connectTcp(host: 'unused', port: 0);
   final entry = lib.addImage(image, env: env, version: 'v1.18.0-r4');
   app.libraryEntries = await lib.list();
+  // A direct zero-hop route: these scenarios are written around a full
+  // first window, which the slow start for flooded/slow timing would
+  // otherwise shrink.
+  fake.target
+    ..outPathLen = 0
+    ..outPath = Uint8List(0);
   app.selectTarget(fake.target);
   await app.probe();
   await app.selectLibraryEntryForUpdate(entry);

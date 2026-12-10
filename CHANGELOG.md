@@ -55,6 +55,15 @@ later
   50% firmware default relays run), so queueing never builds up in the
   first place. This makes slow multi-hop transfers slower but steady
   instead of stalling out partway.
+- **Transfers settle at a sustainable window instead of sawtoothing.**
+  When a window stalled, the sender halved the window and then climbed
+  straight back to the same size at full speed, stalling again every few
+  minutes. It now remembers the size that stalled (the log line says
+  `ceiling`), recovers quickly to three quarters of it, and probes upward
+  one step per three clean windows, so a constrained link cruises below
+  the failing size. Spacing widened by a stall also decays more slowly,
+  and slow or multi-hop transfers open at a small window instead of the
+  ceiling.
 
 ### Fixed
 
