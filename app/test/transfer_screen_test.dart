@@ -185,17 +185,20 @@ void main() {
     final app = _CountingAppState();
     app.target = contact('riley');
     app.log.add('[00:00:00] staged 1024 bytes');
+    app.log.add('[00:00:01] window 4 -> 5 (clean window)');
 
     await tester.pumpWidget(wrap(app, const TransferScreen()));
     await tester.pump();
 
-    final logLine = find.text('[00:00:00] staged 1024 bytes');
-    expect(logLine, findsOneWidget);
+    final logText = find.byType(SelectableText);
+    expect(logText, findsOneWidget);
+    // Lines are joined with newlines, so a copied log keeps its line feeds.
+    expect(
+        tester.widget<SelectableText>(logText).data,
+        '[00:00:00] staged 1024 bytes\n'
+        '[00:00:01] window 4 -> 5 (clean window)');
     // Fractional sizes render blurry; the log used to sit at 10.5.
-    expect(tester.widget<Text>(logLine).style!.fontSize, 12);
-    // Operators can select and copy log lines.
-    expect(find.descendant(of: find.byType(SelectionArea), matching: logLine),
-        findsOneWidget);
+    expect(tester.widget<SelectableText>(logText).style!.fontSize, 12);
   });
 
   testWidgets('an identical image stops before staging', (tester) async {

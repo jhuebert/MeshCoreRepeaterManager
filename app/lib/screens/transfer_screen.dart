@@ -328,22 +328,22 @@ class _TransferScreenState extends State<TransferScreen> {
                 borderRadius: BorderRadius.circular(10),
                 border: Border.all(color: OtaTheme.surfaceHigh),
               ),
-              // SelectionArea makes the log lines selectable and copyable;
-              // the whole-number font size keeps the text crisply rendered.
-              child: SelectionArea(
-                child: Scrollbar(
+              // One SelectableText joined with newlines: a SelectionArea over
+              // per-line Text widgets copies the lines back to back with no
+              // line feeds. The log is capped at 2000 lines, so a single
+              // text is still cheap to lay out. The whole-number font size
+              // keeps the text crisply rendered.
+              child: Scrollbar(
+                controller: _logController,
+                child: SingleChildScrollView(
                   controller: _logController,
-                  child: ListView.builder(
-                    controller: _logController,
-                    itemCount: app.log.length,
-                    itemBuilder: (context, index) => Text(
-                      app.log[index],
-                      style: const TextStyle(
-                        fontFamily: 'monospace',
-                        fontSize: 12,
-                        color: Color(0xFF9FE8B5),
-                        height: 1.35,
-                      ),
+                  child: SelectableText(
+                    app.log.join('\n'),
+                    style: const TextStyle(
+                      fontFamily: 'monospace',
+                      fontSize: 12,
+                      color: Color(0xFF9FE8B5),
+                      height: 1.35,
                     ),
                   ),
                 ),
