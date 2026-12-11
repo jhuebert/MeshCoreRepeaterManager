@@ -163,6 +163,7 @@ Future<void> syncCompanionClock() async {
 
 Future<void> main(List<String> argv) async {
   final skipXiao = argv.contains('--skip-xiao');
+  final skipT1000 = argv.contains('--skip-t1000');
   // 1) companion reboot
   var link = await connectLink();
   try {
@@ -220,6 +221,7 @@ Future<void> main(List<String> argv) async {
   // 2) reboot both repeaters (relay first, then target)
   for (final prefix in ['fdc32839', '3d3bc06e']) {
     if (skipXiao && prefix == '3d3bc06e') continue;
+    if (skipT1000 && prefix == 'fdc32839') continue;
     final t = await resolve(client, prefix);
     await rebootNode(client, t, prefix);
   }
@@ -228,6 +230,7 @@ Future<void> main(List<String> argv) async {
   final epoch = DateTime.now().millisecondsSinceEpoch ~/ 1000;
   for (final prefix in ['fdc32839', '3d3bc06e']) {
     if (skipXiao && prefix == '3d3bc06e') continue;
+    if (skipT1000 && prefix == 'fdc32839') continue;
     final t = await resolve(client, prefix);
     var loggedIn = false;
     for (var i = 0; i < 6 && !loggedIn; i++) {
