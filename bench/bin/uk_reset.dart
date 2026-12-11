@@ -32,12 +32,48 @@ Future<bool> tryLogin(CompanionClient client, Contact t) async {
   }
 }
 
+/// Sync a node's clock over its USB serial CLI. The t1000e RTC resets to
+/// a 2024 epoch on reboot, and admin logins are then rejected until the
+/// clock is set — and the remote `time` command itself needs a login, so
+/// serial is the only way in. Best effort: any failure is logged and the
+/// login poll decides.
+Future<void> serialSyncClock(String port) async {
+  final epoch = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+  const script = '''
+import serial, time, sys
+s = serial.Serial(sys.argv[1], 115200, timeout=0.5)
+time.sleep(0.5)
+s.write(('time ' + sys.argv[2] + '\\r\\n').encode())
+time.sleep(0.3)
+end = time.time() + 4
+data = b''
+while time.time() < end:
+    c = s.read(4096)
+    if c:
+        data += c
+s.close()
+print(data.decode('utf-8', 'replace'))
+''';
+  try {
+    final r = await Process.run('/home/jason/.platformio/penv/bin/python',
+        ['-c', script, port, '$epoch']);
+    stdout.writeln('serial clock sync: ${r.stdout.toString().trim()}');
+  } catch (e) {
+    stdout.writeln('serial clock sync failed: $e');
+  }
+}
+
 Future<void> rebootNode(CompanionClient client, Contact t, String name) async {
   stdout.writeln('rebooting $name via remote CLI...');
   try {
     await client.remoteCli(t, 'reboot');
   } catch (_) {
     // expected: node dies mid-command
+  }
+  if (name == 'fdc32839') {
+    // Let it boot, then fix the RTC over serial before polling login.
+    await Future<void>.delayed(const Duration(seconds: 15));
+    await serialSyncClock('/dev/ttyACM0');
   }
   final deadline = DateTime.now().add(const Duration(seconds: 180));
   while (DateTime.now().isBefore(deadline)) {
@@ -46,6 +82,78 @@ Future<void> rebootNode(CompanionClient client, Contact t, String name) async {
       stdout.writeln('$name back and logged in');
       break;
     }
+  }
+}
+
+/// Sync the companion clock via CMD_SET_DEVICE_TIME. The companion RTC
+/// reverts by roughly a day on reboot (measured 88,765 s behind system
+/// time), and repeater admin logins carry companion timestamps the node
+/// then rejects as stale - every login after a companion reboot fails
+/// until this runs. Raw socket: device_link has no time helper, and the
+/// companion accepts one TCP client, so this must run while no
+/// TcpDeviceLink session is open.
+Future<void> syncCompanionClock() async {
+  Socket? sock;
+  StreamSubscription<Uint8List>? sub;
+  try {
+    sock = await Socket.connect('192.168.1.165', 5000)
+        .timeout(const Duration(seconds: 10));
+    final buf = <int>[];
+    sub = sock.listen(buf.addAll, onError: (_) {});
+    List<int>? takeFrame() {
+      final at = buf.indexOf(0x3E);
+      if (at < 0 || buf.length < at + 3) return null;
+      final len = buf[at + 1] | (buf[at + 2] << 8);
+      if (buf.length < at + 3 + len) return null;
+      final payload = buf.sublist(at + 3, at + 3 + len);
+      buf.removeRange(0, at + 3 + len);
+      return payload;
+    }
+
+    Future<List<int>?> nextFrame() async {
+      final deadline = DateTime.now().add(const Duration(seconds: 10));
+      while (DateTime.now().isBefore(deadline)) {
+        final f = takeFrame();
+        if (f != null) return f;
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+      return takeFrame();
+    }
+
+    void send(List<int> payload) {
+      sock!.add([
+        0x3C,
+        payload.length & 0xFF,
+        (payload.length >> 8) & 0xFF,
+        ...payload
+      ]);
+    }
+
+    send([5]); // CMD_GET_DEVICE_TIME
+    final r = await nextFrame();
+    if (r == null || r.length < 5 || r[0] != 9) {
+      stdout.writeln('companion clock: no readable reply');
+      return;
+    }
+    final epoch = r[1] | (r[2] << 8) | (r[3] << 16) | (r[4] << 24);
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    stdout.writeln(
+        'companion clock: $epoch (system $now, offset ${now - epoch}s)');
+    if ((now - epoch).abs() <= 120) return;
+    send([
+      6,
+      now & 0xFF,
+      (now >> 8) & 0xFF,
+      (now >> 16) & 0xFF,
+      (now >> 24) & 0xFF
+    ]); // CMD_SET_DEVICE_TIME
+    await nextFrame();
+    stdout.writeln('companion clock set to system time');
+  } catch (e) {
+    stdout.writeln('companion clock sync failed: $e');
+  } finally {
+    await sub?.cancel();
+    await sock?.close();
   }
 }
 
@@ -77,12 +185,21 @@ Future<void> main(List<String> argv) async {
     }
   }
   if (back == null) throw StateError('companion did not return');
-  link = back;
+  // Clock-sync over a raw socket while no TcpDeviceLink session is open
+  // (the companion accepts one TCP client), then reconnect for the rest.
+  // The companion needs a moment to drop the old session before it will
+  // accept the raw one; retry the sync a few times.
+  await back.disconnect();
+  await Future<void>.delayed(const Duration(seconds: 3));
+  for (var attempt = 0; attempt < 3; attempt++) {
+    await syncCompanionClock();
+    await Future<void>.delayed(const Duration(seconds: 3));
+  }
+  link = await connectLink();
   final client = CompanionClient(link);
   final tuning = await link.tuningParams();
   stdout.writeln('companion tuning airtimeFactorMs=${tuning.airtimeFactorMs} '
       'duty=${(1.0 / (1.0 + tuning.airtimeFactorMs / 1000.0) * 100).toStringAsFixed(1)}%');
-
   // 1b) reset stored paths so logins do not strand behind a dead relay:
   // T1000 zero-hop, Xiao via T1000 (its soak route).
   final t1000 = await resolve(client, 'fdc32839');
