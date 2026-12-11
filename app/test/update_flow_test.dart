@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -86,6 +87,15 @@ class _FakeCompanion {
 
   /// Test seam: drop OP_INFO requests silently (pre-handshake firmware).
   bool infoSilent = false;
+
+  /// Test seam: drop OP_BLOCK_HASH requests silently (a node without the
+  /// block-hash ops; Tier 1 must not need them).
+  bool blockHashSilent = false;
+
+  /// Test seam: hold OP_INFO replies until completed, and count gated
+  /// requests (stop-during-Tier-1 test freezes the freshness check here).
+  Completer<void>? infoGate;
+  int gatedInfoRequests = 0;
 
   /// Test seam: override the slot size the fake node reports in OP_INFO
   /// (0x200000 is the default); 0 models a node with no OTA slot.
@@ -432,6 +442,10 @@ class _FakeCompanion {
     final flen = reqData[1];
     if (reqData.length < 2 + flen) return;
     final frame = Uint8List.fromList(reqData.sublist(2, 2 + flen));
+    if (infoGate != null && frame.length >= 3 && frame[2] == otaOpInfo) {
+      gatedInfoRequests++;
+      await infoGate!.future;
+    }
     for (final response in _handleOtaFrame(frame)) {
       link.simulatePush(Uint8List.fromList([
         pushCodeBinaryResponse,
@@ -560,7 +574,8 @@ class _FakeCompanion {
           otaFeatApply |
           otaFeatStagedHash |
           otaFeatStatus |
-          otaFeatPing),
+          otaFeatPing |
+          (advertiseStream ? otaFeatStream : 0)),
       ..._padded32(utf8.encode(_nodeVersion)),
       ...Uint8List(32),
       ..._le32(_sessionId), // zero until OP_START
@@ -628,9 +643,9 @@ class _FakeCompanion {
       return [buildOp(otaOpPingReport, body: body.sublist(3))];
     }
     if (op == otaOpBlockHash) {
-      // Metadata query only (count=0): the Tier 1 local-plan path verifies
-      // the running image with this one exchange. Range queries are not
-      // implemented by this fake.
+      if (blockHashSilent) return const [];
+      // Metadata query only (count=0), for the Tier 0 comparison's first
+      // exchange. Range queries are not implemented by this fake.
       final req = body.sublist(3);
       if (req.isEmpty || req[0] != 0) return const [];
       final out = <int>[
@@ -1715,7 +1730,8 @@ void main() {
       fake.setRunningForTest(base);
       // advertiseNewOps stays false: no OP_STATUS, so no codec is assumed
       // and the planned ops go out raw — and no block-hash bit either, so
-      // Tier 0 would refuse to compare at all.
+      // Tier 0 would refuse to compare at all. Tier 1 must still work:
+      // it verifies the base with a fresh OP_INFO, not OP_BLOCK_HASH.
       final dir =
           await Directory.systemTemp.createTemp('tier1_local_oracle_test');
       final app = AppState();
@@ -1733,8 +1749,8 @@ void main() {
       await app.probe();
       await app.selectLibraryEntryForUpdate(entry);
       if (swapRunningAfterProbe) {
-        // The node was reflashed between sign-in and transfer: the
-        // metadata SHA no longer matches the base planned against.
+        // The node was reflashed between sign-in and transfer: the fresh
+        // OP_INFO SHA no longer matches the base planned against.
         fake.setRunningForTest(_FakeCompanion._pattern(0x99, 4096));
       }
       return (app: app, dir: dir, image: image);
@@ -1867,6 +1883,39 @@ void main() {
       );
       expect(app.log.any((l) => l.contains('no longer matches the repeater')),
           isTrue);
+      await dir.delete(recursive: true);
+    });
+
+    test('Tier 1 does not need OP_BLOCK_HASH from the node', () async {
+      final (app: app, dir: dir, image: image) = await tier1App(withBase: true);
+      fake.blockHashSilent = true;
+      await app.runUpdate(version: 'v1.18.0-r4');
+      expect(app.updatePhase, UpdatePhase.readyToApply);
+      expect(app.diffIsLocalPlan, isTrue);
+      expect(fake.stagedImage, image);
+      await dir.delete(recursive: true);
+    });
+
+    test('stop during Tier 1 planning cancels before anything stages',
+        () async {
+      final (app: app, dir: dir, image: _) = await tier1App(withBase: true);
+      fake.infoGate = Completer<void>();
+      final running = app.runUpdate(version: 'v1.18.0-r4');
+      // Wait until the Tier 1 freshness OP_INFO is parked at the gate.
+      for (var i = 0; i < 1000 && fake.gatedInfoRequests == 0; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 1));
+      }
+      expect(fake.gatedInfoRequests, greaterThan(0),
+          reason: 'Tier 1 freshness check should be in flight');
+      app.stopComparison();
+      fake.infoGate!.complete();
+      await expectLater(
+        running,
+        throwsA(isA<UpdateComparisonCancelledException>()),
+      );
+      expect(app.updatePhase, UpdatePhase.idle);
+      expect(fake.isStaging, isFalse,
+          reason: 'a stopped comparison must never reach staging');
       await dir.delete(recursive: true);
     });
   });

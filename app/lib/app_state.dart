@@ -1573,15 +1573,27 @@ class AppState extends ChangeNotifier {
   /// one download away), plan the delta locally and skip the hundred
   /// exchanges of the repeater-side comparison. Strictly best-effort: every
   /// miss, mismatch or failure returns null and the caller runs Tier 0
-  /// byte-for-byte as before. One metadata exchange still verifies that the
-  /// node's running SHA-256 is the base we planned against.
+  /// byte-for-byte as before. One fresh OP_INFO exchange still verifies
+  /// that the node's running SHA-256 is the base we planned against —
+  /// OP_INFO is answered by every OTA node in every state, so this path
+  /// needs no block-hash support from the node. A stop pressed during
+  /// the (possibly downloading) base search or the freshness check is
+  /// honoured with [UpdateComparisonCancelledException], never fallen
+  /// through to staging.
   Future<RemoteDiffResult?> _localPlanWhileArmed(
       Contact t, Uint8List image) async {
+    void throwIfCancelled() {
+      if (_compareCancelled) {
+        throw const UpdateComparisonCancelledException();
+      }
+    }
+
+    throwIfCancelled();
     final info = nodeInfo;
     if (info == null || !info.supportsDelta) return null;
     if (info.runningSha256.every((b) => b == 0)) return null;
-    final link = _link;
-    if (link == null) return null;
+    if (_link == null || _flow == null) return null;
+    final flow = _flow!;
     final oracle = _oracle();
     Uint8List? base;
     try {
@@ -1591,36 +1603,52 @@ class AppState extends ChangeNotifier {
         log: log_,
       );
     } catch (_) {
+      throwIfCancelled();
       return null;
     }
+    throwIfCancelled();
     if (base == null) return null;
     clearComparison();
     comparing = true;
     notifyListeners();
-    final timing = await _timingFor(t);
-    final client = BlockHashClient(
-      link: link,
-      contact: t,
-      timeout: const Duration(seconds: 10),
-      retries: comparisonRetries,
-      timing: timing,
-    );
     try {
-      final node = await client.metadata();
-      if (!node.canHash || !_sameBytes(node.sha256, info.runningSha256)) {
+      final timing = await _timingFor(t);
+      throwIfCancelled();
+      OtaNodeInfo? fresh;
+      for (var attempt = 0;
+          attempt < nodeInfoAttempts && fresh == null;
+          attempt++) {
+        fresh = await flow.tryNodeInfo(
+          t,
+          timeout: nodeInfoRetryTimeout,
+          timing: timing,
+        );
+        throwIfCancelled();
+      }
+      if (fresh == null) return null;
+      if (!_sameBytes(fresh.runningSha256, info.runningSha256)) {
         log_('local base no longer matches the repeater: '
             'comparing on the repeater');
         return null;
       }
-      final result = oracle.planDiff(base: base, image: image, node: node);
+      nodeInfo = fresh;
+      final node = RunningImageInfo(
+        size: base.length,
+        segments: const [],
+        sha256: fresh.runningSha256,
+      );
+      final RemoteDiffResult result;
+      try {
+        result = oracle.planDiff(base: base, image: image, node: node);
+      } catch (_) {
+        return null;
+      }
+      throwIfCancelled();
       remoteDiff = result;
       diffIsLocalPlan = true;
       diffBaseImage = base;
       return result;
-    } catch (_) {
-      return null;
     } finally {
-      await client.close();
       comparing = false;
       notifyListeners();
     }
@@ -1660,8 +1688,17 @@ class AppState extends ChangeNotifier {
     }
     // Tier 1 first (best effort, no picker): a verified local base plans
     // the delta here and skips the repeater comparison entirely, including
-    // its block-hash requirement. A miss runs Tier 0 below unchanged.
-    final local = await _localPlanWhileArmed(t, image);
+    // its block-hash requirement. A miss runs Tier 0 below unchanged. A
+    // stop during Tier 1 is a cancellation, not a miss.
+    RemoteDiffResult? local;
+    try {
+      local = await _localPlanWhileArmed(t, image);
+    } on UpdateComparisonCancelledException {
+      _compareCancelled = false;
+      comparing = false;
+      notifyListeners();
+      rethrow;
+    }
     if (local != null) return local;
     await ensureComparable();
     clearComparison();
@@ -2488,11 +2525,18 @@ class AppState extends ChangeNotifier {
       // A small-window node (dual-slot nRF52) needs windowBits=12
       // streams; everything else keeps the full window.
       final lzWindowBits = deflateWindowBits(caps);
+      // Feature gates (stream here, selective acks below) read the
+      // status fetched fresh in this run when it carries features, so
+      // a node reflashed since the sign-in probe cannot be sent ops it
+      // no longer accepts; the probe-time OP_INFO is the fallback.
+      final gateFeatures = transferGateFeatures(caps, nodeInfo);
       // Delta-stream blocks replace the LZ encoding wholesale on nodes
       // that advertise them (inflater builds). PATCH tokens only ever
       // come from a Tier 1 local plan, which is the only one with a base.
-      final useStream =
-          resume == null && canCompress && nodeInfo?.supportsStream == true;
+      final useStream = resume == null &&
+          canCompress &&
+          gateFeatures != null &&
+          gateFeatures & otaFeatStream != 0;
       final ops = resume == null
           ? (useStream
               ? planStreamOps(diff!.ops,
@@ -2508,7 +2552,8 @@ class AppState extends ChangeNotifier {
           ? WireOps(resume.plan.frames)
           : wireOpsFor(
               ops,
-              literalChunk: otaLiteralChunkForTransfer(),
+              literalChunk:
+                  otaLiteralChunkForTransfer(maxLiteral: nodeInfo?.maxLiteral),
               // 124-byte LZ chunks share the 120-byte packet's padding
               // block, but only newer firmware accepts them (older nodes
               // abort staging), so the codec bit decides.
@@ -2566,7 +2611,8 @@ class AppState extends ChangeNotifier {
         // lossy relay the sign-in probe is often lost. A lost answer is not a
         // node without the feature: ask again rather than fall back silently.
         if (nodeInfo == null) await retryNodeInfo();
-        final (selectiveAck, why) = selectiveAckFor(nodeInfo);
+        final (selectiveAck, why) =
+            selectiveAckForFeatures(transferGateFeatures(caps, nodeInfo));
         log_(why);
         transferResult = await flow.transfer(
           target: t,
@@ -3357,17 +3403,30 @@ class OfflineVersion {
   final int totalAssets;
 }
 
+/// Feature bits a transfer's capability gates should trust: the fresh
+/// in-run `ota status` features when they carry any, else the sign-in
+/// probe's OP_INFO features. Null means no source answered.
+int? transferGateFeatures(OtaNodeStatus? caps, OtaNodeInfo? info) {
+  final fresh = caps?.features;
+  if (fresh != null && fresh != 0) return fresh;
+  return info?.features;
+}
+
 /// Whether a transfer uses selective acks, and the log line that says so. A
 /// node that never answered the handshake is told apart from one without the
 /// feature, because the first is a lost frame and the second is old firmware.
-(bool, String) selectiveAckFor(OtaNodeInfo? info) {
-  if (info == null) {
+(bool, String) selectiveAckFor(OtaNodeInfo? info) =>
+    selectiveAckForFeatures(info?.features);
+
+/// [selectiveAckFor] over a raw feature mask (see [transferGateFeatures]).
+(bool, String) selectiveAckForFeatures(int? features) {
+  if (features == null) {
     return (
       false,
       'selective acks: off (the node did not answer the handshake)'
     );
   }
-  if (!info.supportsSelectiveAck) {
+  if (features & otaFeatSack == 0) {
     return (false, 'selective acks: off (this node does not support them)');
   }
   return (true, 'selective acks: on');

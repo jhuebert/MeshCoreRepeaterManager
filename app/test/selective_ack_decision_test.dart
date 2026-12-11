@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:meshcore_repeater_manager/app_state.dart';
 import 'package:ota_core/ota_core.dart';
@@ -25,5 +27,42 @@ void main() {
     final (on, why) = selectiveAckFor(null);
     expect(on, isFalse);
     expect(why, contains('did not answer'));
+  });
+
+  OtaNodeStatus capsWithFeatures(int features) => OtaNodeStatus(
+        wireVersion: otaWireVersion,
+        targetId: 0,
+        slotSize: 0,
+        maxLiteral: 173,
+        features: features,
+        runningVersion: '',
+        runningSha256: Uint8List(32),
+        sessionId: 0,
+        state: otaStateIdle,
+        error: 0,
+        imageSize: 0,
+        written: 0,
+        nextExpected: 1,
+        codecs: 0,
+        extensions: const [],
+      );
+
+  // The in-run status is fresher than the sign-in probe: a node reflashed
+  // since the probe must not be sent ops its current firmware refused.
+  test('fresh status features win over the probe', () {
+    final probe = nodeInfo(features: otaFeatDelta | otaFeatSack);
+    final caps = capsWithFeatures(otaFeatDelta | otaFeatApply);
+    final gate = transferGateFeatures(caps, probe);
+    expect(gate, otaFeatDelta | otaFeatApply);
+    final (on, _) = selectiveAckForFeatures(gate);
+    expect(on, isFalse);
+  });
+
+  test('profile-less status falls back to the probe features', () {
+    final probe = nodeInfo(features: otaFeatDelta | otaFeatSack);
+    expect(transferGateFeatures(capsWithFeatures(0), probe),
+        otaFeatDelta | otaFeatSack);
+    expect(transferGateFeatures(null, probe), otaFeatDelta | otaFeatSack);
+    expect(transferGateFeatures(null, null), isNull);
   });
 }

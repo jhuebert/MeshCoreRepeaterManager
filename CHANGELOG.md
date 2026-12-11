@@ -12,6 +12,15 @@ All notable changes to MeshCoreRepeaterManager are documented here. The format f
   packet of a transfer is lost, the repeater stays idle and answers
   nothing. The app now sends the start again after a couple of unanswered
   checks; a repeater that is already staging ignores the repeat.
+- **Stopping works during local delta planning too.** Pressing Stop while
+  the app is finding or verifying the on-device copy of the repeater's
+  firmware now cancels the update before anything is staged, instead of
+  being ignored until the transfer started.
+- **A repeatedly lost final packet no longer ends a transfer early.**
+  If the last packet of an update was lost a few times in a row, the app
+  could mistake the repeater for very old firmware and finish without
+  it. It now retries the final packet for the full resend budget before
+  drawing that conclusion.
 
 ### Added
 
