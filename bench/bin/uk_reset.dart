@@ -66,7 +66,11 @@ print(data.decode('utf-8', 'replace'))
 Future<void> rebootNode(CompanionClient client, Contact t, String name) async {
   stdout.writeln('rebooting $name via remote CLI...');
   try {
-    await client.remoteCli(t, 'reboot');
+    // The node reboots inside the command and may never reply; remoteCli
+    // has no internal timeout, so bound it here.
+    await client
+        .remoteCli(t, 'reboot')
+        .timeout(const Duration(seconds: 20), onTimeout: () => '');
   } catch (_) {
     // expected: node dies mid-command
   }
