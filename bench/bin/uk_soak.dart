@@ -552,4 +552,5 @@ Future<void> main(List<String> argv) async {
   };
   stdout.writeln('RESULT ${jsonEncode(result)}');
   await link.disconnect();
+  exit(0);
 }
