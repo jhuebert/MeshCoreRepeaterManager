@@ -399,9 +399,11 @@ Future<void> main(List<String> argv) async {
     }
   } else {
     if (base == null) throw StateError('--base required for local modes');
-    final d = computeDelta(base, image);
+    final plannedMode = mode.startsWith('planned') || mode.startsWith('stream');
+    final d =
+        plannedMode ? planLocalDelta(base, image) : computeDelta(base, image);
     stdout.writeln(
-        'local: ops=${d.opCount} literal=${d.literalBytes} copy=${d.copyBytes}');
+        '${plannedMode ? 'planned' : 'local'}: ops=${d.opCount} literal=${d.literalBytes} copy=${d.copyBytes}');
     ops = d.ops;
   }
   if (mode == 'localz') ops = compressRuns(ops);
@@ -482,6 +484,9 @@ Future<void> main(List<String> argv) async {
             floor: const Duration(seconds: 10))
         : null,
     askSettle: args['flat-spacing'] == 'true' ? timing.askSettle : null,
+    windowSize: args['flat-spacing'] == 'true'
+        ? timing.windowSizeFor(payloadBytes: otaMaxPayload)
+        : null,
     adaptivePacing: adaptive,
     selectiveAck: args['sack'] == 'true',
     onLog: (s) => stdout.writeln('  $s'),
