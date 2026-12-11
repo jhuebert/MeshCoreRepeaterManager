@@ -315,6 +315,14 @@ class WireOps {
 WireOps wireOpsFor(List<DeltaOp> ops,
     {int literalChunk = otaLiteralChunk, int lzMaxData = otaLzMaxData}) {
   assert(literalChunk >= 1 && literalChunk <= otaLiteralChunk);
+  // Compressed chunks (LZ and stream alike) ride the same envelope as a
+  // literal: the chunk cap is the LZ cap bounded by what fits this
+  // literalChunk, so a small companion frame limit shrinks every
+  // encoding, never just raw literals.
+  final lzDataChunk = (literalChunk - (otaLzBodyOverhead - 2)) < lzMaxData
+      ? literalChunk - (otaLzBodyOverhead - 2)
+      : lzMaxData;
+  final dataChunk = lzDataChunk < 1 ? 1 : lzDataChunk;
   final frames = <Uint8List>[];
   var seq = 1;
   for (final op in ops) {
@@ -335,8 +343,6 @@ WireOps wireOpsFor(List<DeltaOp> ops,
           offset += literalChunk;
         }
       case CompressedLiteralOp(:final compressed, :final originalLength):
-        final chunk = literalChunk - (otaLzBodyOverhead - 2);
-        final dataChunk = chunk < lzMaxData ? chunk : lzMaxData;
         var offset = 0;
         while (offset < compressed.length) {
           final end = offset + dataChunk > compressed.length
@@ -358,9 +364,9 @@ WireOps wireOpsFor(List<DeltaOp> ops,
       case StreamBlockOp(:final compressed, :final originalLength):
         var offset = 0;
         while (offset < compressed.length) {
-          final end = offset + lzMaxData > compressed.length
+          final end = offset + dataChunk > compressed.length
               ? compressed.length
-              : offset + lzMaxData;
+              : offset + dataChunk;
           var flags = 0;
           if (offset == 0) flags |= otaLzStart;
           if (end >= compressed.length) flags |= otaLzEnd;
@@ -617,12 +623,15 @@ class OtaTransfer {
   /// re-sent from the first loss sends each op about twice.
   final bool selectiveAck;
 
-  /// Re-sends of OP_END alone, without selective acks, before a node still
-  /// waiting for it is taken to be firmware from before v1.18.0-dev.8, which
-  /// never advances its watermark past OP_END. Nodes with selective acks
-  /// are all newer and get no such allowance: a lost OP_END there is
-  /// re-sent until it lands.
-  static const legacyEndResends = 2;
+  /// Without selective acks, a node still waiting on OP_END after
+  /// [maxResendRounds] re-sends of OP_END alone is taken to be firmware
+  /// from before v1.18.0-dev.8, which never advances its watermark past
+  /// OP_END. The allowance is the full resend budget, not a couple of
+  /// tries: a current node whose OP_END keeps being lost must not be
+  /// mistaken for legacy firmware (its watermark looks identical), and
+  /// a dozen consecutive lost ENDs is the implausible case, not two.
+  /// Nodes with selective acks are all newer and get no such allowance:
+  /// a lost OP_END there is re-sent until it lands or the budget ends.
 
   /// Awaited at a window boundary, before the next window is sent. Unlike
   /// `onProgress` (which is synchronous and only reports state), this lets a
@@ -861,11 +870,11 @@ class OtaTransfer {
       }
       // Firmware that never advances past OP_END reports frames.length for
       // ever. Without selective acks the node may be that old: after
-      // [legacyEndResends] re-sends of OP_END alone it is taken to be, and
+      // [maxResendRounds] re-sends of OP_END alone it is taken to be, and
       // the staged image is left to the status check that follows.
       if (report.nextExpected == wireOps.frames.length &&
           windowEnd >= wireOps.frames.length &&
-          endResends >= legacyEndResends) {
+          endResends >= maxResendRounds) {
         return (nextExpected: report.nextExpected, cleanWindow: false);
       }
       if (report.nextExpected > missing) {
@@ -874,8 +883,14 @@ class OtaTransfer {
         continue;
       }
       if (++stalledAsks <= maxReasks) continue;
-      // Stalled: re-broadcast exactly what it does not have.
-      if (++rounds > maxResendRounds) break;
+      // Stalled: re-broadcast exactly what it does not have. An END-only
+      // stall (everything applied but OP_END) draws on its own allowance
+      // of [maxResendRounds] END re-sends (see the legacy check above),
+      // even when earlier rounds in this window spent part of the budget.
+      if (++rounds > maxResendRounds &&
+          !(missing == wireOps.frames.length && endResends < maxResendRounds)) {
+        break;
+      }
       _shrinkWindow('window stalled');
       stalledAsks = 0;
       var resumeIdx = missing - 1;

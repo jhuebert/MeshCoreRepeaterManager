@@ -133,10 +133,20 @@ int otaRawPacketBytes(int frameLength, {int pathBytes = 0}) {
 const otaLiteralChunkUsable = 129;
 
 /// The literal chunk a transfer should actually use: the cipher-boundary
-/// optimum, capped by what the companion frame allows.
-int otaLiteralChunkForTransfer({int frameLimit = otaStockCompanionFrameLimit}) {
+/// optimum, capped by what the companion frame allows and by the node's
+/// advertised `max_literal` (OP_INFO) when it is sane enough to honour.
+int otaLiteralChunkForTransfer({
+  int frameLimit = otaStockCompanionFrameLimit,
+  int? maxLiteral,
+}) {
   final byFrame = otaLiteralChunkForBinaryReq(frameLimit: frameLimit);
-  return byFrame < otaLiteralChunkUsable ? byFrame : otaLiteralChunkUsable;
+  var chunk = byFrame < otaLiteralChunkUsable ? byFrame : otaLiteralChunkUsable;
+  // Honour a smaller advertised cap; ignore absurd ones (0 = unknown,
+  // and a cap too small to frame an LZ chunk would stall, not shrink).
+  if (maxLiteral != null && maxLiteral >= 16 && maxLiteral < chunk) {
+    chunk = maxLiteral;
+  }
+  return chunk;
 }
 
 int otaLiteralChunkForBinaryReq(

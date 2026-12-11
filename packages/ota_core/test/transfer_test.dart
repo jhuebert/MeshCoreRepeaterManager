@@ -51,6 +51,9 @@ class FakeOtaNode {
 
   /// Lose the first OP_END on the air, as a lossy relay would.
   bool loseFirstEnd = false;
+
+  /// Lose this many initial OP_END transmissions instead.
+  int endsToLose = 0;
   int endsSeen = 0;
 
   /// Selective acks, as the firmware's `OTA_SACK_DEPTH`: 0 drops every op
@@ -350,7 +353,10 @@ class FakeOtaNode {
     }
 
     if (op == otaOpEnd) {
-      if (loseFirstEnd && endsSeen++ == 0) return const [];
+      endsSeen++;
+      if (endsSeen <= endsToLose || (loseFirstEnd && endsSeen == 1)) {
+        return const [];
+      }
       final digest = sha256.convert(stagedImage).bytes;
       if (_bytesEqual(digest, _expectedSha)) {
         state = FakeNodeState.ready;
@@ -787,6 +793,18 @@ void main() {
       harness.node.loseFirstEnd = true;
       await transfer.run();
       expect(harness.node.endsSeen, greaterThan(1));
+      expect(harness.node.state, FakeNodeState.ready);
+    });
+
+    // The legacy-firmware allowance must not fire after a couple of
+    // losses: a current node that loses its first three OP_ENDs still
+    // has to reach ready, not be reported finished while staging.
+    test('repeatedly lost OP_END is not mistaken for legacy firmware',
+        () async {
+      final (transfer, harness) = await setUp(sack: false);
+      harness.node.endsToLose = 3;
+      await transfer.run();
+      expect(harness.node.endsSeen, 4);
       expect(harness.node.state, FakeNodeState.ready);
     });
 

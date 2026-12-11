@@ -250,6 +250,12 @@ void main() {
       // A smaller companion frame still caps below the boundary optimum.
       expect(otaLiteralChunkForTransfer(frameLimit: 100),
           otaLiteralChunkForBinaryReq(frameLimit: 100));
+      // The node's advertised max_literal caps below the optimum; an
+      // absent or absurd advertisement is ignored, never trusted.
+      expect(otaLiteralChunkForTransfer(maxLiteral: 100), 100);
+      expect(otaLiteralChunkForTransfer(maxLiteral: 200), 129);
+      expect(otaLiteralChunkForTransfer(maxLiteral: 0), 129);
+      expect(otaLiteralChunkForTransfer(maxLiteral: 5), 129);
     });
 
     test('COPY and ASK frames price at their real on-air sizes', () {

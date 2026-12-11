@@ -60,4 +60,20 @@ void main() {
     final wire = wireOpsFor([StreamBlockOp(Uint8List(300), 4000)]);
     expect(wire.frames.first.length, 14 + otaLzMaxData);
   });
+
+  test('stream chunks honour a small literalChunk like compressed ones', () {
+    // literalChunk 30 leaves 25 data bytes per LZ-shaped chunk once the
+    // body overhead is charged; stream blocks must shrink with it too,
+    // or an oversized frame is silently dropped by the companion.
+    final wire = wireOpsFor(
+      [StreamBlockOp(Uint8List(100), 100)],
+      literalChunk: 30,
+      lzMaxData: otaLzMaxDataWide,
+    );
+    final dataLengths = [
+      for (final f in wire.frames.take(4)) f.length - 14,
+    ];
+    expect(dataLengths, everyElement(lessThanOrEqualTo(25)));
+    expect(wire.frames, hasLength(5)); // 4 chunks + OP_END
+  });
 }
