@@ -59,6 +59,13 @@ const otaCodecDeflate = 0x01;
 /// aborts staging on a wider chunk.
 const otaCodecLz124 = 0x02;
 
+/// Bit in `OP_STATUS_REPORT.codecs`: the node inflates raw DEFLATE with a
+/// 4 KiB window only (the vendored uzlib inflater on dual-slot nRF52).
+/// Mutually exclusive with [otaCodecDeflate] (32 KiB window): streams for
+/// such a node must be encoded with windowBits=12. Older apps check only
+/// [otaCodecDeflate], so they keep sending raw literals to these nodes.
+const otaCodecDeflate4k = 0x04;
+
 /// `magic(2) + op(1) + seq(2) + body + crc16(2)` for op packets; ASK/REPORT/
 /// NOP carry no seq, hence the minimum payload the node accepts.
 const otaFrameOverhead = 2 + 1 + 2 + 2;

@@ -15,6 +15,11 @@ All notable changes to MeshCoreRepeaterManager are documented here. The format f
 
 ### Added
 
+- **Compressed transfers to nRF52 repeaters on the matching firmware.**
+  Dual-slot nRF52 repeaters running the updated firmware can inflate
+  compressed update data (small-window DEFLATE), so their updates run
+  shorter. Repeaters on older firmware, and QSPI models, are unchanged
+  and still take raw updates; nothing to choose or configure.
 - **Local delta planning when the running image is on hand.** When the app
   holds the exact firmware the repeater is running (same SHA-256, from the
   firmware library or a one-time download), it plans the update on the

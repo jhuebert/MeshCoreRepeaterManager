@@ -27,7 +27,8 @@ const _tokCopy = 0xFF;
 /// most 4 bytes, the run-header breakeven) become patch runs; the patch is
 /// emitted when its plain token bytes beat the literal token's. Remote
 /// (Tier 0) plans pass no base and never emit PATCH.
-List<DeltaOp> planStreamOps(List<DeltaOp> ops, {Uint8List? base}) {
+List<DeltaOp> planStreamOps(List<DeltaOp> ops,
+    {Uint8List? base, int windowBits = 15}) {
   final out = <DeltaOp>[];
   final block = BytesBuilder(copy: false);
   var blockLen = 0;
@@ -39,7 +40,8 @@ List<DeltaOp> planStreamOps(List<DeltaOp> ops, {Uint8List? base}) {
   void flushBlock() {
     if (block.isEmpty) return;
     final plain = block.takeBytes();
-    out.add(StreamBlockOp(rawDeflate(plain), plain.length));
+    out.add(
+        StreamBlockOp(rawDeflate(plain, windowBits: windowBits), plain.length));
     blockLen = 0;
   }
 

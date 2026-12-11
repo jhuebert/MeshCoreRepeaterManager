@@ -161,11 +161,15 @@ spec.
   `OP_BLOCK_FIND` (0x0B/0x0C) locates up to twelve 64-bit rolling fingerprints
   in one scan of a window of it. Matches are found by content, not offset.
   `OP_LITERAL_Z` (0x0D) carries a chunked raw-DEFLATE stream of new bytes;
-  the node inflates it with ESP32 ROM miniz into the staged slot. The app
-  compresses at level 9 with `dart:io`'s GZipCodec minus its wrapper.
-  nRF52 builds advertise no codec by design (no ROM miniz on the platform)
-  and refuse `OP_LITERAL_Z`, so the app sends them raw literals; the codec
-  gate must stay explicit, never a compress-on-unknown fallback.
+  the node inflates it into the staged slot (ESP32 ROM miniz, host zlib, or
+  the vendored uzlib on dual-slot nRF52). The app compresses at level 9
+  with `dart:io`'s GZipCodec minus its wrapper. Dual-slot nRF52 builds
+  advertise `OTA_CODEC_DEFLATE_4K` (0x04) instead of `OTA_CODEC_DEFLATE`:
+  a 4 KiB window only, so the app encodes `windowBits=12` streams for
+  them, and older apps (which check only the 32 KiB bit) keep sending
+  raw literals. QSPI nRF52 builds advertise no codec and refuse
+  `OP_LITERAL_Z`, so the app sends them raw literals. The codec gate
+  must stay explicit, never a compress-on-unknown fallback.
   All zeros means "cannot tell" (no readable image).
 - `target id` is the **build environment** id (`sha256(pio_env)[0..3]`), not a
   hardware id. The app maps it back to an environment by hashing the names it

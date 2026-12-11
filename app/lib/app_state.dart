@@ -2485,6 +2485,9 @@ class AppState extends ChangeNotifier {
       // do not advertise DEFLATE get raw literals instead of a stream they
       // would refuse at staging.
       final canCompress = supportsDeflate(caps);
+      // A small-window node (dual-slot nRF52) needs windowBits=12
+      // streams; everything else keeps the full window.
+      final lzWindowBits = deflateWindowBits(caps);
       // Delta-stream blocks replace the LZ encoding wholesale on nodes
       // that advertise them (inflater builds). PATCH tokens only ever
       // come from a Tier 1 local plan, which is the only one with a base.
@@ -2493,10 +2496,12 @@ class AppState extends ChangeNotifier {
       final ops = resume == null
           ? (useStream
               ? planStreamOps(diff!.ops,
-                  base: diffIsLocalPlan ? diffBaseImage : null)
+                  base: diffIsLocalPlan ? diffBaseImage : null,
+                  windowBits: lzWindowBits)
               : (canCompress
                   ? compressLiteralRuns(diff!.ops,
-                      minRun: diffIsLocalPlan ? 128 : 2048)
+                      minRun: diffIsLocalPlan ? 128 : 2048,
+                      windowBits: lzWindowBits)
                   : diff!.ops))
           : const <DeltaOp>[];
       final wireOps = resume != null
