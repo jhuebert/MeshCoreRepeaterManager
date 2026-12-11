@@ -212,10 +212,17 @@ Future<void> main(List<String> argv) async {
   stdout.writeln('T1000 path set zero-hop');
   if (!skipXiao) {
     final xiao = await resolve(client, '3d3bc06e');
-    await link.setContactPath(xiao,
-        path: Uint8List.fromList([0xfd]), // T1000 pubkey first byte
-        encodedPathLen: PathUtils.encodePathLen(1, 1));
-    stdout.writeln('Xiao path set via T1000');
+    if (skipT1000) {
+      // No relay available: reach the Xiao zero-hop so its reboot/login
+      // below does not strand behind a dead T1000.
+      await link.setContactPath(xiao, path: Uint8List(0), encodedPathLen: 0);
+      stdout.writeln('Xiao path set zero-hop (no relay)');
+    } else {
+      await link.setContactPath(xiao,
+          path: Uint8List.fromList([0xfd]), // T1000 pubkey first byte
+          encodedPathLen: PathUtils.encodePathLen(1, 1));
+      stdout.writeln('Xiao path set via T1000');
+    }
   }
 
   // 2) reboot both repeaters (relay first, then target)
