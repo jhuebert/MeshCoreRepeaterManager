@@ -117,6 +117,17 @@ class _FakeCompanion {
   bool advertiseStream = false;
   final _streamParts = <int>[];
   int _streamOrig = 0;
+  final _lzParts = <int>[];
+  int _lzOrig = 0;
+
+  /// Test seam: the codecs byte `ota status` advertises. Defaults to the
+  /// pre-LZ124 ESP32 profile (plain DEFLATE only).
+  int statusCodecs = otaCodecDeflate;
+
+  /// Op counters for compat assertions (which encodings the app chose).
+  int streamChunks = 0;
+  int literalZChunks = 0;
+  int maxLiteralZData = 0;
   bool pingSilent = false;
   int _sessionId = 0; // minted at OP_START, like the firmware
 
@@ -558,7 +569,7 @@ class _FakeCompanion {
       ..._le32(_size),
       ..._le32(_written),
       ..._le16(_expect),
-      otaCodecDeflate,
+      statusCodecs,
       0,
       0, // no extension TLVs
     ];
@@ -699,7 +710,34 @@ class _FakeCompanion {
       _expect++;
       return const [];
     }
+    if (op == otaOpLiteralZ) {
+      final orig = body[5] | (body[6] << 8) | (body[7] << 16) | (body[8] << 24);
+      final flags = body[11];
+      final data = body.sublist(12);
+      literalZChunks++;
+      if (data.length > maxLiteralZData) maxLiteralZData = data.length;
+      if ((flags & otaLzStart) != 0) {
+        _lzParts.clear();
+        _lzOrig = orig;
+      }
+      _lzParts.addAll(data);
+      _expect++;
+      if ((flags & otaLzEnd) != 0) {
+        final plain = ZLibCodec(raw: true).decode(_lzParts);
+        _lzParts.clear();
+        if (plain.length != _lzOrig || _written + plain.length > _size) {
+          _error = 9;
+          _written = 0;
+          _expect = 1;
+        } else {
+          _staging!.setRange(_written, _written + plain.length, plain);
+          _written += plain.length;
+        }
+      }
+      return const [];
+    }
     if (op == otaOpStreamChunk) {
+      streamChunks++;
       final orig = body[5] | (body[6] << 8) | (body[7] << 16) | (body[8] << 24);
       final flags = body[11];
       if ((flags & otaLzStart) != 0) {
@@ -1724,6 +1762,88 @@ void main() {
       expect(app.updatePhase, UpdatePhase.readyToApply);
       expect(app.log.any((l) => l.contains('stream encoding:')), isTrue);
       expect(fake.stagedImage, image);
+      await dir.delete(recursive: true);
+    });
+
+    // Production-firmware profiles: nodes in the field run firmware
+    // without stream/SACK/LZ124 (and QSPI nodes without any codec). The
+    // app must still update all of them on paths their firmware accepts.
+    Future<({AppState app, Directory dir, Uint8List image})> compatApp(
+        int codecs) async {
+      const env = 'Xiao_S3_WIO_repeater';
+      final base = _FakeCompanion._pattern(0x33, 4096);
+      final image = Uint8List.fromList(base);
+      // A 2000-byte semi-compressible replacement: one literal run that
+      // compresses to several wire chunks at any cap.
+      var rngState = 1234;
+      int nextByte() {
+        rngState = (rngState * 1103515245 + 12345) & 0x7FFFFFFF;
+        return 0x41 + ((rngState >> 16) & 7);
+      }
+
+      image.setRange(1000, 3000, List<int>.generate(2000, (_) => nextByte()));
+      fake.setRunningForTest(base);
+      fake.statusCodecs = codecs;
+      fake.advertiseNewOps = true; // STATUS bit, so caps are fetched
+      fake.advertiseStream = false;
+      // Wide preset: pacing stays in milliseconds instead of ~1 s/op,
+      // which the raw profile's packet count would otherwise blow past.
+      await fake.link.setRadioParams(const RadioParams(
+        frequencyHz: 910525000,
+        bandwidthHz: 500000,
+        spreadingFactor: 7,
+        codingRate: 5,
+      ));
+      final dir = await Directory.systemTemp.createTemp('compat_fallback_test');
+      final app = AppState();
+      app.resumeStore = ResumeStore(File('${dir.path}/ota_resume.bin'));
+      final lib = FakeLibrary();
+      app.library = lib;
+      app.tcpLinkFactory = (_, __) => fake.link;
+      await app.connectTcp(host: 'unused', port: 0);
+      lib.addImage(base, env: env, version: 'v1.18.0-r3');
+      final entry = lib.addImage(image, env: env, version: 'v1.18.0-r4');
+      app.libraryEntries = await lib.list();
+      app.selectTarget(fake.target);
+      await app.probe();
+      await app.selectLibraryEntryForUpdate(entry);
+      return (app: app, dir: dir, image: image);
+    }
+
+    test('pre-stream firmware completes on the 120-byte LZ path', () async {
+      final (app: app, dir: dir, image: image) =
+          await compatApp(otaCodecDeflate);
+      await app.runUpdate(version: 'v1.18.0-r4');
+      expect(app.updatePhase, UpdatePhase.readyToApply);
+      expect(fake.stagedImage, image);
+      expect(fake.streamChunks, 0,
+          reason: 'a node without OTA_FEAT_STREAM gets no stream blocks');
+      expect(fake.literalZChunks, greaterThan(1));
+      expect(fake.maxLiteralZData, lessThanOrEqualTo(otaLzMaxData),
+          reason: 'without OTA_CODEC_LZ124 chunks stay at the old cap');
+      await dir.delete(recursive: true);
+    });
+
+    test('small-window firmware completes with 124-byte LZ chunks', () async {
+      final (app: app, dir: dir, image: image) =
+          await compatApp(otaCodecDeflate4k | otaCodecLz124);
+      await app.runUpdate(version: 'v1.18.0-r4');
+      expect(app.updatePhase, UpdatePhase.readyToApply);
+      expect(fake.stagedImage, image);
+      expect(fake.streamChunks, 0);
+      expect(fake.maxLiteralZData, otaLzMaxDataWide,
+          reason: 'the LZ124 bit widens the chunk cap to the boundary');
+      await dir.delete(recursive: true);
+    });
+
+    test('codec-less firmware completes on raw literals', () async {
+      final (app: app, dir: dir, image: image) = await compatApp(0);
+      await app.runUpdate(version: 'v1.18.0-r4');
+      expect(app.updatePhase, UpdatePhase.readyToApply);
+      expect(fake.stagedImage, image);
+      expect(fake.literalZChunks, 0,
+          reason: 'no codec advertised means no compressed chunks');
+      expect(fake.streamChunks, 0);
       await dir.delete(recursive: true);
     });
 
