@@ -6,6 +6,10 @@ All notable changes to MeshCoreRepeaterManager are documented here. The format f
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-12
+
+later
+
 ### Fixed
 
 - **A lost transfer start no longer strands the update.** If the first
