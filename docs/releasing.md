@@ -76,6 +76,12 @@ attaches Linux (`linux-x64.tar.gz`), Windows (`windows-x64.zip`) and macOS
 signed or notarized**; Windows SmartScreen and macOS Gatekeeper require the
 user to confirm the first launch. If one platform fails, re-run only that
 failed job from the Actions UI — the published APK release is untouched.
+Re-running reuses the workflow definition from the release run, so if the
+workflow itself was broken (for example the Windows runner image dropped
+`unzip` in December 2026), fix it on `main` first and use the **Windows
+rescue build** workflow instead: it builds the Windows bundle from the
+release tag with the current workflow definition and attaches it to the
+release.
 
 Version codes: the universal APK uses `BUILD_NUMBER`; split APKs get the
 Flutter ABI offsets (+1000 v7a, +2000 arm64, +4000 x86_64) — Android update
