@@ -45,7 +45,7 @@ jobs:
             echo "::error::version must be X.Y.Z"
             exit 1
           fi
-          gh release view "v$VERSION" >/dev/null
+          gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null
 
       - name: Check out the release tag
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -124,4 +124,5 @@ jobs:
         run: |
           set -euo pipefail
           gh release upload "v$VERSION" \
-            "MeshCoreRepeaterManager-$VERSION-windows-x64.zip" --clobber
+            "MeshCoreRepeaterManager-$VERSION-windows-x64.zip" --clobber \
+            --repo "$GITHUB_REPOSITORY"
