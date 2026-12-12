@@ -129,6 +129,38 @@ void main() {
         closeTo(0.1, 1e-9));
   });
 
+  test('per-size spacing prices COPY and ASK below a literal packet', () {
+    final policy =
+        RouteTimingPolicy(radioParams: ukNarrow, hops: 1, dutyCycle: 0.1);
+    final ask = policy.spacingForRawBytes(23);
+    final copy = policy.spacingForRawBytes(39);
+    final lit = policy.spacingForRawBytes(167);
+    expect(ask, lessThan(copy));
+    expect(copy, lessThan(lit));
+    // At 10% duty the floor is exactly airtime / duty for each size, so a
+    // mixed stream averages exactly the sustained budget.
+    expect(
+      copy,
+      Duration(
+          microseconds: (policy.airtimeFor(39).inMicroseconds / 0.1).round()),
+    );
+    // Without a duty budget the pipeline term still scales with size.
+    final legacy = RouteTimingPolicy(radioParams: ukNarrow, hops: 1);
+    expect(legacy.spacingForRawBytes(39),
+        lessThan(legacy.spacingForRawBytes(167)));
+    // Path bytes: per-hop hash size times hops; floods carry none.
+    expect(
+      RouteTimingPolicy(radioParams: ukNarrow, hops: 2, pathHashSize: 3)
+          .pathBytesTotal,
+      6,
+    );
+    expect(
+      RouteTimingPolicy(radioParams: ukNarrow, flooded: true, pathHashSize: 3)
+          .pathBytesTotal,
+      0,
+    );
+  });
+
   test('fromContact reads the hop count from the stored path', () {
     final oneHopContact = contactFor(
       outPathLen: PathUtils.encodePathLen(1, 1),

@@ -23,10 +23,27 @@ const otaOpEnd = 0x04;
 const otaOpAsk = 0x05;
 const otaOpReport = 0x06;
 const otaOpLiteralZ = 0x0D;
+const otaOpAskSack = 0x14;
+const otaOpSackReport = 0x15;
+const otaOpStreamChunk = 0x16;
+
+/// Delta-stream block limits, mirroring `OTA_STREAM_BLOCK_MAX` /
+/// `OTA_STREAM_COMP_CAP` in the firmware: a block is at most 4 KiB of
+/// token plaintext, carried as at most 8 KiB compressed.
+const otaStreamBlockMax = 4096;
+const otaStreamCompCap = 8192;
 
 /// OP_LITERAL_Z body overhead: orig_len(u32) + comp_len(u16) + flags(u8).
 const otaLzBodyOverhead = 7;
+
+/// LZ chunk cap of firmware that predates [otaCodecLz124]. A newer node
+/// aborts staging on anything larger, so this stays the default.
 const otaLzMaxData = 120;
+
+/// Cipher-boundary LZ chunk cap: 124 data bytes lands the REQ plaintext
+/// on exactly 144 bytes (the same padding block as 120), so the wider
+/// chunk is free airtime-wise. Only for nodes advertising [otaCodecLz124].
+const otaLzMaxDataWide = 124;
 const otaLzStart = 0x01;
 const otaLzEnd = 0x02;
 
@@ -36,6 +53,18 @@ const otaLzCodecMask = 0x1C;
 
 /// Bit in `OP_STATUS_REPORT.codecs`: the node inflates raw DEFLATE streams.
 const otaCodecDeflate = 0x01;
+
+/// Bit in `OP_STATUS_REPORT.codecs`: the node accepts LZ chunks up to
+/// [otaLzMaxDataWide] (124 B). Older firmware caps at [otaLzMaxData] and
+/// aborts staging on a wider chunk.
+const otaCodecLz124 = 0x02;
+
+/// Bit in `OP_STATUS_REPORT.codecs`: the node inflates raw DEFLATE with a
+/// 4 KiB window only (the vendored uzlib inflater on dual-slot nRF52).
+/// Mutually exclusive with [otaCodecDeflate] (32 KiB window): streams for
+/// such a node must be encoded with windowBits=12. Older apps check only
+/// [otaCodecDeflate], so they keep sending raw literals to these nodes.
+const otaCodecDeflate4k = 0x04;
 
 /// `magic(2) + op(1) + seq(2) + body + crc16(2)` for op packets; ASK/REPORT/
 /// NOP carry no seq, hence the minimum payload the node accepts.
@@ -81,6 +110,45 @@ int crc16CcittFalse(Iterable<int> data) {
 /// overhead is 7 and the literal carries a 2-byte length. Everything inside
 /// the frame limit travels over the app↔companion hop only; the datagram the
 /// companion puts on air is a standard REQ.
+/// Raw on-air packet size for an OTA frame carried as REQ data:
+/// plaintext is tag(4) + req_type(1) + frame_len(1) + frame, zero-padded by
+/// the crypto layer to a 16-byte block; on air it gains the 2-byte MAC, the
+/// 1-byte destination and source hashes and the 2-byte header, plus
+/// [pathBytes] of direct-route path. This is the size the airtime formula
+/// prices, and the padding boundary it creates is what the usable chunk
+/// below exploits.
+int otaRawPacketBytes(int frameLength, {int pathBytes = 0}) {
+  final padded = (((6 + frameLength) + 15) ~/ 16) * 16;
+  return padded + 6 + pathBytes;
+}
+
+/// Literal data bytes per packet in a real transfer. 132 bytes is the most
+/// that fits the envelope, but its plaintext (147 B) pads to a 160-byte
+/// block: 129 bytes of data lands plaintext on exactly 144 bytes, the
+/// previous padding boundary, so the packet is a full block smaller for
+/// three fewer data bytes (one frame in ~34). Measured on the UK slow
+/// preset at 1 hop: raw 151 B / 0.882 s vs raw 167 B / 0.964 s per literal
+/// packet (-8.5% airtime). The boundary depends only on the plaintext
+/// length, so it holds at every hop count and path hash size.
+const otaLiteralChunkUsable = 129;
+
+/// The literal chunk a transfer should actually use: the cipher-boundary
+/// optimum, capped by what the companion frame allows and by the node's
+/// advertised `max_literal` (OP_INFO) when it is sane enough to honour.
+int otaLiteralChunkForTransfer({
+  int frameLimit = otaStockCompanionFrameLimit,
+  int? maxLiteral,
+}) {
+  final byFrame = otaLiteralChunkForBinaryReq(frameLimit: frameLimit);
+  var chunk = byFrame < otaLiteralChunkUsable ? byFrame : otaLiteralChunkUsable;
+  // Honour a smaller advertised cap; ignore absurd ones (0 = unknown,
+  // and a cap too small to frame an LZ chunk would stall, not shrink).
+  if (maxLiteral != null && maxLiteral >= 16 && maxLiteral < chunk) {
+    chunk = maxLiteral;
+  }
+  return chunk;
+}
+
 int otaLiteralChunkForBinaryReq(
     {int frameLimit = otaStockCompanionFrameLimit}) {
   final chunk = frameLimit -
@@ -173,7 +241,7 @@ Uint8List buildLiteralZChunk({
   required int flags,
   required List<int> data,
 }) {
-  assert(data.length <= otaLzMaxData);
+  assert(data.length <= otaLzMaxDataWide);
   assert(compressedTotal <= 0xFFFF);
   final body = Uint8List(otaLzBodyOverhead + data.length);
   final bd = ByteData.sublistView(body);
@@ -187,21 +255,69 @@ Uint8List buildLiteralZChunk({
 /// `OP_END`: no body.
 Uint8List buildEnd({required int seq}) => buildOp(otaOpEnd, seq: seq);
 
+/// `OP_STREAM_CHUNK`: one chunk of a block-atomic delta-stream block.
+/// Same body layout as `OP_LITERAL_Z` (orig_len:u32 comp_len:u16 flags:u8
+/// data), but the inflated block is a token program (COPY 0xFF / PATCH
+/// 0xFE / LIT 0x00), not image bytes. Flags reuse the LZ START/END bits
+/// and codec field (0 = raw DEFLATE).
+Uint8List buildStreamChunk({
+  required int seq,
+  required int originalLength,
+  required int compressedTotal,
+  required int flags,
+  required List<int> data,
+}) {
+  assert(data.length <= otaLzMaxDataWide);
+  assert(compressedTotal <= 0xFFFF);
+  final body = Uint8List(otaLzBodyOverhead + data.length);
+  final bd = ByteData.sublistView(body);
+  bd.setUint32(0, originalLength, Endian.little);
+  bd.setUint16(4, compressedTotal, Endian.little);
+  body[6] = flags;
+  body.setRange(7, body.length, data);
+  return buildOp(otaOpStreamChunk, seq: seq, body: body);
+}
+
 /// `OP_ASK`: no body. The OP_REPORT comes back through the stock REQ reply
 /// routing (the target's stored out_path for the sender, or a flood when none
 /// is known), exactly like a status response — there is no return itinerary
 /// to carry.
 Uint8List buildAsk() => buildOp(otaOpAsk);
 
+/// `OP_ASK_SACK`: no body. Answered with an `OP_SACK_REPORT` by a node that
+/// advertises [otaFeatSack]; a node without it drops the frame unanswered.
+Uint8List buildAskSack() => buildOp(otaOpAskSack);
+
 /// The repeater's answer to an ask.
 /// `[magic(2)][OP_REPORT][next_expected:u16][crc:u16]`.
 const otaReportLen = 7;
 
+/// The answer to `OP_ASK_SACK`.
+/// `[magic(2)][OP_SACK_REPORT][next_expected:u16][held:u32][depth:u8][crc:u16]`.
+const otaSackReportLen = 12;
+
 class OtaReport {
-  const OtaReport(this.nextExpected);
+  const OtaReport(this.nextExpected, {this.held = 0, this.depth = 0});
 
   /// Next op seq the node expects (START = 0, then 1, 2, ...).
   final int nextExpected;
+
+  /// Selective acks: bit i set means seq `nextExpected + 1 + i` arrived and
+  /// is waiting for the gap. Zero in a plain `OP_REPORT`.
+  final int held;
+
+  /// How many seqs past [nextExpected] the node can hold; 0 for a plain
+  /// report. A seq further out than this was dropped and must be re-sent.
+  final int depth;
+
+  bool get selective => depth > 0;
+
+  /// Whether the node already has [seq]: applied, or held past the gap.
+  bool has(int seq) {
+    if (seq < nextExpected) return true;
+    final i = seq - nextExpected - 1;
+    return i >= 0 && i < depth && i < 32 && (held >> i) & 1 == 1;
+  }
 }
 
 /// Parse an `OP_REPORT` frame. Returns null for anything else.
@@ -210,6 +326,18 @@ class OtaReport {
 /// the first 7 bytes carry the frame — after it, only zero padding may
 /// follow.
 OtaReport? parseReport(List<int> payload) {
+  if (payload.length >= otaSackReportLen) {
+    final frame = unwrapFrame(payload.sublist(0, otaSackReportLen));
+    if (frame != null && frame.length == 3 + 7 && frame[2] == otaOpSackReport) {
+      for (var i = otaSackReportLen; i < payload.length; i++) {
+        if (payload[i] != 0) return null;
+      }
+      return OtaReport(frame[3] | (frame[4] << 8),
+          held:
+              frame[5] | (frame[6] << 8) | (frame[7] << 16) | (frame[8] << 24),
+          depth: frame[9]);
+    }
+  }
   if (payload.length < 7) return null;
   final frame = unwrapFrame(payload.sublist(0, 7));
   if (frame == null) return null;

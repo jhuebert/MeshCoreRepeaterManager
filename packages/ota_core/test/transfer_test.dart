@@ -45,6 +45,24 @@ class FakeOtaNode {
   int commitPerAsk = 1 << 30;
   int asks = 0;
 
+  /// Firmware before v1.18.0-dev.8: OP_END stages the image but leaves the
+  /// watermark where it was.
+  bool legacyEnd = false;
+
+  /// Lose the first OP_END on the air, as a lossy relay would.
+  bool loseFirstEnd = false;
+
+  /// Lose this many initial OP_END transmissions instead.
+  int endsToLose = 0;
+  int endsSeen = 0;
+
+  /// Selective acks, as the firmware's `OTA_SACK_DEPTH`: 0 drops every op
+  /// past a gap (a node without `otaFeatSack`); above 0 the node holds ops up
+  /// to this many seqs ahead and answers `OP_ASK_SACK`.
+  int sackDepth = 0;
+  final _held = <int, Uint8List>{};
+  int asksSack = 0;
+
   bool get stagingArmed =>
       state == FakeNodeState.staging || state == FakeNodeState.ready;
   int get nextExpected => _expect & 0xFFFF;
@@ -58,8 +76,138 @@ class FakeOtaNode {
 
   final _lzParts = <int>[];
   int _lzOrig = 0;
+  final _streamParts = <int>[];
+  int _streamOrig = 0;
+  int _streamCompTotal = 0;
+
+  /// Apply one inflated stream block's tokens to the staged slot, mirroring
+  /// the firmware's token loop. False on any malformed token.
+  bool _applyStreamTokens(List<int> plain) {
+    int u16(int at) => plain[at] | (plain[at + 1] << 8);
+    int u32(int at) =>
+        plain[at] |
+        (plain[at + 1] << 8) |
+        (plain[at + 2] << 16) |
+        (plain[at + 3] << 24);
+    void copyFromBase(int off, int len) {
+      _slot.setRange(_written, _written + len, running.sublist(off, off + len));
+      _written += len;
+    }
+
+    var at = 0;
+    while (at < plain.length) {
+      final tok = plain[at];
+      if (tok == 0xFF) {
+        if (plain.length - at < 7) return false;
+        final off = u32(at + 1);
+        final len = u16(at + 5);
+        if (off + len > running.length || _written + len > _size) {
+          return false;
+        }
+        copyFromBase(off, len);
+        at += 7;
+      } else if (tok == 0xFE) {
+        if (plain.length - at < 8) return false;
+        final off = u32(at + 1);
+        final tlen = u16(at + 5);
+        final rc = plain[at + 7];
+        if (off + tlen > running.length || _written + tlen > _size) {
+          return false;
+        }
+        // Validate runs before writing any of the token.
+        var rat = at + 8;
+        var prevEnd = 0;
+        final runs = <(int, int)>[];
+        for (var r = 0; r < rc; r++) {
+          if (plain.length - rat < 4) return false;
+          final pos = u16(rat);
+          final len = u16(rat + 2);
+          if (len == 0 ||
+              pos < prevEnd ||
+              pos + len > tlen ||
+              plain.length - rat < 4 + len) {
+            return false;
+          }
+          runs.add((pos, len));
+          prevEnd = pos + len;
+          rat += 4 + len;
+        }
+        var cursor = 0;
+        var rat2 = at + 8;
+        for (final (pos, len) in runs) {
+          if (pos > cursor) copyFromBase(off + cursor, pos - cursor);
+          _slot.setRange(_written, _written + len,
+              plain.sublist(rat2 + 4, rat2 + 4 + len));
+          _written += len;
+          cursor = pos + len;
+          rat2 += 4 + len;
+        }
+        if (cursor < tlen) copyFromBase(off + cursor, tlen - cursor);
+        at = rat2;
+      } else if (tok == 0x00) {
+        if (plain.length - at < 3) return false;
+        final len = u16(at + 1);
+        if (len == 0 || plain.length - at < 3 + len || _written + len > _size) {
+          return false;
+        }
+        _slot.setRange(
+            _written, _written + len, plain.sublist(at + 3, at + 3 + len));
+        _written += len;
+        at += 3 + len;
+      } else {
+        return false;
+      }
+    }
+    return true;
+  }
 
   List<Uint8List> handlePacket(Uint8List frame) {
+    final body = unwrapFrame(frame);
+    if (body == null) return const [];
+    final op = body[2];
+    if (op == otaOpAskSack) {
+      if (sackDepth == 0 || !stagingArmed || body.length != 3) return const [];
+      asksSack++;
+      _expect = _expect + commitPerAsk > _received
+          ? _received
+          : _expect + commitPerAsk;
+      var held = 0;
+      for (var i = 0; i < sackDepth && i < 32; i++) {
+        if (_held.containsKey(_expect + 1 + i)) held |= 1 << i;
+      }
+      return [
+        buildOp(otaOpSackReport, body: [
+          _expect & 0xFF,
+          (_expect >> 8) & 0xFF,
+          held & 0xFF,
+          (held >> 8) & 0xFF,
+          (held >> 16) & 0xFF,
+          (held >> 24) & 0xFF,
+          sackDepth,
+        ]),
+      ];
+    }
+    if (op == otaOpStart) _held.clear();
+    final stream = op == otaOpCopy ||
+        op == otaOpLiteral ||
+        op == otaOpLiteralZ ||
+        op == otaOpStreamChunk ||
+        op == otaOpEnd;
+    if (sackDepth > 0 && stream && stagingArmed && body.length >= 5) {
+      final ahead = (body[3] | (body[4] << 8)) - _received;
+      if (ahead >= 1 && ahead <= sackDepth) {
+        _held[_received + ahead] = frame;
+        return const [];
+      }
+    }
+    final out = [..._handleInOrder(frame)];
+    while (stagingArmed && _held.containsKey(_received)) {
+      out.addAll(_handleInOrder(_held.remove(_received)!));
+    }
+    return out;
+  }
+
+  List<Uint8List> _handleInOrder(Uint8List frame) {
     final body = unwrapFrame(frame);
     if (body == null) {
       return const [];
@@ -176,10 +324,43 @@ class FakeOtaNode {
       return const [];
     }
 
+    if (op == otaOpStreamChunk) {
+      final orig = body[5] | (body[6] << 8) | (body[7] << 16) | (body[8] << 24);
+      final compTotal = body[9] | (body[10] << 8);
+      final flags = body[11];
+      if ((flags & otaLzStart) != 0) {
+        _streamParts.clear();
+        _streamOrig = orig;
+        _streamCompTotal = compTotal;
+      }
+      _streamParts.addAll(body.sublist(12));
+      _received++;
+      if ((flags & otaLzEnd) != 0) {
+        if (_streamParts.length != _streamCompTotal) {
+          err = 9;
+          state = FakeNodeState.error;
+          return const [];
+        }
+        final plain = ZLibCodec(raw: true).decode(_streamParts);
+        if (plain.length != _streamOrig || !_applyStreamTokens(plain)) {
+          err = 9;
+          state = FakeNodeState.error;
+          return const [];
+        }
+        _streamParts.clear();
+      }
+      return const [];
+    }
+
     if (op == otaOpEnd) {
+      endsSeen++;
+      if (endsSeen <= endsToLose || (loseFirstEnd && endsSeen == 1)) {
+        return const [];
+      }
       final digest = sha256.convert(stagedImage).bytes;
       if (_bytesEqual(digest, _expectedSha)) {
         state = FakeNodeState.ready;
+        if (legacyEnd) return const [];
         // The firmware advances next_expected after every op that did not
         // error, OP_END included (`if (_state != State::Error) _expect++;`).
         // OP_END is not one of the ops the app counts, so the watermark ends
@@ -310,6 +491,8 @@ class _Harness {
     Duration askTimeout = const Duration(milliseconds: 200),
     void Function(String)? onLog,
     RouteTimingPolicy? timing,
+    bool selectiveAck = false,
+    List<DeltaOp>? customOps,
   }) {
     node.arm(
       size: target.length,
@@ -328,7 +511,7 @@ class _Harness {
         }
       }
     };
-    final ops = computeDelta(base, target).ops;
+    final ops = customOps ?? computeDelta(base, target).ops;
     return OtaTransfer(
       link: link,
       contact: targetContact,
@@ -347,6 +530,7 @@ class _Harness {
       adaptivePacing: adaptivePacing,
       onLog: onLog,
       timing: timing,
+      selectiveAck: selectiveAck,
     );
   }
 }
@@ -355,6 +539,33 @@ int _seqOf(Uint8List frame) => frame[3] | (frame[4] << 8);
 
 Uint8List _patternImage(int length) =>
     Uint8List.fromList(List<int>.generate(length, (i) => (i * 31 + 7) & 0xFF));
+
+/// Tokenize COPY/LITERAL ops the way the app's stream planner does, for
+/// building stream-block fixtures.
+Uint8List _tokenizeForTest(List<DeltaOp> ops) {
+  final b = BytesBuilder();
+  void u16(int v) => b.add([v & 0xFF, (v >> 8) & 0xFF]);
+  void u32(int v) =>
+      b.add([v & 0xFF, (v >> 8) & 0xFF, (v >> 16) & 0xFF, (v >> 24) & 0xFF]);
+  for (final op in ops) {
+    switch (op) {
+      case CopyOp(:final baseOffset, :final length):
+        b.addByte(0xFF);
+        u32(baseOffset);
+        u16(length);
+      case LiteralOp(:final data):
+        b.addByte(0x00);
+        u16(data.length);
+        b.add(data);
+      default:
+        throw StateError('unexpected op in fixture: $op');
+    }
+  }
+  return b.takeBytes();
+}
+
+StreamBlockOp _streamBlockForTest(Uint8List plain) => StreamBlockOp(
+    Uint8List.fromList(ZLibCodec(raw: true).encode(plain)), plain.length);
 
 void main() {
   final random = Random(0xC0FFEE);
@@ -481,6 +692,211 @@ void main() {
     expect(harness.node.state, FakeNodeState.ready);
     expect(harness.node.stagedImage, target);
     expect(result.retries, greaterThan(0));
+  });
+
+  group('selective acks', () {
+    Future<(TransferResult, _Harness)> lossy(
+        {required bool sack, int window = 12, int drop = 30}) async {
+      final harness = _Harness();
+      final base = Uint8List.fromList(
+          List<int>.generate(8192, (i) => (i * 13 + 5) & 0xFF));
+      final target = _mutate(base, Random(0x5AC4));
+      harness.wire(base: base, target: target, dropPercent: drop);
+      harness.node.sackDepth = sack ? 16 : 0;
+      final transfer = harness.makeTransfer(
+          target: target, base: base, windowSize: window, selectiveAck: sack);
+      final result = await transfer.run();
+      expect(harness.node.state, FakeNodeState.ready);
+      expect(harness.node.stagedImage, target);
+      return (result, harness);
+    }
+
+    test('a lossy route finishes with selective acks', () async {
+      final (gbn, _) = await lossy(sack: false);
+      final (result, harness) = await lossy(sack: true);
+      expect(harness.node.asksSack, greaterThan(0));
+      expect(harness.node.asks, 0, reason: 'only OP_ASK_SACK is sent');
+      expect(result.duplicateOps, greaterThan(0));
+      expect(result.duplicateOps, lessThan(gbn.duplicateOps),
+          reason: 'sack ${result.duplicateOps} vs go-back-N '
+              '${gbn.duplicateOps} at 30% loss, window 12');
+    });
+
+    test('re-sends far less than go-back-N over the same loss', () async {
+      // 20% and a window of 8: at the 30% the other cases use, go-back-N
+      // with a window of 12 runs out of resend rounds and never finishes.
+      final (gbn, _) = await lossy(sack: false, window: 8, drop: 20);
+      final (sack, _) = await lossy(sack: true, window: 8, drop: 20);
+      // Same frames, same loss pattern: go-back-N re-sends the rest of the
+      // window behind every loss, selective acks only the losses.
+      expect(sack.duplicateOps, lessThan(gbn.duplicateOps ~/ 2),
+          reason: 'sack ${sack.duplicateOps} vs go-back-N ${gbn.duplicateOps}');
+    });
+
+    test('the window is capped at the reported hold depth', () async {
+      final harness = _Harness();
+      final base = Uint8List.fromList(
+          List<int>.generate(8192, (i) => (i * 13 + 5) & 0xFF));
+      final target = _mutate(base, Random(0x5AC4));
+      harness.wire(base: base, target: target);
+      harness.node.sackDepth = 8;
+      final transfer = harness.makeTransfer(
+          target: target, base: base, windowSize: 14, selectiveAck: true);
+      final windows = <int?>[];
+      await transfer.run(onProgress: (p) => windows.add(p.effectiveWindowSize));
+      expect(harness.node.state, FakeNodeState.ready);
+      // The first progress after a selective report already shows the cap.
+      expect(windows.whereType<int>().first, lessThanOrEqualTo(8));
+    });
+
+    test('without the feature the node never answers, so it fails', () async {
+      final harness = _Harness();
+      final base =
+          Uint8List.fromList(List<int>.generate(4096, (i) => i & 0xFF));
+      final target = _mutate(base, Random(7));
+      harness.wire(base: base, target: target);
+      // sackDepth stays 0: a node without otaFeatSack drops OP_ASK_SACK.
+      final transfer =
+          harness.makeTransfer(target: target, base: base, selectiveAck: true);
+      await expectLater(transfer.run(), throwsA(isA<OtaTransferException>()));
+    });
+  });
+
+  group('the final window', () {
+    Future<(OtaTransfer, _Harness)> setUp({required bool sack}) async {
+      final harness = _Harness();
+      final base =
+          Uint8List.fromList(List<int>.generate(4096, (i) => (i * 7) & 0xFF));
+      final target = _mutate(base, Random(11), edits: 20);
+      harness.wire(base: base, target: target);
+      harness.node.sackDepth = sack ? 16 : 0;
+      return (
+        harness.makeTransfer(target: target, base: base, selectiveAck: sack),
+        harness
+      );
+    }
+
+    // Older firmware never advances past OP_END. Waiting for it to would
+    // re-send OP_END until the rounds ran out and fail a staged, verified
+    // image.
+    test('a node from before v1.18.0-dev.8 still finishes', () async {
+      final (transfer, harness) = await setUp(sack: false);
+      harness.node.legacyEnd = true;
+      await transfer.run();
+      expect(harness.node.state, FakeNodeState.ready);
+    });
+
+    // Current firmware without selective acks: a lost OP_END is re-sent too,
+    // rather than the transfer ending with nothing verified.
+    test('without selective acks a lost OP_END is still re-sent', () async {
+      final (transfer, harness) = await setUp(sack: false);
+      harness.node.loseFirstEnd = true;
+      await transfer.run();
+      expect(harness.node.endsSeen, greaterThan(1));
+      expect(harness.node.state, FakeNodeState.ready);
+    });
+
+    // The legacy-firmware allowance must not fire after a couple of
+    // losses: a current node that loses its first three OP_ENDs still
+    // has to reach ready, not be reported finished while staging.
+    test('repeatedly lost OP_END is not mistaken for legacy firmware',
+        () async {
+      final (transfer, harness) = await setUp(sack: false);
+      harness.node.endsToLose = 3;
+      await transfer.run();
+      expect(harness.node.endsSeen, 4);
+      expect(harness.node.state, FakeNodeState.ready);
+    });
+
+    // A node with selective acks is newer, and one still waiting for OP_END
+    // after the last window has not finished: the lost OP_END is re-sent.
+    test('with selective acks a lost OP_END is re-sent', () async {
+      final (transfer, harness) = await setUp(sack: true);
+      harness.node.loseFirstEnd = true;
+      await transfer.run();
+      expect(harness.node.endsSeen, greaterThan(1));
+      expect(harness.node.state, FakeNodeState.ready);
+    });
+  });
+
+  group('stream blocks', () {
+    test('a stream block stages the exact image', () async {
+      final harness = _Harness();
+      final base = _patternImage(4096);
+      final target = _mutate(base, Random(11), edits: 20);
+      harness.wire(base: base, target: target);
+      final plain = _tokenizeForTest(computeDelta(base, target).ops);
+      expect(plain.length, lessThanOrEqualTo(otaStreamBlockMax));
+      final transfer = harness.makeTransfer(
+        target: target,
+        base: base,
+        customOps: [_streamBlockForTest(plain)],
+      );
+      await transfer.run();
+      expect(harness.node.state, FakeNodeState.ready);
+      expect(harness.node.stagedImage, target);
+    });
+
+    test('PATCH tokens overlay runs on the base slice', () async {
+      final harness = _Harness();
+      final base = _patternImage(4096);
+      final target = Uint8List.fromList(base);
+      target[1010] = 1;
+      target[1011] = 2;
+      target[1050] = 9;
+      harness.wire(base: base, target: target);
+      final b = BytesBuilder();
+      void u16(int v) => b.add([v & 0xFF, (v >> 8) & 0xFF]);
+      void u32(int v) => b
+          .add([v & 0xFF, (v >> 8) & 0xFF, (v >> 16) & 0xFF, (v >> 24) & 0xFF]);
+      // COPY 0..1000, PATCH base1000 len100 with runs {10:[1,2], 50:[9]},
+      // COPY 1100..4096 (two tokens, one block if it fits: plain token
+      // bytes are small even though the image is 4 KiB).
+      b.addByte(0xFF);
+      u32(0);
+      u16(1000);
+      b.addByte(0xFE);
+      u32(1000);
+      u16(100);
+      b.addByte(2);
+      u16(10);
+      u16(2);
+      b.add([1, 2]);
+      u16(50);
+      u16(1);
+      b.add([9]);
+      b.addByte(0xFF);
+      u32(1100);
+      u16(2996);
+      final plain = b.takeBytes();
+      final transfer = harness.makeTransfer(
+        target: target,
+        base: base,
+        customOps: [_streamBlockForTest(plain)],
+      );
+      await transfer.run();
+      expect(harness.node.state, FakeNodeState.ready);
+      expect(harness.node.stagedImage, target);
+    });
+
+    test('stream blocks survive loss with selective acks', () async {
+      final harness = _Harness();
+      final base = _patternImage(4096);
+      final target = _mutate(base, Random(23), edits: 40);
+      harness.wire(base: base, target: target, dropPercent: 20);
+      harness.node.sackDepth = 16;
+      final plain = _tokenizeForTest(computeDelta(base, target).ops);
+      final transfer = harness.makeTransfer(
+        target: target,
+        base: base,
+        windowSize: 8,
+        selectiveAck: true,
+        customOps: [_streamBlockForTest(plain)],
+      );
+      await transfer.run();
+      expect(harness.node.state, FakeNodeState.ready);
+      expect(harness.node.stagedImage, target);
+    });
   });
 
   test('wrong arm token: node stays idle and the transfer fails', () async {
@@ -894,6 +1310,32 @@ void main() {
     expect(result.uniqueOps, transfer.wireOps.frames.length);
     expect(result.uniqueLiteralBytes, transfer.wireOps.uniqueLiteralBytes);
     expect(result.uniqueLiteralBytes, greaterThan(0));
+  });
+
+  test('a lost OP_START is sent again instead of losing contact', () async {
+    final harness = _Harness();
+    final target = Uint8List.fromList(
+        List<int>.generate(4096, (i) => (i * 31 + 7) & 0xFF));
+    harness.wire(base: Uint8List(0), target: target);
+    // The first send is the START: lose it, and the node stays idle and
+    // answers no ask until a START arrives.
+    harness.link.dropPredicate = (n) => n == 1;
+    final transfer = harness.makeTransfer(target: target, base: Uint8List(0));
+    final result = await transfer.run();
+    expect(harness.node.state, FakeNodeState.ready);
+    expect(harness.node.stagedImage, target);
+    expect(result.duplicateOps, greaterThan(0));
+  });
+
+  test('a START is not repeated once the node has answered', () async {
+    final harness = _Harness();
+    final target = Uint8List.fromList(
+        List<int>.generate(4096, (i) => (i * 31 + 7) & 0xFF));
+    harness.wire(base: Uint8List(0), target: target);
+    final transfer = harness.makeTransfer(target: target, base: Uint8List(0));
+    final result = await transfer.run();
+    expect(harness.node.state, FakeNodeState.ready);
+    expect(result.duplicateOps, 0);
   });
 
   test('a dropped link resumes from the node next_expected', () async {
@@ -1535,6 +1977,72 @@ void main() {
         reason: 'a flooded transfer opens small: the path length is unknown');
   });
 
+  test('per-size spacing prices frames by their own airtime', () {
+    final target = _patternImage(4096);
+    final harness = _Harness();
+    harness.wire(base: Uint8List(0), target: target);
+    final timing = RouteTimingPolicy(
+      radioParams: const RadioParams(
+        frequencyHz: 926000000,
+        bandwidthHz: 62500,
+        spreadingFactor: 8,
+        codingRate: 5,
+      ),
+      hops: 1,
+      dutyCycle: 0.1,
+    );
+    final transfer = harness.makeTransfer(
+      target: target,
+      base: Uint8List(0),
+      timing: timing,
+      opSpacing: timing.opSpacing(payloadBytes: otaMaxPayload),
+    );
+    final ask = transfer.spacingAfterFrame(buildAsk());
+    final copy = transfer
+        .spacingAfterFrame(buildCopy(seq: 1, baseOffset: 0, length: 64));
+    final literal = transfer
+        .spacingAfterFrame(buildLiteralChunk(seq: 2, data: Uint8List(132)));
+    // UK 10% duty floors: ASK raw23 ~2.1s, COPY raw39 ~2.9s, literal
+    // raw167 ~9.6s. The old uniform spacing charged all three 10.5s.
+    expect(ask, lessThan(copy));
+    expect(copy, lessThan(literal));
+    expect(copy.inMilliseconds, inInclusiveRange(2500, 3400));
+    expect(literal.inMilliseconds, greaterThan(9000));
+    expect(literal.inMilliseconds, lessThan(10500));
+  });
+
+  test('ask timeout rises above the slowest observed report RTT', () async {
+    final target = _patternImage(4096);
+    final harness = _Harness();
+    harness.wire(base: Uint8List(0), target: target);
+    final logs = <String>[];
+    final transfer = harness.makeTransfer(
+      target: target,
+      base: Uint8List(0),
+      askTimeout: const Duration(milliseconds: 120),
+      onLog: logs.add,
+    );
+    // Every node answer lands ~100 ms late: inside the first timeout, but
+    // slow enough that 1.5x the observed RTT must raise the floor.
+    harness.link.binaryRequestHandler = (contact, reqData, tag) async {
+      if (reqData.length < 2 || reqData[0] != reqTypeOta) return;
+      final flen = reqData[1];
+      if (reqData.length < 2 + flen) return;
+      final frame = Uint8List.fromList(reqData.sublist(2, 2 + flen));
+      final responses = harness.node.handlePacket(frame);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      for (final response in responses) {
+        harness.link.simulatePush(binaryResponsePush(contact, tag, response));
+      }
+    };
+    await transfer.run();
+    expect(harness.node.state, FakeNodeState.ready);
+    expect(transfer.effectiveAskTimeout,
+        greaterThan(const Duration(milliseconds: 120)));
+    expect(logs.any((l) => l.contains('ask timeout')), isTrue,
+        reason: 'the raise is logged once, when it first bites');
+  });
+
   test('patient re-asks are neutral: no shrink, no grow, no re-send', () async {
     final harness = _Harness();
     final base = _patternImage(8192);
@@ -1583,7 +2091,10 @@ void main() {
     ];
     expect(gaps[1], greaterThan(gaps[0]),
         reason: 'backoff must grow between failures: $gaps');
-    expect(gaps[2], greaterThan(gaps[1]),
+    // gaps[1] also carries the re-sent START (sent after the second
+    // unanswered ask, before the node has ever answered), so growth is
+    // asserted against gaps[0] again rather than against gaps[1].
+    expect(gaps[2], greaterThan(gaps[0]),
         reason: 'backoff must keep growing (capped): $gaps');
   });
 

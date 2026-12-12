@@ -17,17 +17,30 @@ final constGzip = GZipCodec(level: 9);
 /// that each fit the field.
 const maxCompressedStream = 65535;
 
-/// Whether the node advertises a DEFLATE decompressor. Unknown
-/// capabilities (a lost `OP_STATUS` reply) mean no compression: raw
-/// literals are accepted by every node, while a compressed stream is refused
-/// by a node without an inflater. nRF52 builds advertise no codec by design
-/// (no ROM miniz, and the dictionary does not fit next to the radio).
+/// Whether the node advertises a DEFLATE decompressor, at either window
+/// size. Unknown capabilities (a lost `OP_STATUS` reply) mean no
+/// compression: raw literals are accepted by every node, while a
+/// compressed stream is refused by a node without an inflater. Dual-slot
+/// nRF52 builds advertise only the 4 KiB-window bit (vendored uzlib);
+/// QSPI nRF52 builds advertise no codec and stay on raw literals.
 bool supportsDeflate(OtaNodeStatus? caps) =>
-    caps != null && caps.supportsCodec(otaCodecDeflate);
+    caps != null &&
+    (caps.supportsCodec(otaCodecDeflate) ||
+        caps.supportsCodec(otaCodecDeflate4k));
 
-Uint8List rawDeflate(List<int> bytes) {
+/// The DEFLATE window to encode for this node: 12 (4 KiB) for a node that
+/// advertises only the small-window codec, 15 (32 KiB) otherwise. A node
+/// with the full-window bit keeps the better ratio; anything unknown
+/// never gets a compressed stream, so the default is unreachable there.
+int deflateWindowBits(OtaNodeStatus? caps) =>
+    caps != null && caps.supportsCodec(otaCodecDeflate4k) ? 12 : 15;
+
+Uint8List rawDeflate(List<int> bytes, {int windowBits = 15}) {
   if (bytes.isEmpty) return Uint8List(0);
-  final gz = constGzip.encode(bytes);
+  final codec = windowBits == 15
+      ? constGzip
+      : GZipCodec(level: 9, windowBits: windowBits);
+  final gz = codec.encode(bytes);
   assert(gz.length > _gzipHeader + _gzipTrailer);
   assert(gz[0] == 0x1F && gz[1] == 0x8B && gz[3] == 0);
   return Uint8List.fromList(gz.sublist(_gzipHeader, gz.length - _gzipTrailer));
@@ -36,7 +49,8 @@ Uint8List rawDeflate(List<int> bytes) {
 /// Replace consecutive [LiteralOp]s with one [CompressedLiteralOp] when that
 /// actually saves bytes. COPY ops are left alone — they already reuse bytes
 /// from the node's running image and compressing them would only add cost.
-List<DeltaOp> compressLiteralRuns(List<DeltaOp> ops, {int minRun = 2048}) {
+List<DeltaOp> compressLiteralRuns(List<DeltaOp> ops,
+    {int minRun = 2048, int windowBits = 15}) {
   final out = <DeltaOp>[];
   var run = <Uint8List>[];
   var runLength = 0;
@@ -65,7 +79,7 @@ List<DeltaOp> compressLiteralRuns(List<DeltaOp> ops, {int minRun = 2048}) {
           ? flat.length
           : at + maxCompressedStream;
       final piece = Uint8List.sublistView(flat, at, end);
-      final compressed = rawDeflate(piece);
+      final compressed = rawDeflate(piece, windowBits: windowBits);
       // The wire needs a 7-byte header per stream plus framing; don't pay for
       // a compressed stream that is not clearly smaller.
       if (compressed.length + 16 < piece.length) {

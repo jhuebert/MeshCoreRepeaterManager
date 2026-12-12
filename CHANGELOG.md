@@ -6,6 +6,37 @@ All notable changes to MeshCoreRepeaterManager are documented here. The format f
 
 ## [Unreleased]
 
+### Fixed
+
+- **A lost transfer start no longer strands the update.** If the first
+  packet of a transfer is lost, the repeater stays idle and answers
+  nothing. The app now sends the start again after a couple of unanswered
+  checks; a repeater that is already staging ignores the repeat.
+- **Stopping works during local delta planning too.** Pressing Stop while
+  the app is finding or verifying the on-device copy of the repeater's
+  firmware now cancels the update before anything is staged, instead of
+  being ignored until the transfer started.
+- **A repeatedly lost final packet no longer ends a transfer early.**
+  If the last packet of an update was lost a few times in a row, the app
+  could mistake the repeater for very old firmware and finish without
+  it. It now retries the final packet for the full resend budget before
+  drawing that conclusion.
+
+### Added
+
+- **Compressed transfers to nRF52 repeaters on the matching firmware.**
+  Dual-slot nRF52 repeaters running the updated firmware can inflate
+  compressed update data (small-window DEFLATE), so their updates run
+  shorter. Repeaters on older firmware, and QSPI models, are unchanged
+  and still take raw updates; nothing to choose or configure.
+- **Local delta planning when the running image is on hand.** When the app
+  holds the exact firmware the repeater is running (same SHA-256, from the
+  firmware library or a one-time download), it plans the update on the
+  device and skips the long on-air comparison against the repeater's flash.
+  Anything else (offline with nothing saved, a custom build, a hash
+  mismatch) falls back to the repeater comparison exactly as before. No new
+  screens and no choices: the transfer log says which path ran.
+
 ## [1.4.0] - 2026-12-09
 
 later

@@ -237,5 +237,34 @@ void main() {
       // going negative.
       expect(otaLiteralChunkForBinaryReq(frameLimit: 40), 1);
     });
+
+    test('transfer chunk sits on the cipher padding boundary', () {
+      // 129 data bytes: plaintext 6 + frame(7 + 2 + 129) = 144, exactly a
+      // 16-byte block. 132 would pad to 160: one whole block more on air
+      // for three more data bytes.
+      expect(otaLiteralChunkForTransfer(), 129);
+      expect(otaRawPacketBytes(7 + 2 + 129), 150);
+      expect(otaRawPacketBytes(7 + 2 + 132), 166);
+      expect(otaRawPacketBytes(7 + 2 + 129, pathBytes: 1), 151);
+      expect(otaRawPacketBytes(7 + 2 + 132, pathBytes: 1), 167);
+      // A smaller companion frame still caps below the boundary optimum.
+      expect(otaLiteralChunkForTransfer(frameLimit: 100),
+          otaLiteralChunkForBinaryReq(frameLimit: 100));
+      // The node's advertised max_literal caps below the optimum; an
+      // absent or absurd advertisement is ignored, never trusted.
+      expect(otaLiteralChunkForTransfer(maxLiteral: 100), 100);
+      expect(otaLiteralChunkForTransfer(maxLiteral: 200), 129);
+      expect(otaLiteralChunkForTransfer(maxLiteral: 0), 129);
+      expect(otaLiteralChunkForTransfer(maxLiteral: 5), 129);
+    });
+
+    test('COPY and ASK frames price at their real on-air sizes', () {
+      // COPY frame is 13 bytes: plaintext 19 pads to 32, raw 38 (+path).
+      expect(otaRawPacketBytes(13), 38);
+      expect(otaRawPacketBytes(13, pathBytes: 1), 39);
+      // ASK frame is 5 bytes: plaintext 11 pads to 16, raw 22 (+path).
+      expect(otaRawPacketBytes(5), 22);
+      expect(otaRawPacketBytes(5, pathBytes: 3), 25);
+    });
   });
 }

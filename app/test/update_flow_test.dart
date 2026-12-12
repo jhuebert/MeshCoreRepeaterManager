@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -87,6 +88,15 @@ class _FakeCompanion {
   /// Test seam: drop OP_INFO requests silently (pre-handshake firmware).
   bool infoSilent = false;
 
+  /// Test seam: drop OP_BLOCK_HASH requests silently (a node without the
+  /// block-hash ops; Tier 1 must not need them).
+  bool blockHashSilent = false;
+
+  /// Test seam: hold OP_INFO replies until completed, and count gated
+  /// requests (stop-during-Tier-1 test freezes the freshness check here).
+  Completer<void>? infoGate;
+  int gatedInfoRequests = 0;
+
   /// Test seam: override the slot size the fake node reports in OP_INFO
   /// (0x200000 is the default); 0 models a node with no OTA slot.
   int infoSlotSize = 0x200000;
@@ -112,6 +122,22 @@ class _FakeCompanion {
 
   /// Test seam: advertise the new capability API and answer its ops.
   bool advertiseNewOps = false;
+
+  /// Test seam: advertise OTA_FEAT_STREAM and apply stream blocks.
+  bool advertiseStream = false;
+  final _streamParts = <int>[];
+  int _streamOrig = 0;
+  final _lzParts = <int>[];
+  int _lzOrig = 0;
+
+  /// Test seam: the codecs byte `ota status` advertises. Defaults to the
+  /// pre-LZ124 ESP32 profile (plain DEFLATE only).
+  int statusCodecs = otaCodecDeflate;
+
+  /// Op counters for compat assertions (which encodings the app chose).
+  int streamChunks = 0;
+  int literalZChunks = 0;
+  int maxLiteralZData = 0;
   bool pingSilent = false;
   int _sessionId = 0; // minted at OP_START, like the firmware
 
@@ -416,6 +442,10 @@ class _FakeCompanion {
     final flen = reqData[1];
     if (reqData.length < 2 + flen) return;
     final frame = Uint8List.fromList(reqData.sublist(2, 2 + flen));
+    if (infoGate != null && frame.length >= 3 && frame[2] == otaOpInfo) {
+      gatedInfoRequests++;
+      await infoGate!.future;
+    }
     for (final response in _handleOtaFrame(frame)) {
       link.simulatePush(Uint8List.fromList([
         pushCodeBinaryResponse,
@@ -446,11 +476,92 @@ class _FakeCompanion {
           otaFeatApply |
           (advertiseNewOps
               ? otaFeatStagedHash | otaFeatStatus | otaFeatPing
-              : 0)),
+              : 0) |
+          (advertiseStream ? otaFeatStream : 0)),
       ..._padded32(utf8.encode(_nodeVersion)),
       ...sha,
     ];
     return buildOp(otaOpInfoReport, body: body);
+  }
+
+  /// Apply one inflated stream block's tokens, mirroring the firmware.
+  bool _applyStreamTokens(List<int> plain) {
+    int u16(int at) => plain[at] | (plain[at + 1] << 8);
+    int u32(int at) =>
+        plain[at] |
+        (plain[at + 1] << 8) |
+        (plain[at + 2] << 16) |
+        (plain[at + 3] << 24);
+    void copyFromBase(int off, int len) {
+      _staging!
+          .setRange(_written, _written + len, _running.sublist(off, off + len));
+      _written += len;
+    }
+
+    var at = 0;
+    while (at < plain.length) {
+      final tok = plain[at];
+      if (tok == 0xFF) {
+        if (plain.length - at < 7) return false;
+        final off = u32(at + 1);
+        final len = u16(at + 5);
+        if (off + len > _running.length || _written + len > _size) {
+          return false;
+        }
+        copyFromBase(off, len);
+        at += 7;
+      } else if (tok == 0xFE) {
+        if (plain.length - at < 8) return false;
+        final off = u32(at + 1);
+        final tlen = u16(at + 5);
+        final rc = plain[at + 7];
+        if (off + tlen > _running.length || _written + tlen > _size) {
+          return false;
+        }
+        var rat = at + 8;
+        var prevEnd = 0;
+        final runs = <(int, int)>[];
+        for (var r = 0; r < rc; r++) {
+          if (plain.length - rat < 4) return false;
+          final pos = u16(rat);
+          final len = u16(rat + 2);
+          if (len == 0 ||
+              pos < prevEnd ||
+              pos + len > tlen ||
+              plain.length - rat < 4 + len) {
+            return false;
+          }
+          runs.add((pos, len));
+          prevEnd = pos + len;
+          rat += 4 + len;
+        }
+        var cursor = 0;
+        var rat2 = at + 8;
+        for (final (pos, len) in runs) {
+          if (pos > cursor) copyFromBase(off + cursor, pos - cursor);
+          _staging!.setRange(_written, _written + len,
+              plain.sublist(rat2 + 4, rat2 + 4 + len));
+          _written += len;
+          cursor = pos + len;
+          rat2 += 4 + len;
+        }
+        if (cursor < tlen) copyFromBase(off + cursor, tlen - cursor);
+        at = rat2;
+      } else if (tok == 0x00) {
+        if (plain.length - at < 3) return false;
+        final len = u16(at + 1);
+        if (len == 0 || plain.length - at < 3 + len || _written + len > _size) {
+          return false;
+        }
+        _staging!.setRange(
+            _written, _written + len, plain.sublist(at + 3, at + 3 + len));
+        _written += len;
+        at += 3 + len;
+      } else {
+        return false;
+      }
+    }
+    return true;
   }
 
   Uint8List _handleStatusRequest() {
@@ -463,7 +574,8 @@ class _FakeCompanion {
           otaFeatApply |
           otaFeatStagedHash |
           otaFeatStatus |
-          otaFeatPing),
+          otaFeatPing |
+          (advertiseStream ? otaFeatStream : 0)),
       ..._padded32(utf8.encode(_nodeVersion)),
       ...Uint8List(32),
       ..._le32(_sessionId), // zero until OP_START
@@ -472,7 +584,7 @@ class _FakeCompanion {
       ..._le32(_size),
       ..._le32(_written),
       ..._le16(_expect),
-      otaCodecDeflate,
+      statusCodecs,
       0,
       0, // no extension TLVs
     ];
@@ -529,6 +641,21 @@ class _FakeCompanion {
     if (op == otaOpPing) {
       if (pingSilent) return const [];
       return [buildOp(otaOpPingReport, body: body.sublist(3))];
+    }
+    if (op == otaOpBlockHash) {
+      if (blockHashSilent) return const [];
+      // Metadata query only (count=0), for the Tier 0 comparison's first
+      // exchange. Range queries are not implemented by this fake.
+      final req = body.sublist(3);
+      if (req.isEmpty || req[0] != 0) return const [];
+      final out = <int>[
+        ..._le32(_running.length),
+        0, // count: metadata
+        0, // segCount
+        ...List<int>.filled(48, 0),
+        ...sha256.convert(_running).bytes,
+      ];
+      return [buildOp(otaOpBlockHashReport, body: out)];
     }
     if (op == otaOpStagedHash) {
       final report = _handleStagedHash(body.sublist(3));
@@ -598,12 +725,65 @@ class _FakeCompanion {
       _expect++;
       return const [];
     }
+    if (op == otaOpLiteralZ) {
+      final orig = body[5] | (body[6] << 8) | (body[7] << 16) | (body[8] << 24);
+      final flags = body[11];
+      final data = body.sublist(12);
+      literalZChunks++;
+      if (data.length > maxLiteralZData) maxLiteralZData = data.length;
+      if ((flags & otaLzStart) != 0) {
+        _lzParts.clear();
+        _lzOrig = orig;
+      }
+      _lzParts.addAll(data);
+      _expect++;
+      if ((flags & otaLzEnd) != 0) {
+        final plain = ZLibCodec(raw: true).decode(_lzParts);
+        _lzParts.clear();
+        if (plain.length != _lzOrig || _written + plain.length > _size) {
+          _error = 9;
+          _written = 0;
+          _expect = 1;
+        } else {
+          _staging!.setRange(_written, _written + plain.length, plain);
+          _written += plain.length;
+        }
+      }
+      return const [];
+    }
+    if (op == otaOpStreamChunk) {
+      streamChunks++;
+      final orig = body[5] | (body[6] << 8) | (body[7] << 16) | (body[8] << 24);
+      final flags = body[11];
+      if ((flags & otaLzStart) != 0) {
+        _streamParts.clear();
+        _streamOrig = orig;
+      }
+      _streamParts.addAll(body.sublist(12));
+      _expect++;
+      if ((flags & otaLzEnd) != 0) {
+        final plain = ZLibCodec(raw: true).decode(_streamParts);
+        _streamParts.clear();
+        if (plain.length != _streamOrig || !_applyStreamTokens(plain)) {
+          _error = 9;
+          _written = 0;
+          _expect = 1;
+        }
+      }
+      return const [];
+    }
     if (op == otaOpEnd) {
       if (_staging == null) return const [];
       final digest = sha256.convert(_staging!.sublist(0, _written)).bytes;
       _ready = _bytesEqual(digest, _expectedSha);
       if (!_ready) {
         _error = 4;
+        // Like the firmware's abortStaging: the write offset and watermark
+        // reset. (The real node also goes silent on asks in Error; this
+        // fake keeps answering so tests terminate on the resend-rounds
+        // limit instead of the ask timeout.)
+        _written = 0;
+        _expect = 1;
       } else {
         // The firmware advances the watermark after OP_END too
         // (`if (_state != State::Error) _expect++;`).
@@ -1535,6 +1715,209 @@ void main() {
     expect(await app.verifyStagedPrefix(fake.target, image.length + 1),
         contains('could not be checked'));
     await dir.delete(recursive: true);
+  });
+
+  group('Tier 1 local oracle', () {
+    Future<({AppState app, Directory dir, Uint8List image})> tier1App({
+      required bool withBase,
+      bool swapRunningAfterProbe = false,
+    }) async {
+      const env = 'Xiao_S3_WIO_repeater';
+      final base = _FakeCompanion._pattern(0x33, 4096);
+      final image = Uint8List.fromList(base);
+      image[10] ^= 0xFF;
+      image[2000] = 0x42;
+      fake.setRunningForTest(base);
+      // advertiseNewOps stays false: no OP_STATUS, so no codec is assumed
+      // and the planned ops go out raw — and no block-hash bit either, so
+      // Tier 0 would refuse to compare at all. Tier 1 must still work:
+      // it verifies the base with a fresh OP_INFO, not OP_BLOCK_HASH.
+      final dir =
+          await Directory.systemTemp.createTemp('tier1_local_oracle_test');
+      final app = AppState();
+      app.resumeStore = ResumeStore(File('${dir.path}/ota_resume.bin'));
+      final lib = FakeLibrary();
+      app.library = lib;
+      app.tcpLinkFactory = (_, __) => fake.link;
+      await app.connectTcp(host: 'unused', port: 0);
+      if (withBase) {
+        lib.addImage(base, env: env, version: 'v1.18.0-r3');
+      }
+      final entry = lib.addImage(image, env: env, version: 'v1.18.0-r4');
+      app.libraryEntries = await lib.list();
+      app.selectTarget(fake.target);
+      await app.probe();
+      await app.selectLibraryEntryForUpdate(entry);
+      if (swapRunningAfterProbe) {
+        // The node was reflashed between sign-in and transfer: the fresh
+        // OP_INFO SHA no longer matches the base planned against.
+        fake.setRunningForTest(_FakeCompanion._pattern(0x99, 4096));
+      }
+      return (app: app, dir: dir, image: image);
+    }
+
+    test('a verified library base plans locally and stages', () async {
+      final (app: app, dir: dir, image: image) = await tier1App(withBase: true);
+      await app.runUpdate(version: 'v1.18.0-r4');
+      expect(app.updatePhase, UpdatePhase.readyToApply);
+      expect(app.diffIsLocalPlan, isTrue);
+      expect(app.remoteDiff!.copyBytes, greaterThan(0));
+      expect(app.log.any((l) => l.contains('local base found')), isTrue);
+      expect(fake.stagedImage, image);
+      await dir.delete(recursive: true);
+    });
+
+    test('a stream-capable node receives stream blocks', () async {
+      final (app: app, dir: dir, image: image) = await tier1App(withBase: true);
+      // tier1App probes before this: re-probe with stream advertised so the
+      // handshake carries the bit (status caps already advertise DEFLATE).
+      fake.advertiseStream = true;
+      fake.advertiseNewOps = true;
+      await app.probe();
+      await app.runUpdate(version: 'v1.18.0-r4');
+      expect(app.updatePhase, UpdatePhase.readyToApply);
+      expect(app.log.any((l) => l.contains('stream encoding:')), isTrue);
+      expect(fake.stagedImage, image);
+      await dir.delete(recursive: true);
+    });
+
+    // Production-firmware profiles: nodes in the field run firmware
+    // without stream/SACK/LZ124 (and QSPI nodes without any codec). The
+    // app must still update all of them on paths their firmware accepts.
+    Future<({AppState app, Directory dir, Uint8List image})> compatApp(
+        int codecs) async {
+      const env = 'Xiao_S3_WIO_repeater';
+      final base = _FakeCompanion._pattern(0x33, 4096);
+      final image = Uint8List.fromList(base);
+      // A 2000-byte semi-compressible replacement: one literal run that
+      // compresses to several wire chunks at any cap.
+      var rngState = 1234;
+      int nextByte() {
+        rngState = (rngState * 1103515245 + 12345) & 0x7FFFFFFF;
+        return 0x41 + ((rngState >> 16) & 7);
+      }
+
+      image.setRange(1000, 3000, List<int>.generate(2000, (_) => nextByte()));
+      fake.setRunningForTest(base);
+      fake.statusCodecs = codecs;
+      fake.advertiseNewOps = true; // STATUS bit, so caps are fetched
+      fake.advertiseStream = false;
+      // Wide preset: pacing stays in milliseconds instead of ~1 s/op,
+      // which the raw profile's packet count would otherwise blow past.
+      await fake.link.setRadioParams(const RadioParams(
+        frequencyHz: 910525000,
+        bandwidthHz: 500000,
+        spreadingFactor: 7,
+        codingRate: 5,
+      ));
+      final dir = await Directory.systemTemp.createTemp('compat_fallback_test');
+      final app = AppState();
+      app.resumeStore = ResumeStore(File('${dir.path}/ota_resume.bin'));
+      final lib = FakeLibrary();
+      app.library = lib;
+      app.tcpLinkFactory = (_, __) => fake.link;
+      await app.connectTcp(host: 'unused', port: 0);
+      lib.addImage(base, env: env, version: 'v1.18.0-r3');
+      final entry = lib.addImage(image, env: env, version: 'v1.18.0-r4');
+      app.libraryEntries = await lib.list();
+      app.selectTarget(fake.target);
+      await app.probe();
+      await app.selectLibraryEntryForUpdate(entry);
+      return (app: app, dir: dir, image: image);
+    }
+
+    test('pre-stream firmware completes on the 120-byte LZ path', () async {
+      final (app: app, dir: dir, image: image) =
+          await compatApp(otaCodecDeflate);
+      await app.runUpdate(version: 'v1.18.0-r4');
+      expect(app.updatePhase, UpdatePhase.readyToApply);
+      expect(fake.stagedImage, image);
+      expect(fake.streamChunks, 0,
+          reason: 'a node without OTA_FEAT_STREAM gets no stream blocks');
+      expect(fake.literalZChunks, greaterThan(1));
+      expect(fake.maxLiteralZData, lessThanOrEqualTo(otaLzMaxData),
+          reason: 'without OTA_CODEC_LZ124 chunks stay at the old cap');
+      await dir.delete(recursive: true);
+    });
+
+    test('small-window firmware completes with 124-byte LZ chunks', () async {
+      final (app: app, dir: dir, image: image) =
+          await compatApp(otaCodecDeflate4k | otaCodecLz124);
+      await app.runUpdate(version: 'v1.18.0-r4');
+      expect(app.updatePhase, UpdatePhase.readyToApply);
+      expect(fake.stagedImage, image);
+      expect(fake.streamChunks, 0);
+      expect(fake.maxLiteralZData, otaLzMaxDataWide,
+          reason: 'the LZ124 bit widens the chunk cap to the boundary');
+      await dir.delete(recursive: true);
+    });
+
+    test('codec-less firmware completes on raw literals', () async {
+      final (app: app, dir: dir, image: image) = await compatApp(0);
+      await app.runUpdate(version: 'v1.18.0-r4');
+      expect(app.updatePhase, UpdatePhase.readyToApply);
+      expect(fake.stagedImage, image);
+      expect(fake.literalZChunks, 0,
+          reason: 'no codec advertised means no compressed chunks');
+      expect(fake.streamChunks, 0);
+      await dir.delete(recursive: true);
+    });
+
+    test('no local base falls back to Tier 0 (and its block-hash refusal)',
+        () async {
+      final (app: app, dir: dir, image: _) = await tier1App(withBase: false);
+      await expectLater(
+        app.runUpdate(version: 'v1.18.0-r4'),
+        throwsA(isA<UpdateFlowException>()),
+      );
+      expect(app.log.any((l) => l.contains('local base not found')), isTrue);
+      await dir.delete(recursive: true);
+    });
+
+    test('a running-image swap after sign-in falls back safely', () async {
+      final (app: app, dir: dir, image: _) =
+          await tier1App(withBase: true, swapRunningAfterProbe: true);
+      await expectLater(
+        app.runUpdate(version: 'v1.18.0-r4'),
+        throwsA(isA<UpdateFlowException>()),
+      );
+      expect(app.log.any((l) => l.contains('no longer matches the repeater')),
+          isTrue);
+      await dir.delete(recursive: true);
+    });
+
+    test('Tier 1 does not need OP_BLOCK_HASH from the node', () async {
+      final (app: app, dir: dir, image: image) = await tier1App(withBase: true);
+      fake.blockHashSilent = true;
+      await app.runUpdate(version: 'v1.18.0-r4');
+      expect(app.updatePhase, UpdatePhase.readyToApply);
+      expect(app.diffIsLocalPlan, isTrue);
+      expect(fake.stagedImage, image);
+      await dir.delete(recursive: true);
+    });
+
+    test('stop during Tier 1 planning cancels before anything stages',
+        () async {
+      final (app: app, dir: dir, image: _) = await tier1App(withBase: true);
+      fake.infoGate = Completer<void>();
+      final running = app.runUpdate(version: 'v1.18.0-r4');
+      // Wait until the Tier 1 freshness OP_INFO is parked at the gate.
+      for (var i = 0; i < 1000 && fake.gatedInfoRequests == 0; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 1));
+      }
+      expect(fake.gatedInfoRequests, greaterThan(0),
+          reason: 'Tier 1 freshness check should be in flight');
+      app.stopComparison();
+      fake.infoGate!.complete();
+      await expectLater(
+        running,
+        throwsA(isA<UpdateComparisonCancelledException>()),
+      );
+      expect(app.updatePhase, UpdatePhase.idle);
+      expect(fake.isStaging, isFalse,
+          reason: 'a stopped comparison must never reach staging');
+      await dir.delete(recursive: true);
+    });
   });
 
   test('staged prefix verification uses firmware-sized hash ranges', () async {

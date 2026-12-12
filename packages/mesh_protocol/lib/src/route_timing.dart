@@ -24,6 +24,7 @@ class RouteTimingPolicy {
     this.safetyFactor = 1.25,
     this.opSpacingFloor = const Duration(milliseconds: 150),
     this.dutyCycle,
+    this.pathHashSize = 1,
   });
 
   /// Radio the exchange runs on (companion preset, or node preset once
@@ -52,6 +53,14 @@ class RouteTimingPolicy {
   /// than `airtime / dutyCycle` per packet builds a queue whose delayed
   /// replies read as timeouts and multiply retries. See [pacingDutyCycle].
   final double? dutyCycle;
+
+  /// Bytes of direct-route path each packet carries (`PATH_HASH_SIZE`):
+  /// 1 in most builds, 3 in others. Only shifts the raw packet size used
+  /// for per-frame spacing; the padding boundary is path-independent.
+  final int pathHashSize;
+
+  /// Path bytes on one packet of this route (0 when flooded or zero-hop).
+  int get pathBytesTotal => flooded ? 0 : pathHashSize * (hops ?? 0);
 
   double? get _effectiveDuty {
     final d = dutyCycle;
@@ -89,6 +98,7 @@ class RouteTimingPolicy {
       radioParams: radioParams,
       hops: PathUtils.getHashCount(contact.outPathLen),
       dutyCycle: dutyCycle,
+      pathHashSize: PathUtils.getHashSize(contact.outPathLen),
     );
   }
 
@@ -97,9 +107,13 @@ class RouteTimingPolicy {
     required RadioParams radioParams,
     required int hops,
     double? dutyCycle,
+    int pathHashSize = 1,
   }) =>
       RouteTimingPolicy(
-          radioParams: radioParams, hops: hops, dutyCycle: dutyCycle);
+          radioParams: radioParams,
+          hops: hops,
+          dutyCycle: dutyCycle,
+          pathHashSize: pathHashSize);
 
   /// LoRa time-on-air for one frame of [payloadBytes] on this radio.
   Duration airtimeFor(int payloadBytes) => Duration(
@@ -176,8 +190,21 @@ class RouteTimingPolicy {
   /// Zero-hop keeps today's rule (one max-packet airtime + 60 ms commit
   /// margin). Each relay hop adds half an airtime, which matches the
   /// companion-queue + node-commit evidence from the bench (1.5x at 1 hop).
-  Duration opSpacing({required int payloadBytes}) {
-    final air = airtimeFor(payloadBytes);
+  Duration opSpacing({required int payloadBytes}) =>
+      spacingForRawBytes(payloadBytes);
+
+  /// Delay after sending one packet whose raw on-air size is [rawBytes].
+  ///
+  /// Priced per packet, not at the 184-byte worst case: a COPY or ASK
+  /// packet is a fraction of a literal's airtime, and at a duty-capped
+  /// preset the old uniform spacing charged every packet the maximum
+  /// packet's slot (10.5 s for a 0.29 s COPY at UK 10%). The duty floor
+  /// is per-packet airtime over the duty budget, so a mixed stream still
+  /// averages exactly the budget; the pipeline term keeps the measured
+  /// 1.5x-per-hop commit margin. With no duty known this reduces to the
+  /// legacy spacing for that packet size.
+  Duration spacingForRawBytes(int rawBytes) {
+    final air = airtimeFor(rawBytes);
     final stride = flooded ? 1 : (hops ?? 1);
     var candidate = air +
         Duration(
