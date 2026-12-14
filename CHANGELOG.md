@@ -6,6 +6,14 @@ All notable changes to MeshCoreRepeaterManager are documented here. The format f
 
 ## [Unreleased]
 
+### Fixed
+
+- **Updates over a private channel or the second preset now work when
+  the repeater is reached through relays on the live mesh.** The app
+  temporarily sets the companion's route to the repeater to zero-hop
+  while the radios are off the live mesh, and puts the saved route
+  back afterwards.
+
 ## [1.5.0] - 2026-12-12
 
 later
