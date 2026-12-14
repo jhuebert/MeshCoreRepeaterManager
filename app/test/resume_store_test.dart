@@ -11,6 +11,7 @@ ResumePlan _plan({
   LoRaPreset? preset,
   String transport = 'tcp',
   String? ble,
+  bool onlineFetch = false,
 }) =>
     ResumePlan(
       createdAt: 1732000000000,
@@ -42,6 +43,7 @@ ResumePlan _plan({
       bleDeviceId: ble,
       nextExpected: 42,
       sessionId: 0x12345678,
+      onlineFetch: onlineFetch,
     );
 
 void main() {
@@ -86,6 +88,7 @@ void main() {
     expect(decoded.bleDeviceId, 'AA:BB:CC:DD:EE:FF');
     expect(decoded.nextExpected, 42);
     expect(decoded.sessionId, 0x12345678);
+    expect(decoded.onlineFetch, isFalse);
     expect(decoded.createdAt, plan.createdAt);
   });
 
@@ -119,6 +122,18 @@ void main() {
     expect(decoded.transportKind, 'ble');
     expect(decoded.bleDeviceId, '11:22:33');
     expect(decoded.targetName, plan.targetName);
+    expect(decoded.version, plan.version);
+  });
+
+  test('an observer download plan round trips with no frames', () {
+    final plan = _plan(frames: const [], onlineFetch: true);
+    final decoded = ResumeStore.decode(ResumeStore.encode(plan));
+
+    expect(decoded, isNotNull);
+    expect(decoded!.onlineFetch, isTrue);
+    expect(decoded.frames, isEmpty);
+    expect(decoded.imageSha256, plan.imageSha256);
+    expect(decoded.imageSize, plan.imageSize);
     expect(decoded.version, plan.version);
   });
 
@@ -220,5 +235,8 @@ void main() {
     final legacy = _plan().toJson();
     legacy['sid'] = null;
     expect(ResumePlan.fromJson(legacy, const [])!.sessionId, 0);
+    // Records saved before observer downloads existed have no fetch flag.
+    final legacyFetch = _plan().toJson()..remove('fetch');
+    expect(ResumePlan.fromJson(legacyFetch, const [])!.onlineFetch, isFalse);
   });
 }

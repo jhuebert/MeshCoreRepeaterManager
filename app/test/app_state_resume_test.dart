@@ -19,13 +19,15 @@ ResumePlan _plan({
   String targetPublicKeyHex = '00',
   int targetId = 1,
   String runningSha256 = '22',
+  bool onlineFetch = false,
+  int imageSize = 1000,
 }) =>
     ResumePlan(
       createdAt: 1,
       targetPublicKeyHex: targetPublicKeyHex,
       targetName: 'XiaoS3',
       imageSha256: imageSha256,
-      imageSize: 1000,
+      imageSize: imageSize,
       version: 'v1.18.0-r4',
       targetId: targetId,
       runningSha256: runningSha256,
@@ -39,6 +41,7 @@ ResumePlan _plan({
       tcpHost: '127.0.0.1',
       tcpPort: 5000,
       bleDeviceId: null,
+      onlineFetch: onlineFetch,
     );
 
 void main() {
@@ -157,6 +160,49 @@ void main() {
     expect(app.manualRoutePath, isEmpty);
   });
 
+  test('an observer download restores its selection without local bytes',
+      () async {
+    final image = Uint8List.fromList(List.filled(64, 3));
+    final sha = sha256.convert(image).toString();
+    app.library = FakeLibrary();
+    app.libraryEntries = const [];
+
+    final problem = await app.restoreResumeSelection(_plan(
+      imageSha256: sha,
+      frameCount: 0,
+      onlineFetch: true,
+      imageSize: 64,
+    ));
+
+    expect(problem, isNull);
+    expect(app.selectedImage, isNull);
+    expect(app.selectedSha256, sha);
+    expect(app.selectedImageSize, 64);
+    expect(app.selectedVersion, 'v1.18.0-r4');
+  });
+
+  test('an observer download applies from the plan when its file is unreadable',
+      () async {
+    final image = Uint8List.fromList(List.filled(64, 3));
+    final sha = sha256.convert(image).toString();
+    final lib = _ThrowingLibrary();
+    lib.addImage(image, env: 'Xiao_S3_WIO_repeater', version: 'v1.18.0-r4');
+    app.library = lib;
+    app.libraryEntries = await lib.list();
+
+    final problem = await app.restoreResumeSelection(_plan(
+      imageSha256: sha,
+      frameCount: 0,
+      onlineFetch: true,
+      imageSize: 64,
+    ));
+
+    expect(problem, isNull);
+    expect(app.selectedImage, isNull);
+    expect(app.selectedSha256, sha);
+    expect(app.imageError, isNull);
+  });
+
   test('a missing saved image is reported instead of guessed', () async {
     app.library = FakeLibrary();
     app.libraryEntries = const [];
@@ -208,6 +254,11 @@ void main() {
   test('resuming without a plan fails fast', () async {
     await expectLater(app.resumeTransfer(), throwsStateError);
   });
+}
+
+class _ThrowingLibrary extends FakeLibrary {
+  @override
+  Future<Uint8List> read(entry) async => throw StateError('unreadable');
 }
 
 class _FakeController extends ResumeController {

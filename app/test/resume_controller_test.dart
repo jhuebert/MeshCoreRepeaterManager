@@ -25,13 +25,17 @@ class _Probe {
   final Uint8List runningSha;
 
   ResumePlan plan(
-          {String? runningShaHex, int frames = 10, int sessionId = 0}) =>
+          {String? runningShaHex,
+          int frames = 10,
+          int sessionId = 0,
+          bool onlineFetch = false,
+          int imageSize = 1000}) =>
       ResumePlan(
         createdAt: 1,
         targetPublicKeyHex: contact('XiaoS3').publicKeyHex,
         targetName: 'XiaoS3',
         imageSha256: 'aa',
-        imageSize: 1000,
+        imageSize: imageSize,
         version: 'v1.18.0-r4',
         targetId: targetIdForEnvironment('Xiao_S3_WIO_repeater_observer'),
         runningSha256: runningShaHex ?? bytesToHex(runningSha),
@@ -46,6 +50,7 @@ class _Probe {
         tcpPort: 5000,
         bleDeviceId: null,
         sessionId: sessionId,
+        onlineFetch: onlineFetch,
       );
 
   ResumeController controller(ResumePlan plan) {
@@ -121,6 +126,36 @@ void main() {
     final decision = await check();
     expect(decision.check, ResumeCheck.readyToApply);
     expect(decision.nextExpected, 10);
+  });
+
+  test('a verified observer download only needs the apply', () async {
+    plan = probe.plan(frames: 0, onlineFetch: true);
+    probe.status = nodeStatus(
+        state: OtaPhase.ready, size: 1000, offset: 1000, shaPrefix: '00');
+    final decision = await check();
+    expect(decision.check, ResumeCheck.readyToApply);
+    expect(decision.nextExpected, 0);
+  });
+
+  test('a still-downloading observer image asks to check again', () async {
+    plan = probe.plan(frames: 0, onlineFetch: true);
+    probe.status = nodeStatus(
+        state: OtaPhase.staging, size: 1000, offset: 600, shaPrefix: '00');
+    probe.next = null; // no op watermark is consulted for a download
+    final decision = await check();
+    expect(decision.check, ResumeCheck.unavailable);
+    expect(decision.problem, contains('still downloading'));
+    expect(decision.nextExpected, isNull);
+    expect(probe.stagedChecked, isFalse);
+  });
+
+  test('an observer plan with unknown size can still apply a ready node',
+      () async {
+    plan = probe.plan(frames: 0, onlineFetch: true, imageSize: 0);
+    probe.status = nodeStatus(
+        state: OtaPhase.ready, size: 1000, offset: 1000, shaPrefix: '00');
+    final decision = await check();
+    expect(decision.check, ResumeCheck.readyToApply);
   });
 
   test('a failed reconnect is reported and keeps the repeater identity',

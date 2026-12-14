@@ -6,6 +6,13 @@ All notable changes to MeshCoreRepeaterManager are documented here. The format f
 
 ## [Unreleased]
 
+### Fixed
+
+- **A downloaded update can be recovered after losing the connection.**
+  If the connection is lost after the repeater downloaded and verified an
+  update itself, reconnecting now offers to apply the staged image instead
+  of stranding it.
+
 ## [1.5.0] - 2026-12-12
 
 later

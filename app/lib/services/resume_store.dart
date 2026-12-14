@@ -34,6 +34,7 @@ class ResumePlan {
     required this.bleDeviceId,
     this.nextExpected = 1,
     this.sessionId = 0,
+    this.onlineFetch = false,
   });
 
   final int createdAt;
@@ -65,6 +66,12 @@ class ResumePlan {
   /// restarted and the staged bytes are gone. Zero is the legacy value.
   final int sessionId;
 
+  /// True when the repeater downloaded the image itself (observer fetch)
+  /// rather than receiving an op stream from the app. Such a plan carries
+  /// no frames: it only records which verified image the node is staging,
+  /// so a reconnect can offer the apply without any local image bytes.
+  final bool onlineFetch;
+
   static const int format = 1;
 
   Map<String, dynamic> toJson() => {
@@ -95,6 +102,7 @@ class ResumePlan {
         'ble': bleDeviceId,
         'next': nextExpected,
         'sid': sessionId,
+        'fetch': onlineFetch,
       };
 
   static ResumePlan? fromJson(
@@ -131,6 +139,8 @@ class ResumePlan {
     if (next is! int) return null;
     final sid = json['sid'];
     final sessionId = sid is int ? sid : 0; // old records had no session id
+    // Old records predate observer downloads and have no fetch flag.
+    final onlineFetch = json['fetch'] == true;
     String? str(String key) => json[key] is String ? json[key] as String : null;
     final pub = str('pub');
     final sha = str('sha');
@@ -156,6 +166,7 @@ class ResumePlan {
       bleDeviceId: str('ble'),
       nextExpected: next,
       sessionId: sessionId,
+      onlineFetch: onlineFetch,
     );
   }
 }
