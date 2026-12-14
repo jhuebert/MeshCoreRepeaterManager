@@ -148,6 +148,11 @@ class _FakeCompanion {
   /// [dropLinkError], a disconnect by default) once this many binary
   /// requests, or OP_ASKs, have been handled.
   int binaryRequests = 0;
+
+  /// Test seam: when each binary request arrived. Together with
+  /// [tempradioCommandTimes] this orders a renewal against the next
+  /// transfer op.
+  final List<DateTime> binaryRequestTimes = <DateTime>[];
   int? dropLinkAfterBinaryRequests;
   int asks = 0;
   int? dropLinkAfterAsks;
@@ -166,6 +171,10 @@ class _FakeCompanion {
 
   /// Test seam: observe `tempradio` arm/restore commands.
   final List<String> tempradioCommands = <String>[];
+
+  /// Test seam: when each `tempradio` command arrived, parallel to
+  /// [tempradioCommands].
+  final List<DateTime> tempradioCommandTimes = <DateTime>[];
 
   /// Number of OP_STAGED_HASH requests answered, including refusals.
   int stagedHashQueries = 0;
@@ -380,6 +389,7 @@ class _FakeCompanion {
     if (command == 'radio2 status') return radio2StatusReply;
     if (command.startsWith('tempradio ')) {
       tempradioCommands.add(command);
+      tempradioCommandTimes.add(DateTime.now());
       return 'OK - temp params for ${command.split(',').last} mins';
     }
     if (command == 'ota abort') {
@@ -442,6 +452,7 @@ class _FakeCompanion {
   Future<void> _onBinaryRequest(
       Contact contact, List<int> reqData, int tag) async {
     binaryRequests++;
+    binaryRequestTimes.add(DateTime.now());
     if (reqData.length < 2 || reqData[0] != reqTypeOta) return;
     final flen = reqData[1];
     if (reqData.length < 2 + flen) return;
@@ -2036,6 +2047,133 @@ void main() {
     expect(
         app.log.any((l) => l.contains('temporary channel renewed')), isFalse);
     expect(fake.link.calls.contains('setRadioParams'), isTrue);
+  });
+
+  test('a temporary-channel update renews the window during the transfer',
+      () async {
+    const env = 'Xiao_S3_WIO_repeater';
+    final base = _FakeCompanion._pattern(0x66, 4096);
+    final image = Uint8List.fromList(base);
+    image[10] ^= 0xFF;
+    fake.setRunningForTest(base);
+    fake.advertiseNewOps = true;
+
+    final app = AppState();
+    var now = DateTime(2026, 11, 19, 12);
+    app.tempRadioRenewal.now = () => now;
+    final lib = FakeLibrary();
+    app.library = lib;
+    app.tcpLinkFactory = (_, __) => fake.link;
+    await app.connectTcp(host: 'unused', port: 0);
+    final entry = lib.addImage(image, env: env, version: 'v1.18.0-r4');
+    app.libraryEntries = await lib.list();
+    app.selectTarget(fake.target);
+    await app.probe();
+    await app.selectLibraryEntryForUpdate(entry);
+    // The fake node does not implement the block-hash oracle; supply the
+    // same diff the real compare would produce. Arming has already happened
+    // by the time this runs, so jump the clock past the renewal threshold
+    // and the first transfer window boundary renews the channel.
+    app.comparisonFactory = (img) async {
+      now = now.add(const Duration(minutes: 11));
+      return remoteDiff(ops: computeDelta(base, img).ops);
+    };
+    app.radioPlan = RadioPlan(
+      mode: RadioMode.tempRadio,
+      preset: RadioPlan.suggestTempRadio(app.livePreset!),
+    );
+
+    await app.runUpdate(version: entry.version);
+
+    expect(app.updatePhase, UpdatePhase.readyToApply);
+    // The arm, the mid-transfer renewal, and the short restore.
+    expect(fake.tempradioCommands, hasLength(3));
+    expect(fake.tempradioCommands[0],
+        endsWith(',${RadioPlan.tempRadioChunkMinutes}'));
+    expect(fake.tempradioCommands[1],
+        endsWith(',${RadioPlan.tempRadioChunkMinutes}'));
+    expect(fake.tempradioCommands.last, endsWith(',1'));
+    expect(app.log.any((l) => l.contains('temporary channel renewed')), isTrue);
+    // The renewal must be waited out: no transfer op may go out until the
+    // node's ~2 s retune defer has passed, as the initial arm already
+    // ensures. The bound stays well under the 3 s wait (a slow machine
+    // only widens the gap) and far over the few ms the un-waited path
+    // takes, so it cannot flake and cannot pass without the wait.
+    final renewedAt = fake.tempradioCommandTimes[1];
+    final nextOpAt =
+        fake.binaryRequestTimes.firstWhere((t) => t.isAfter(renewedAt));
+    expect(nextOpAt.difference(renewedAt),
+        greaterThanOrEqualTo(const Duration(seconds: 2)));
+  });
+
+  test(
+      'a temporary-channel update forces zero-hop on the companion and '
+      'restores the saved route', () async {
+    const env = 'Xiao_S3_WIO_repeater';
+    final base = _FakeCompanion._pattern(0x66, 4096);
+    final image = Uint8List.fromList(base);
+    image[10] ^= 0xFF;
+    fake.setRunningForTest(base);
+    fake.advertiseNewOps = true;
+
+    final app = AppState();
+    app.tempRadioRenewal.now = () => DateTime(2026, 11, 19, 12);
+    final lib = FakeLibrary();
+    app.library = lib;
+    app.tcpLinkFactory = (_, __) => fake.link;
+    await app.connectTcp(host: 'unused', port: 0);
+    final entry = lib.addImage(image, env: env, version: 'v1.18.0-r4');
+    app.libraryEntries = await lib.list();
+    // The repeater was reached through two relays on the live mesh, so
+    // its stored companion path is two hops. Those relays are not
+    // listening on the private preset.
+    final savedPathLen = PathUtils.encodePathLen(1, 2);
+    final savedPath = Uint8List.fromList([0xAA, 0xBB]);
+    fake.target
+      ..outPathLen = savedPathLen
+      ..outPath = Uint8List.fromList(savedPath);
+    app.selectTarget(fake.target);
+    await app.probe();
+    await app.selectLibraryEntryForUpdate(entry);
+    // The comparison runs after arming: by then the companion must
+    // already hold the zero-hop path, mirrored on the local contact.
+    app.comparisonFactory = (img) async {
+      expect(
+          fake.link.contactPathWrites
+              .any((w) => w.path.isEmpty && w.encodedPathLen == 0),
+          isTrue,
+          reason: 'zero-hop push happens before the comparison');
+      expect(fake.target.outPathLen, 0);
+      expect(fake.target.outPath, isEmpty);
+      expect(app.log.any((l) => l.contains('zero-hop for the private channel')),
+          isTrue);
+      return remoteDiff(ops: computeDelta(base, img).ops);
+    };
+    app.radioPlan = RadioPlan(
+      mode: RadioMode.tempRadio,
+      preset: RadioPlan.suggestTempRadio(app.livePreset!),
+    );
+
+    await app.runUpdate(version: entry.version);
+
+    expect(app.updatePhase, UpdatePhase.readyToApply);
+    final writes = fake.link.contactPathWrites;
+    // One zero-hop push when the plan arms, one again from the manual
+    // transfer route, then the saved route back at restore.
+    expect(writes.where((w) => w.path.isEmpty && w.encodedPathLen == 0),
+        hasLength(2));
+    expect(writes.last.path, savedPath);
+    expect(writes.last.encodedPathLen, savedPathLen);
+    expect(fake.target.outPathLen, savedPathLen);
+    expect(fake.target.outPath, savedPath);
+    expect(app.log.any((l) => l.contains('saved route to tower-1 restored')),
+        isTrue);
+    // The restore push must come after the companion radio restore (the
+    // node restore command travels zero-hop before it, in the same
+    // finally): restoring the path first would strand that command.
+    final calls = fake.link.calls;
+    expect(calls.lastIndexOf('setContactPath'),
+        greaterThan(calls.lastIndexOf('setRadioParams')));
   });
 
   test('lost contact is classified by type, never by message', () {
