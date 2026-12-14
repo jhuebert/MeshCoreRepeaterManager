@@ -1481,6 +1481,78 @@ void main() {
     expect(result.duplicateOps, 0);
   });
 
+  test('seeded re-send counters appear in progress and result on resume',
+      () async {
+    final harness = _Harness();
+    final base = Uint8List.fromList(
+        List<int>.generate(8192, (i) => (i * 31 + 7) & 0xFF));
+    final target = _mutate(base, random);
+    harness.wire(base: base, target: target);
+    // Lose the reply to the first ask of the resumed run, so the run adds
+    // one retry and one failed ask on top of the seeded counters.
+    var dropFirstAskResponse = true;
+    harness.link.binaryRequestHandler = (contact, reqData, tag) async {
+      if (reqData.length < 2 || reqData[0] != reqTypeOta) return;
+      final flen = reqData[1];
+      if (reqData.length < 2 + flen) return;
+      final frame = Uint8List.fromList(reqData.sublist(2, 2 + flen));
+      if (dropFirstAskResponse && frame.length >= 3 && frame[2] == otaOpAsk) {
+        dropFirstAskResponse = false;
+        return;
+      }
+      for (final response in harness.node.handlePacket(frame)) {
+        harness.link.simulatePush(binaryResponsePush(contact, tag, response));
+      }
+    };
+    final frames = wireOpsFor(computeDelta(base, target).ops).frames;
+    harness.node.arm(
+        size: target.length, sha256: _sha256Bytes(target), token: 0xBADC0FFE);
+    harness.node.handlePacket(buildStart(
+        size: target.length,
+        sha256: _sha256Bytes(target),
+        targetId: _testTargetId,
+        token: 0xBADC0FFE));
+    for (final frame in frames.take(5)) {
+      harness.node.handlePacket(frame);
+    }
+    harness.node.handlePacket(buildOp(otaOpAsk));
+    final resumeAt = harness.node.nextExpected;
+
+    final transfer = OtaTransfer(
+      link: harness.link,
+      contact: targetContact,
+      contract: OtaStartContract(
+        imageSize: target.length,
+        imageSha256: _sha256Bytes(target),
+        targetId: _testTargetId,
+        token: 0,
+      ),
+      ops: const <DeltaOp>[],
+      prebuiltOps: WireOps(frames),
+      resumeFrom: resumeAt,
+      cumulativeRetries: 7,
+      cumulativeDuplicateOps: 5,
+      cumulativeFailedAsks: 3,
+      windowSize: 4,
+      askTimeout: const Duration(milliseconds: 200),
+      maxRetriesPerWindow: 32,
+      opSpacing: Duration.zero,
+      askSettle: Duration.zero,
+    );
+    final progress = <TransferProgress>[];
+    final result = await transfer.run(onProgress: progress.add);
+    expect(harness.node.stagedImage, target);
+    final first = progress.firstWhere((p) => p.opsApplied != null);
+    expect(first.retries, 7);
+    expect(first.duplicateOps, 5);
+    expect(first.failedAsks, 3);
+    // The dropped ask reply adds one retry and one failed ask; no op is
+    // re-broadcast, so the duplicate count stays at the seeded value.
+    expect(result.retries, 8);
+    expect(result.failedAsks, 4);
+    expect(result.duplicateOps, 5);
+  });
+
   test('every op frame fits a stock companion frame', () {
     final image = Uint8List.fromList(
         List<int>.generate(4096, (i) => (i * 31 + 7) & 0xFF));

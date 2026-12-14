@@ -11,6 +11,9 @@ ResumePlan _plan({
   LoRaPreset? preset,
   String transport = 'tcp',
   String? ble,
+  int cumulativeRetries = 0,
+  int cumulativeDuplicateOps = 0,
+  int cumulativeFailedAsks = 0,
 }) =>
     ResumePlan(
       createdAt: 1732000000000,
@@ -42,6 +45,9 @@ ResumePlan _plan({
       bleDeviceId: ble,
       nextExpected: 42,
       sessionId: 0x12345678,
+      cumulativeRetries: cumulativeRetries,
+      cumulativeDuplicateOps: cumulativeDuplicateOps,
+      cumulativeFailedAsks: cumulativeFailedAsks,
     );
 
 void main() {
@@ -58,7 +64,11 @@ void main() {
   });
 
   test('frames and metadata survive an encode/decode round trip', () {
-    final plan = _plan(ble: 'AA:BB:CC:DD:EE:FF');
+    final plan = _plan(
+        ble: 'AA:BB:CC:DD:EE:FF',
+        cumulativeRetries: 11,
+        cumulativeDuplicateOps: 7,
+        cumulativeFailedAsks: 3);
     final decoded = ResumeStore.decode(ResumeStore.encode(plan));
 
     expect(decoded, isNotNull);
@@ -86,6 +96,9 @@ void main() {
     expect(decoded.bleDeviceId, 'AA:BB:CC:DD:EE:FF');
     expect(decoded.nextExpected, 42);
     expect(decoded.sessionId, 0x12345678);
+    expect(decoded.cumulativeRetries, 11);
+    expect(decoded.cumulativeDuplicateOps, 7);
+    expect(decoded.cumulativeFailedAsks, 3);
     expect(decoded.createdAt, plan.createdAt);
   });
 
@@ -220,5 +233,13 @@ void main() {
     final legacy = _plan().toJson();
     legacy['sid'] = null;
     expect(ResumePlan.fromJson(legacy, const [])!.sessionId, 0);
+    // Records saved before the re-send counters existed decode as zero.
+    legacy.remove('ret');
+    legacy.remove('dup');
+    legacy.remove('fask');
+    final legacyPlan = ResumePlan.fromJson(legacy, const [])!;
+    expect(legacyPlan.cumulativeRetries, 0);
+    expect(legacyPlan.cumulativeDuplicateOps, 0);
+    expect(legacyPlan.cumulativeFailedAsks, 0);
   });
 }

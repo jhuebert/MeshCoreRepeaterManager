@@ -22,6 +22,8 @@ class TransferProgress {
     required this.elapsed,
     this.opsThisRun,
     this.effectiveWindowSize,
+    this.duplicateOps = 0,
+    this.failedAsks = 0,
   });
 
   final TransferPhase phase;
@@ -37,6 +39,15 @@ class TransferProgress {
   final int literalBytesSent;
 
   final int retries;
+
+  /// Op frames broadcast a second time. Zero for progress built outside a
+  /// live transfer.
+  final int duplicateOps;
+
+  /// Asks that got no OP_REPORT. Zero for progress built outside a live
+  /// transfer.
+  final int failedAsks;
+
   final Duration elapsed;
 
   /// Ops applied since this run started. On a resume this excludes the prefix
@@ -411,6 +422,9 @@ class OtaTransfer {
     this.maxRetriesPerWindow = 12,
     Duration? opSpacing,
     this.resumeFrom = 1,
+    int cumulativeRetries = 0,
+    int cumulativeDuplicateOps = 0,
+    int cumulativeFailedAsks = 0,
     Duration? askSettle,
     int? maxReasks,
     this.maxResendRounds = 12,
@@ -454,6 +468,9 @@ class OtaTransfer {
     if (routeTiming != null && routeTiming.isSlow && this.windowSize > 4) {
       _effectiveWindowSize = 4;
     }
+    retries = cumulativeRetries;
+    _duplicateOps = cumulativeDuplicateOps;
+    failedAsks = cumulativeFailedAsks;
     if (resumeFrom > 1) {
       // Include the already-sent prefix in the cumulative transfer metrics.
       // The session is still the same update: those bytes went out before the
@@ -1148,6 +1165,8 @@ class OtaTransfer {
       literalBytesSent: literalBytes,
       retries: retries,
       elapsed: _sw.elapsed,
+      duplicateOps: _duplicateOps,
+      failedAsks: failedAsks,
       opsThisRun: opsApplied == null
           ? null
           : (opsApplied - opsAtResume).clamp(0, total),

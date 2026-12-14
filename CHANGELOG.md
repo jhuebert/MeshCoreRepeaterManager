@@ -6,6 +6,13 @@ All notable changes to MeshCoreRepeaterManager are documented here. The format f
 
 ## [Unreleased]
 
+### Fixed
+
+- **Re-send counts now cover the whole update across pauses and resumes.**
+  Pausing an update and continuing it later no longer restarts the re-send
+  counts at zero for the new session, so the totals at the end of a resumed
+  update cover every session of that update.
+
 ## [1.5.0] - 2026-12-12
 
 later
