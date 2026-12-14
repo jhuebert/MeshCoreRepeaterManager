@@ -148,6 +148,11 @@ class _FakeCompanion {
   /// [dropLinkError], a disconnect by default) once this many binary
   /// requests, or OP_ASKs, have been handled.
   int binaryRequests = 0;
+
+  /// Test seam: when each binary request arrived. Together with
+  /// [tempradioCommandTimes] this orders a renewal against the next
+  /// transfer op.
+  final List<DateTime> binaryRequestTimes = <DateTime>[];
   int? dropLinkAfterBinaryRequests;
   int asks = 0;
   int? dropLinkAfterAsks;
@@ -162,6 +167,10 @@ class _FakeCompanion {
 
   /// Test seam: observe `tempradio` arm/restore commands.
   final List<String> tempradioCommands = <String>[];
+
+  /// Test seam: when each `tempradio` command arrived, parallel to
+  /// [tempradioCommands].
+  final List<DateTime> tempradioCommandTimes = <DateTime>[];
 
   /// Number of OP_STAGED_HASH requests answered, including refusals.
   int stagedHashQueries = 0;
@@ -376,6 +385,7 @@ class _FakeCompanion {
     if (command == 'radio2 status') return radio2StatusReply;
     if (command.startsWith('tempradio ')) {
       tempradioCommands.add(command);
+      tempradioCommandTimes.add(DateTime.now());
       return 'OK - temp params for ${command.split(',').last} mins';
     }
     if (command == 'ota abort') {
@@ -438,6 +448,7 @@ class _FakeCompanion {
   Future<void> _onBinaryRequest(
       Contact contact, List<int> reqData, int tag) async {
     binaryRequests++;
+    binaryRequestTimes.add(DateTime.now());
     if (reqData.length < 2 || reqData[0] != reqTypeOta) return;
     final flen = reqData[1];
     if (reqData.length < 2 + flen) return;
@@ -2069,6 +2080,16 @@ void main() {
         endsWith(',${RadioPlan.tempRadioChunkMinutes}'));
     expect(fake.tempradioCommands.last, endsWith(',1'));
     expect(app.log.any((l) => l.contains('temporary channel renewed')), isTrue);
+    // The renewal must be waited out: no transfer op may go out until the
+    // node's ~2 s retune defer has passed, as the initial arm already
+    // ensures. The bound stays well under the 3 s wait (a slow machine
+    // only widens the gap) and far over the few ms the un-waited path
+    // takes, so it cannot flake and cannot pass without the wait.
+    final renewedAt = fake.tempradioCommandTimes[1];
+    final nextOpAt =
+        fake.binaryRequestTimes.firstWhere((t) => t.isAfter(renewedAt));
+    expect(nextOpAt.difference(renewedAt),
+        greaterThanOrEqualTo(const Duration(seconds: 2)));
   });
 
   test('lost contact is classified by type, never by message', () {
