@@ -326,6 +326,11 @@ class AppState extends ChangeNotifier {
       (wifiLink == WifiLinkState.connected || wifiSsid != null);
 
   void setOtaMethod(OtaMethod method) {
+    // Recovered facts describe an image this repeater staged itself; they
+    // are only a selection while the download method is the one that
+    // applies it. Cleared even when the method is unchanged, because a
+    // restore may have set them while another method was already active.
+    if (method != OtaMethod.onlineFetch) _clearRecoveredSelection();
     if (otaMethod == method) return;
     otaMethod = method;
     clearWifiRun();
@@ -875,6 +880,10 @@ class AppState extends ChangeNotifier {
     companionPreset = null;
     companionPathHashMode = null;
     manualRoutePath = '';
+    // The saved plan survives a disconnect and re-derives the recovered
+    // selection on the next sign-in; the in-memory facts must not, or
+    // they would pose as a selection for whatever repeater comes next.
+    _clearRecoveredSelection();
     _resetWifiFacts();
   }
 
@@ -964,6 +973,9 @@ class AppState extends ChangeNotifier {
     manualRouteError = null;
     probeError = null;
     probeTimedOut = false;
+    // A recovered selection belongs to the previous repeater's staged
+    // image; it must never pose as a selection for the new target.
+    _clearRecoveredSelection();
     _resetWifiFacts();
   }
 
@@ -1055,26 +1067,44 @@ class AppState extends ChangeNotifier {
           // current selection or a saved download plan for this repeater,
           // may match, and never while an update is running here.
           final savedPlan = resumePlan;
-          final planForNode = savedPlan != null &&
+          final fetchPlanForNode = savedPlan != null &&
                   savedPlan.onlineFetch &&
                   savedPlan.targetPublicKeyHex.toLowerCase() ==
-                      t.publicKeyHex.toLowerCase() &&
-                  savedPlan.imageSize == status.size
+                      t.publicKeyHex.toLowerCase()
               ? savedPlan
               : null;
-          final knownSize = selectedImageSize ?? planForNode?.imageSize;
+          final planForNode = fetchPlanForNode != null &&
+                  fetchPlanForNode.imageSize == status.size
+              ? fetchPlanForNode
+              : null;
+          // A saved download plan for this repeater says what its staged
+          // image is. A selection with a different SHA-256 is a different
+          // image, even at the same size, and must not be offered it.
+          final selectionSha = selectedSha256;
+          final contradictingSelection = planForNode != null &&
+              selectionSha != null &&
+              selectionSha.toLowerCase() !=
+                  planForNode.imageSha256.toLowerCase();
+          // With such a plan saved, only its own size may match: a staging
+          // of another size is not the planned image, whatever the current
+          // selection happens to weigh.
+          final knownSize = fetchPlanForNode != null
+              ? planForNode?.imageSize
+              : selectedImageSize;
           if (status.state == OtaPhase.ready &&
               knownSize != null &&
               knownSize > 0 &&
               knownSize == status.size &&
+              !contradictingSelection &&
               (updatePhase == UpdatePhase.idle ||
                   updatePhase == UpdatePhase.failed ||
                   updatePhase == UpdatePhase.readyToApply)) {
             if (planForNode != null &&
                 selectedAsset == null &&
-                selectedLibraryEntry == null) {
+                selectedLibraryEntry == null &&
+                _selectedImage == null) {
               _setRecoveredSelection(planForNode);
-              otaMethod = OtaMethod.onlineFetch;
+              setOtaMethod(OtaMethod.onlineFetch);
             }
             updatePhase = UpdatePhase.readyToApply;
             log_('the repeater already holds a verified staged image '
@@ -2461,10 +2491,19 @@ class AppState extends ChangeNotifier {
       // kept, not discarded as stale, when it is the size this run
       // selected: offer the commit instead of downloading it all again.
       final existing = await flow.status(t);
+      // A saved plan for this repeater with a different SHA-256 describes
+      // a different staged image, even at the same size: never preserve
+      // it as this run's image.
+      final savedPlan = resumePlan;
+      final planContradictsSelection = savedPlan != null &&
+          savedPlan.targetPublicKeyHex.toLowerCase() ==
+              t.publicKeyHex.toLowerCase() &&
+          savedPlan.imageSha256.toLowerCase() != sha.toLowerCase();
       if (existing?.state == OtaPhase.ready &&
           size != null &&
           size > 0 &&
-          existing!.size == size) {
+          existing!.size == size &&
+          !planContradictsSelection) {
         await _saveOnlineFetchPlan(t, version: version, sha: sha, size: size);
         updatePhase = UpdatePhase.readyToApply;
         log_('the repeater already holds a verified staged image '
@@ -3056,6 +3095,9 @@ class AppState extends ChangeNotifier {
   /// Load the image and radio choice recorded with an interrupted update.
   /// Returns null on success or a message explaining what is missing.
   Future<String?> restoreResumeSelection(ResumePlan plan) async {
+    // Facts recovered for an earlier plan must not survive a restore that
+    // fails, or they would pose as this plan's selection.
+    _clearRecoveredSelection();
     final sha = plan.imageSha256.toLowerCase();
     LibraryEntry? entry;
     for (final e in libraryEntries) {
@@ -3193,7 +3235,7 @@ class AppState extends ChangeNotifier {
   /// The upload finished before the app died; only the apply is left.
   void finishResumeApply() {
     if (resumePlan?.onlineFetch == true) {
-      otaMethod = OtaMethod.onlineFetch;
+      setOtaMethod(OtaMethod.onlineFetch);
     }
     updatePhase = UpdatePhase.readyToApply;
     log_('the repeater already holds the verified image: ready to apply');

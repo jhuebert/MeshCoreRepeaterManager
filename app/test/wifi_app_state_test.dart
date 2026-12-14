@@ -919,6 +919,52 @@ void main() {
     expect(app.selectedVersion, version);
   });
 
+  test(
+      'a fresh sign-in does not offer a staging the saved plan says is '
+      'a different image of the same size', () async {
+    const env = 'xiao_s3_wio_repeater_observer';
+    const version = 'v1.18.0-r4';
+    // The selection is 'a firmware image'; the saved plan describes a
+    // different 16-byte image staged on this repeater.
+    final otherSha = bytesToHex(
+        AppState.sha256List(Uint8List.fromList('b firmware image'.codeUnits)));
+    final app = await _appWithFlow({
+      'ota status':
+          'running=v1.18.0 sha=2979666babcfc001 state=ready size=16 off=16 err=0',
+    });
+    _answerNodeInfo(app, targetIdForEnvironment(env));
+    await _selectImage(app, env, version, github: true);
+    app.resumePlan = ResumePlan(
+      createdAt: 1,
+      targetPublicKeyHex: contact('Roof').publicKeyHex,
+      targetName: 'Roof',
+      imageSha256: otherSha,
+      imageSize: 16,
+      version: version,
+      targetId: targetIdForEnvironment(env),
+      runningSha256: '',
+      frames: const [],
+      radioMode: 0,
+      radioPreset: null,
+      radioDurationMinutes: 10,
+      enabledRadio2ForUpdate: false,
+      manualRoutePath: '',
+      transportKind: 'tcp',
+      tcpHost: '127.0.0.1',
+      tcpPort: 5000,
+      bleDeviceId: null,
+      onlineFetch: true,
+    );
+
+    await app.probe();
+
+    expect(app.probeError, isNull);
+    expect(app.nodeStatus?.state, OtaPhase.ready);
+    expect(app.updatePhase, UpdatePhase.idle);
+    expect(app.log.join('\n'),
+        isNot(contains('already holds a verified staged image')));
+  });
+
   test('an online download keeps a verified staging of the selected size',
       () async {
     const env = 'xiao_s3_wio_repeater_observer';
@@ -1001,6 +1047,63 @@ void main() {
     await app.runUpdate(version: version);
 
     expect(app.updatePhase, UpdatePhase.readyToApply);
+    final client = app.client as _ScriptedClient;
+    expect(client.commands, contains('ota abort'));
+    expect(client.commands, contains('ota fetch start'));
+  });
+
+  test(
+      'an online download does not preserve a staging the saved plan '
+      'describes as a different image of the same size', () async {
+    const env = 'xiao_s3_wio_repeater_observer';
+    const version = 'v1.18.0-r4';
+    final bytes = Uint8List.fromList('a firmware image'.codeUnits);
+    final prefix = _sha16(bytes);
+    final sha = bytesToHex(AppState.sha256List(bytes));
+    final otherSha = bytesToHex(
+        AppState.sha256List(Uint8List.fromList('b firmware image'.codeUnits)));
+    final app = await _appWithFlow({
+      'ota status':
+          'running=v1.18.0 sha=2979666babcfc001 state=ready size=16 off=16 err=0',
+      'ota status:ready': 'true',
+      'ota status:readyLine':
+          'running=$version sha=$prefix state=ready size=16 off=16 err=0',
+      'ota fetch ver': 'OK - online version set ver=$version',
+      'ota fetch sha': 'OK - online sha set sha=$sha',
+      'ota fetch start': 'OK - online fetch armed ver=$version',
+      'ota net': 'net=ready ver=$version sha=$sha got=16 size=16 err=0',
+    });
+    app.nodeInfo = nodeInfo(
+        targetId: targetIdForEnvironment(env),
+        features: otaFeatDelta | otaFeatApply | otaFeatOnlineFetch);
+    await _selectImage(app, env, version, github: true);
+    app.setOtaMethod(OtaMethod.onlineFetch);
+    app.resumePlan = ResumePlan(
+      createdAt: 1,
+      targetPublicKeyHex: contact('Roof').publicKeyHex,
+      targetName: 'Roof',
+      imageSha256: otherSha,
+      imageSize: 16,
+      version: version,
+      targetId: targetIdForEnvironment(env),
+      runningSha256: '',
+      frames: const [],
+      radioMode: 0,
+      radioPreset: null,
+      radioDurationMinutes: 10,
+      enabledRadio2ForUpdate: false,
+      manualRoutePath: '',
+      transportKind: 'tcp',
+      tcpHost: '127.0.0.1',
+      tcpPort: 5000,
+      bleDeviceId: null,
+      onlineFetch: true,
+    );
+
+    await app.runUpdate(version: version);
+
+    expect(app.updatePhase, UpdatePhase.readyToApply);
+    expect(app.resumePlan?.imageSha256, sha);
     final client = app.client as _ScriptedClient;
     expect(client.commands, contains('ota abort'));
     expect(client.commands, contains('ota fetch start'));

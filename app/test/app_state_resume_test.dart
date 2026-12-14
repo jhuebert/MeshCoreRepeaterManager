@@ -181,6 +181,66 @@ void main() {
     expect(app.selectedVersion, 'v1.18.0-r4');
   });
 
+  test(
+      'a recovered selection does not survive a target change or a '
+      'disconnect', () async {
+    final sha =
+        sha256.convert(Uint8List.fromList(List.filled(64, 3))).toString();
+    final plan = _plan(
+      imageSha256: sha,
+      frameCount: 0,
+      onlineFetch: true,
+      imageSize: 64,
+    );
+    app.library = FakeLibrary();
+    app.libraryEntries = const [];
+
+    await app.restoreResumeSelection(plan);
+    expect(app.selectedSha256, sha);
+
+    app.selectTarget(contact('Other'));
+    expect(app.selectedSha256, isNull);
+    expect(app.selectedImageSize, isNull);
+    expect(app.selectedVersion, isNull);
+
+    await app.restoreResumeSelection(plan);
+    expect(app.selectedSha256, sha);
+    await app.disconnect();
+    expect(app.selectedSha256, isNull);
+    expect(app.selectedImageSize, isNull);
+    expect(app.selectedVersion, isNull);
+  });
+
+  test(
+      'a recovered selection does not survive switching away from the '
+      'online download or a failed restore', () async {
+    final sha =
+        sha256.convert(Uint8List.fromList(List.filled(64, 3))).toString();
+    final plan = _plan(
+      imageSha256: sha,
+      frameCount: 0,
+      onlineFetch: true,
+      imageSize: 64,
+    );
+    app.library = FakeLibrary();
+    app.libraryEntries = const [];
+
+    await app.restoreResumeSelection(plan);
+    expect(app.selectedSha256, sha);
+    app.setOtaMethod(OtaMethod.lora);
+    expect(app.selectedSha256, isNull);
+    expect(app.selectedImageSize, isNull);
+    expect(app.selectedVersion, isNull);
+
+    await app.restoreResumeSelection(plan);
+    expect(app.selectedSha256, sha);
+    final problem = await app.restoreResumeSelection(_plan());
+    expect(problem, contains('no longer on this device'));
+    expect(app.selectedSha256, isNull);
+    expect(app.selectedImageSize, isNull);
+    expect(app.selectedVersion, isNull);
+  });
+
   test('an observer download applies from the plan when its file is unreadable',
       () async {
     final image = Uint8List.fromList(List.filled(64, 3));
