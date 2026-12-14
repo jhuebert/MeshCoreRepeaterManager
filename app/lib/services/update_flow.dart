@@ -71,6 +71,12 @@ double effectivePacingDutyCycle(
   return duty;
 }
 
+/// Whether a transfer to [target] runs zero-hop: the [route] path when one
+/// is being sent, otherwise the contact's stored DIRECT path.
+bool policyIsZeroHop(Contact target, OtaRoute? route) => route != null
+    ? route.path.isEmpty
+    : target.hasDirectRoute && PathUtils.getHashCount(target.outPathLen) == 0;
+
 /// Orchestrates one over-the-air update: login → probe → stage → transfer →
 /// apply → post-reboot verification. App-side "all intelligence": it picks
 /// images and transfer parameters; the node only applies ops and SHA-256s.
@@ -393,10 +399,7 @@ class UpdateFlow {
       {OtaRoute? route, double? nodeAirtimeFactor}) async {
     try {
       final p = await link.radioParams();
-      final zeroHop = route != null
-          ? route.path.isEmpty
-          : target.hasDirectRoute &&
-              PathUtils.getHashCount(target.outPathLen) == 0;
+      final zeroHop = policyIsZeroHop(target, route);
       double? duty;
       try {
         duty = effectivePacingDutyCycle(

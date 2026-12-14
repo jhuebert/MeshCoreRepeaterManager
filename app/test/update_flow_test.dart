@@ -1071,6 +1071,19 @@ void main() {
     });
   });
 
+  test('policyIsZeroHop reads the route, then the stored contact path', () {
+    Contact contact(int outPathLen, List<int> outPath) => Contact(
+          publicKey: Uint8List(32),
+          outPathLen: outPathLen,
+          outPath: outPath,
+        );
+    expect(policyIsZeroHop(contact(-1, []), OtaRoute.zeroHop()), isTrue);
+    expect(policyIsZeroHop(contact(-1, []), OtaRoute.parsePathList('c0ff')),
+        isFalse);
+    expect(policyIsZeroHop(contact(0, []), null), isTrue);
+    expect(policyIsZeroHop(contact(-1, []), null), isFalse);
+  });
+
   test('parseNodeAirtimeFactor reads the get af reply', () {
     expect(parseNodeAirtimeFactor('> 9'), 9);
     expect(parseNodeAirtimeFactor('> 1.5'), 1.5);
