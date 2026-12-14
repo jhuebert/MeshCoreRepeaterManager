@@ -10,6 +10,8 @@ import 'package:http/http.dart' as http;
 import 'package:mesh_protocol/mesh_protocol.dart';
 import 'package:meshcore_repeater_manager/app_state.dart';
 import 'package:meshcore_repeater_manager/services/board_family.dart';
+import 'package:meshcore_repeater_manager/services/resume_controller.dart';
+import 'package:meshcore_repeater_manager/services/resume_store.dart';
 import 'package:meshcore_repeater_manager/services/update_flow.dart';
 import 'package:meshcore_repeater_manager/services/wifi_connector.dart';
 import 'package:meshcore_repeater_manager/services/wifi_status.dart';
@@ -24,6 +26,8 @@ class _ScriptedClient extends CompanionClient {
   final Map<String, String> replies;
   final List<String> commands = [];
   int statusCalls = 0;
+  void Function(String command)? onCommand;
+  int throwOnStatusCall = -1;
 
   @override
   Future<LoginResult> login(Contact target, String password,
@@ -36,8 +40,12 @@ class _ScriptedClient extends CompanionClient {
   Future<String> remoteCli(Contact target, String command,
       {Duration timeout = const Duration(seconds: 45)}) async {
     commands.add(command);
+    onCommand?.call(command);
     if (command == 'ota status') {
       statusCalls++;
+      if (statusCalls == throwOnStatusCall) {
+        throw CompanionTimeoutException('timed out');
+      }
       final ready = replies['ota status:ready'] ?? 'false';
       if (statusCalls > 1 && ready == 'true') {
         return replies['ota status:readyLine']!;
@@ -45,7 +53,12 @@ class _ScriptedClient extends CompanionClient {
     }
     for (final entry in replies.entries) {
       if (entry.key.startsWith('ota status:')) continue;
-      if (command.startsWith(entry.key)) return entry.value;
+      if (command.startsWith(entry.key)) {
+        if (entry.value == '__timeout__') {
+          throw CompanionTimeoutException('timed out');
+        }
+        return entry.value;
+      }
     }
     return 'OK';
   }
@@ -108,6 +121,43 @@ Future<void> _selectImage(AppState app, String env, String version,
 
 String _sha16(Uint8List bytes) =>
     bytesToHex(AppState.sha256List(bytes).sublist(0, 8));
+
+/// Answer the OP_INFO handshake on the fake link, so a probe does not wait
+/// out the capability timeout.
+void _answerNodeInfo(AppState app, int targetId) {
+  final link = app.link as FakeDeviceLink;
+  link.binaryRequestHandler = (contact, req, tag) async {
+    if (req.length < 2 || req[0] != reqTypeOta) return;
+    final frame = unwrapFrame(Uint8List.fromList(req.sublist(
+        2, 2 + (req[1] > req.length - 2 ? req.length - 2 : req[1]))));
+    if (frame == null || frame.length < 3 || frame[2] != otaOpInfo) return;
+    final ver = Uint8List(32);
+    final name = utf8.encode('v1.18.0');
+    ver.setRange(0, name.length, name);
+    List<int> le32(int v) =>
+        [v & 0xFF, (v >> 8) & 0xFF, (v >> 16) & 0xFF, (v >> 24) & 0xFF];
+    List<int> le16(int v) => [v & 0xFF, (v >> 8) & 0xFF];
+    final report = buildOp(otaOpInfoReport, body: [
+      otaWireVersion,
+      ...le32(targetId),
+      ...le32(0x200000),
+      ...le16(173),
+      ...le32(otaFeatDelta | otaFeatApply),
+      ...ver,
+      ...Uint8List(32),
+    ]);
+    link.simulatePush(Uint8List.fromList([
+      pushCodeBinaryResponse,
+      0,
+      ...contact.publicKey.sublist(0, 6),
+      tag & 0xFF,
+      (tag >> 8) & 0xFF,
+      (tag >> 16) & 0xFF,
+      (tag >> 24) & 0xFF,
+      ...report,
+    ]));
+  };
+}
 
 class _FakeOpsHttp extends http.BaseClient {
   final String statusLine;
@@ -558,6 +608,505 @@ void main() {
     expect(client.commands, isNot(contains('start ota')));
     expect(app.updatePhase, UpdatePhase.readyToApply);
     expect(app.onlineNetStatus?.phase, WifiNetPhase.ready);
+  });
+
+  test('online download saves a resume plan and clears it after the apply',
+      () async {
+    const env = 'xiao_s3_wio_repeater_observer';
+    const version = 'v1.18.0-r4';
+    final bytes = Uint8List.fromList('a firmware image'.codeUnits);
+    final prefix = _sha16(bytes);
+    final sha = bytesToHex(AppState.sha256List(bytes));
+    final app = await _appWithFlow({
+      'ota status':
+          'running=v1.18.0 sha=2979666babcfc001 state=idle size=0 off=0 err=0',
+      'ota status:ready': 'true',
+      'ota status:readyLine':
+          'running=$version sha=$prefix state=ready size=16 off=16 err=0',
+      'ota fetch ver': 'OK - online version set ver=$version',
+      'ota fetch sha': 'OK - online sha set sha=$sha',
+      'ota fetch start': 'OK - online fetch armed ver=$version',
+      'ota net': 'net=ready ver=$version sha=$sha got=16 size=16 err=0',
+      'ota apply': 'OK - applied, rebooting',
+    });
+    app.nodeInfo = nodeInfo(
+        targetId: targetIdForEnvironment(env),
+        features: otaFeatDelta | otaFeatApply | otaFeatOnlineFetch);
+    await _selectImage(app, env, version, github: true);
+    app.setOtaMethod(OtaMethod.onlineFetch);
+
+    await app.runUpdate(version: version);
+
+    expect(app.updatePhase, UpdatePhase.readyToApply);
+    expect(app.resumePlan, isNotNull);
+    expect(app.resumePlan!.onlineFetch, isTrue);
+    expect(app.resumePlan!.frames, isEmpty);
+    expect(app.resumePlan!.imageSha256, sha);
+    expect(app.resumePlan!.imageSize, 16);
+    expect(app.resumePlan!.version, version);
+    expect(app.resumePlan!.targetId, targetIdForEnvironment(env));
+    final loaded = await app.resumeStore!.load();
+    expect(loaded?.onlineFetch, isTrue);
+    expect(loaded?.imageSha256, sha);
+
+    await app.applyAndVerify(expectedVersion: version);
+
+    expect(app.verifyMatched, isTrue);
+    expect(app.updatePhase, UpdatePhase.done);
+    expect(app.resumePlan, isNull);
+    expect(await app.resumeStore!.load(), isNull);
+  });
+
+  test('a lost connection after a download recovers through the saved plan',
+      () async {
+    const env = 'xiao_s3_wio_repeater_observer';
+    const version = 'v1.18.0-r4';
+    final bytes = Uint8List.fromList('a firmware image'.codeUnits);
+    final prefix = _sha16(bytes);
+    final sha = bytesToHex(AppState.sha256List(bytes));
+    final first = await _appWithFlow({
+      'ota status':
+          'running=v1.18.0 sha=2979666babcfc001 state=idle size=0 off=0 err=0',
+      'ota status:ready': 'true',
+      'ota status:readyLine':
+          'running=$version sha=$prefix state=ready size=16 off=16 err=0',
+      'ota fetch ver': 'OK - online version set ver=$version',
+      'ota fetch sha': 'OK - online sha set sha=$sha',
+      'ota fetch start': 'OK - online fetch armed ver=$version',
+      'ota net': 'net=ready ver=$version sha=$sha got=16 size=16 err=0',
+    });
+    first.nodeInfo = nodeInfo(
+        targetId: targetIdForEnvironment(env),
+        features: otaFeatDelta | otaFeatApply | otaFeatOnlineFetch);
+    await _selectImage(first, env, version, github: true);
+    first.setOtaMethod(OtaMethod.onlineFetch);
+    await first.runUpdate(version: version);
+    expect(first.updatePhase, UpdatePhase.readyToApply);
+    final storePath = first.resumeStore!.file.path;
+
+    // A fresh app state (the connection and the in-memory phase are gone)
+    // with only the saved plan and no local image bytes.
+    final app = await _appWithFlow({
+      'ota status':
+          'running=$version sha=$prefix state=idle size=0 off=0 err=0',
+      'ota apply': 'OK - applied, rebooting',
+    });
+    app.contacts = [contact('Roof')];
+    app.resumeStore = ResumeStore(File(storePath));
+    app.resumePlan = await app.resumeStore!.load();
+    expect(app.resumePlan?.onlineFetch, isTrue);
+    expect(app.selectedImage, isNull);
+    var stagedChecked = false;
+    app.resumeControllerFactory = (plan) => ResumeController(
+          plan: plan,
+          connect: () async => null,
+          findContact: (_) => contact('Roof'),
+          login: (_, __) async => (ok: true, admin: true),
+          restoreSelection: app.restoreResumeSelection,
+          nodeInfo: (_) async =>
+              nodeInfo(targetId: plan.targetId, runningSha256: Uint8List(32)),
+          status: (_) async => nodeStatus(
+              state: OtaPhase.ready, size: 16, offset: 16, shaPrefix: prefix),
+          nextExpected: (_) async => null,
+          nodeStatus: (_) async => null,
+          verifyStaged: (_, __) async {
+            stagedChecked = true;
+            return 'must not be checked';
+          },
+        );
+
+    await app.prepareResume(password: 'pw');
+
+    expect(app.resumeCheck, ResumeCheck.readyToApply);
+    expect(stagedChecked, isFalse);
+    expect(app.selectedImage, isNull);
+    expect(app.selectedSha256, sha);
+    expect(app.selectedImageSize, 16);
+    expect(app.selectedVersion, version);
+
+    app.finishResumeApply();
+    expect(app.updatePhase, UpdatePhase.readyToApply);
+    expect(app.otaMethod, OtaMethod.onlineFetch);
+
+    await app.applyAndVerify(expectedVersion: version);
+
+    expect(app.verifyMatched, isTrue);
+    expect(app.updatePhase, UpdatePhase.done);
+    expect(app.resumePlan, isNull);
+    expect(await app.resumeStore!.load(), isNull);
+    final client = app.client as _ScriptedClient;
+    expect(client.commands, contains('ota apply'));
+    expect(client.commands, isNot(contains('ota fetch start')));
+  });
+
+  test('a timeout while polling a download keeps the plan and does not abort',
+      () async {
+    const env = 'xiao_s3_wio_repeater_observer';
+    const version = 'v1.18.0-r4';
+    final bytes = Uint8List.fromList('a firmware image'.codeUnits);
+    final prefix = _sha16(bytes);
+    final sha = bytesToHex(AppState.sha256List(bytes));
+    final app = await _appWithFlow({
+      'ota status':
+          'running=v1.18.0 sha=2979666babcfc001 state=idle size=0 off=0 err=0',
+      'ota status:ready': 'true',
+      'ota status:readyLine':
+          'running=$version sha=$prefix state=ready size=16 off=16 err=0',
+      'ota fetch ver': 'OK - online version set ver=$version',
+      'ota fetch sha': 'OK - online sha set sha=$sha',
+      'ota fetch start': 'OK - online fetch armed ver=$version',
+      'ota net': 'net=ready ver=$version sha=$sha got=16 size=16 err=0',
+    });
+    app.nodeInfo = nodeInfo(
+        targetId: targetIdForEnvironment(env),
+        features: otaFeatDelta | otaFeatApply | otaFeatOnlineFetch);
+    await _selectImage(app, env, version, github: true);
+    app.setOtaMethod(OtaMethod.onlineFetch);
+    // The ready poll in awaitReady is the third ota status read.
+    (app.client as _ScriptedClient).throwOnStatusCall = 3;
+
+    await expectLater(
+      app.runUpdate(version: version),
+      throwsA(isA<UpdateFlowException>()
+          .having((e) => e.message, 'message', contains('download failed'))),
+    );
+
+    expect(app.updatePhase, UpdatePhase.failed);
+    expect(app.resumePlan?.onlineFetch, isTrue);
+    expect(await app.resumeStore!.load(), isNotNull);
+    final client = app.client as _ScriptedClient;
+    expect(client.commands, isNot(contains('ota abort')));
+  });
+
+  test('cancelling an online download aborts it and clears the plan', () async {
+    const env = 'xiao_s3_wio_repeater_observer';
+    const version = 'v1.18.0-r4';
+    final sha = bytesToHex(
+        AppState.sha256List(Uint8List.fromList('a firmware image'.codeUnits)));
+    final app = await _appWithFlow({
+      'ota status':
+          'running=v1.18.0 sha=2979666babcfc001 state=idle size=0 off=0 err=0',
+      'ota fetch ver': 'OK - online version set ver=$version',
+      'ota fetch sha': 'OK - online sha set sha=$sha',
+      'ota fetch start': 'OK - online fetch armed ver=$version',
+      'ota net': 'net=asset ver=$version sha=$sha got=0 size=16 err=0',
+    });
+    app.nodeInfo = nodeInfo(
+        targetId: targetIdForEnvironment(env),
+        features: otaFeatDelta | otaFeatApply | otaFeatOnlineFetch);
+    await _selectImage(app, env, version, github: true);
+    app.setOtaMethod(OtaMethod.onlineFetch);
+    (app.client as _ScriptedClient).onCommand = (command) {
+      if (command == 'ota net') app.requestCancel();
+    };
+
+    await expectLater(
+      app.runUpdate(version: version),
+      throwsA(isA<UpdateFlowException>()
+          .having((e) => e.message, 'message', contains('was stopped'))),
+    );
+
+    final client = app.client as _ScriptedClient;
+    expect(client.commands, contains('ota abort'));
+    expect(app.resumePlan, isNull);
+    expect(await app.resumeStore!.load(), isNull);
+  });
+
+  test('a fresh sign-in finds a verified staged image ready to apply',
+      () async {
+    const env = 'xiao_s3_wio_repeater_observer';
+    const version = 'v1.18.0-r4';
+    final app = await _appWithFlow({
+      'ota status':
+          'running=v1.18.0 sha=2979666babcfc001 state=ready size=16 off=16 err=0',
+      'get radio': '__timeout__',
+      'radio2 status': '__timeout__',
+    });
+    _answerNodeInfo(app, targetIdForEnvironment(env));
+    await _selectImage(app, env, version, github: true);
+
+    await app.probe();
+
+    expect(app.probeError, isNull);
+    expect(app.nodeStatus?.state, OtaPhase.ready);
+    // The follow-up CLI reads timed out without derailing the sign-in.
+    expect(app.nodePreset, isNull);
+    expect(app.radio2Enabled, isNull);
+    expect(app.updatePhase, UpdatePhase.readyToApply);
+    expect(
+        app.log.join('\n'), contains('already holds a verified staged image'));
+    final client = app.client as _ScriptedClient;
+    expect(client.commands, isNot(contains('ota abort')));
+  });
+
+  test('a fresh sign-in ignores a ready staging of a different size', () async {
+    const env = 'xiao_s3_wio_repeater_observer';
+    const version = 'v1.18.0-r4';
+    final app = await _appWithFlow({
+      'ota status':
+          'running=v1.18.0 sha=2979666babcfc001 state=ready size=999 off=999 err=0',
+    });
+    _answerNodeInfo(app, targetIdForEnvironment(env));
+    await _selectImage(app, env, version, github: true);
+
+    await app.probe();
+
+    expect(app.probeError, isNull);
+    expect(app.nodeStatus?.state, OtaPhase.ready);
+    expect(app.updatePhase, UpdatePhase.idle);
+  });
+
+  test('a fresh sign-in leaves a staging node untouched', () async {
+    const env = 'xiao_s3_wio_repeater_observer';
+    const version = 'v1.18.0-r4';
+    final app = await _appWithFlow({
+      'ota status':
+          'running=v1.18.0 sha=2979666babcfc001 state=staging size=16 off=8 err=0',
+    });
+    _answerNodeInfo(app, targetIdForEnvironment(env));
+    await _selectImage(app, env, version, github: true);
+
+    await app.probe();
+
+    expect(app.probeError, isNull);
+    expect(app.nodeStatus?.state, OtaPhase.staging);
+    expect(app.updatePhase, UpdatePhase.idle);
+    final client = app.client as _ScriptedClient;
+    expect(client.commands, isNot(contains('ota abort')));
+  });
+
+  test('a fresh sign-in recovers a downloaded image from the saved plan',
+      () async {
+    const env = 'xiao_s3_wio_repeater_observer';
+    const version = 'v1.18.0-r4';
+    final sha = bytesToHex(
+        AppState.sha256List(Uint8List.fromList('a firmware image'.codeUnits)));
+    final app = await _appWithFlow({
+      'ota status':
+          'running=v1.18.0 sha=2979666babcfc001 state=ready size=16 off=16 err=0',
+    });
+    _answerNodeInfo(app, targetIdForEnvironment(env));
+    app.resumePlan = ResumePlan(
+      createdAt: 1,
+      targetPublicKeyHex: contact('Roof').publicKeyHex,
+      targetName: 'Roof',
+      imageSha256: sha,
+      imageSize: 16,
+      version: version,
+      targetId: targetIdForEnvironment(env),
+      runningSha256: '',
+      frames: const [],
+      radioMode: 0,
+      radioPreset: null,
+      radioDurationMinutes: 10,
+      enabledRadio2ForUpdate: false,
+      manualRoutePath: '',
+      transportKind: 'tcp',
+      tcpHost: '127.0.0.1',
+      tcpPort: 5000,
+      bleDeviceId: null,
+      onlineFetch: true,
+    );
+
+    await app.probe();
+
+    expect(app.probeError, isNull);
+    expect(app.updatePhase, UpdatePhase.readyToApply);
+    expect(app.otaMethod, OtaMethod.onlineFetch);
+    expect(app.selectedImage, isNull);
+    expect(app.selectedSha256, sha);
+    expect(app.selectedImageSize, 16);
+    expect(app.selectedVersion, version);
+  });
+
+  test(
+      'a fresh sign-in does not offer a staging the saved plan says is '
+      'a different image of the same size', () async {
+    const env = 'xiao_s3_wio_repeater_observer';
+    const version = 'v1.18.0-r4';
+    // The selection is 'a firmware image'; the saved plan describes a
+    // different 16-byte image staged on this repeater.
+    final otherSha = bytesToHex(
+        AppState.sha256List(Uint8List.fromList('b firmware image'.codeUnits)));
+    final app = await _appWithFlow({
+      'ota status':
+          'running=v1.18.0 sha=2979666babcfc001 state=ready size=16 off=16 err=0',
+    });
+    _answerNodeInfo(app, targetIdForEnvironment(env));
+    await _selectImage(app, env, version, github: true);
+    app.resumePlan = ResumePlan(
+      createdAt: 1,
+      targetPublicKeyHex: contact('Roof').publicKeyHex,
+      targetName: 'Roof',
+      imageSha256: otherSha,
+      imageSize: 16,
+      version: version,
+      targetId: targetIdForEnvironment(env),
+      runningSha256: '',
+      frames: const [],
+      radioMode: 0,
+      radioPreset: null,
+      radioDurationMinutes: 10,
+      enabledRadio2ForUpdate: false,
+      manualRoutePath: '',
+      transportKind: 'tcp',
+      tcpHost: '127.0.0.1',
+      tcpPort: 5000,
+      bleDeviceId: null,
+      onlineFetch: true,
+    );
+
+    await app.probe();
+
+    expect(app.probeError, isNull);
+    expect(app.nodeStatus?.state, OtaPhase.ready);
+    expect(app.updatePhase, UpdatePhase.idle);
+    expect(app.log.join('\n'),
+        isNot(contains('already holds a verified staged image')));
+  });
+
+  test('an online download keeps a verified staging of the selected size',
+      () async {
+    const env = 'xiao_s3_wio_repeater_observer';
+    const version = 'v1.18.0-r4';
+    final app = await _appWithFlow({
+      'ota status':
+          'running=v1.18.0 sha=2979666babcfc001 state=ready size=16 off=16 err=0',
+    });
+    app.nodeInfo = nodeInfo(
+        targetId: targetIdForEnvironment(env),
+        features: otaFeatDelta | otaFeatApply | otaFeatOnlineFetch);
+    await _selectImage(app, env, version, github: true);
+    app.setOtaMethod(OtaMethod.onlineFetch);
+
+    await app.runUpdate(version: version);
+
+    expect(app.updatePhase, UpdatePhase.readyToApply);
+    expect(app.resumePlan?.onlineFetch, isTrue);
+    final client = app.client as _ScriptedClient;
+    expect(client.commands, isNot(contains('ota fetch start')));
+    expect(client.commands, isNot(contains('ota abort')));
+  });
+
+  test('an online download clears a stranded staging before downloading',
+      () async {
+    const env = 'xiao_s3_wio_repeater_observer';
+    const version = 'v1.18.0-r4';
+    final bytes = Uint8List.fromList('a firmware image'.codeUnits);
+    final prefix = _sha16(bytes);
+    final sha = bytesToHex(AppState.sha256List(bytes));
+    final app = await _appWithFlow({
+      'ota status':
+          'running=v1.18.0 sha=2979666babcfc001 state=staging size=16 off=8 err=0',
+      'ota status:ready': 'true',
+      'ota status:readyLine':
+          'running=$version sha=$prefix state=ready size=16 off=16 err=0',
+      'ota fetch ver': 'OK - online version set ver=$version',
+      'ota fetch sha': 'OK - online sha set sha=$sha',
+      'ota fetch start': 'OK - online fetch armed ver=$version',
+      'ota net': 'net=ready ver=$version sha=$sha got=16 size=16 err=0',
+    });
+    app.nodeInfo = nodeInfo(
+        targetId: targetIdForEnvironment(env),
+        features: otaFeatDelta | otaFeatApply | otaFeatOnlineFetch);
+    await _selectImage(app, env, version, github: true);
+    app.setOtaMethod(OtaMethod.onlineFetch);
+
+    await app.runUpdate(version: version);
+
+    expect(app.updatePhase, UpdatePhase.readyToApply);
+    final client = app.client as _ScriptedClient;
+    expect(client.commands, contains('ota abort'));
+    expect(client.commands, contains('ota fetch start'));
+  });
+
+  test('an online download clears a ready staging of a different size',
+      () async {
+    const env = 'xiao_s3_wio_repeater_observer';
+    const version = 'v1.18.0-r4';
+    final bytes = Uint8List.fromList('a firmware image'.codeUnits);
+    final prefix = _sha16(bytes);
+    final sha = bytesToHex(AppState.sha256List(bytes));
+    final app = await _appWithFlow({
+      'ota status':
+          'running=v1.18.0 sha=2979666babcfc001 state=ready size=999 off=999 err=0',
+      'ota status:ready': 'true',
+      'ota status:readyLine':
+          'running=$version sha=$prefix state=ready size=16 off=16 err=0',
+      'ota fetch ver': 'OK - online version set ver=$version',
+      'ota fetch sha': 'OK - online sha set sha=$sha',
+      'ota fetch start': 'OK - online fetch armed ver=$version',
+      'ota net': 'net=ready ver=$version sha=$sha got=16 size=16 err=0',
+    });
+    app.nodeInfo = nodeInfo(
+        targetId: targetIdForEnvironment(env),
+        features: otaFeatDelta | otaFeatApply | otaFeatOnlineFetch);
+    await _selectImage(app, env, version, github: true);
+    app.setOtaMethod(OtaMethod.onlineFetch);
+
+    await app.runUpdate(version: version);
+
+    expect(app.updatePhase, UpdatePhase.readyToApply);
+    final client = app.client as _ScriptedClient;
+    expect(client.commands, contains('ota abort'));
+    expect(client.commands, contains('ota fetch start'));
+  });
+
+  test(
+      'an online download does not preserve a staging the saved plan '
+      'describes as a different image of the same size', () async {
+    const env = 'xiao_s3_wio_repeater_observer';
+    const version = 'v1.18.0-r4';
+    final bytes = Uint8List.fromList('a firmware image'.codeUnits);
+    final prefix = _sha16(bytes);
+    final sha = bytesToHex(AppState.sha256List(bytes));
+    final otherSha = bytesToHex(
+        AppState.sha256List(Uint8List.fromList('b firmware image'.codeUnits)));
+    final app = await _appWithFlow({
+      'ota status':
+          'running=v1.18.0 sha=2979666babcfc001 state=ready size=16 off=16 err=0',
+      'ota status:ready': 'true',
+      'ota status:readyLine':
+          'running=$version sha=$prefix state=ready size=16 off=16 err=0',
+      'ota fetch ver': 'OK - online version set ver=$version',
+      'ota fetch sha': 'OK - online sha set sha=$sha',
+      'ota fetch start': 'OK - online fetch armed ver=$version',
+      'ota net': 'net=ready ver=$version sha=$sha got=16 size=16 err=0',
+    });
+    app.nodeInfo = nodeInfo(
+        targetId: targetIdForEnvironment(env),
+        features: otaFeatDelta | otaFeatApply | otaFeatOnlineFetch);
+    await _selectImage(app, env, version, github: true);
+    app.setOtaMethod(OtaMethod.onlineFetch);
+    app.resumePlan = ResumePlan(
+      createdAt: 1,
+      targetPublicKeyHex: contact('Roof').publicKeyHex,
+      targetName: 'Roof',
+      imageSha256: otherSha,
+      imageSize: 16,
+      version: version,
+      targetId: targetIdForEnvironment(env),
+      runningSha256: '',
+      frames: const [],
+      radioMode: 0,
+      radioPreset: null,
+      radioDurationMinutes: 10,
+      enabledRadio2ForUpdate: false,
+      manualRoutePath: '',
+      transportKind: 'tcp',
+      tcpHost: '127.0.0.1',
+      tcpPort: 5000,
+      bleDeviceId: null,
+      onlineFetch: true,
+    );
+
+    await app.runUpdate(version: version);
+
+    expect(app.updatePhase, UpdatePhase.readyToApply);
+    expect(app.resumePlan?.imageSha256, sha);
+    final client = app.client as _ScriptedClient;
+    expect(client.commands, contains('ota abort'));
+    expect(client.commands, contains('ota fetch start'));
   });
 
   test('a WiFi page upload verifies after the reboot drops the reply',

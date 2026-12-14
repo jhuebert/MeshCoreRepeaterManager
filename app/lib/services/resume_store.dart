@@ -34,6 +34,7 @@ class ResumePlan {
     required this.bleDeviceId,
     this.nextExpected = 1,
     this.sessionId = 0,
+    this.onlineFetch = false,
     this.cumulativeRetries = 0,
     this.cumulativeDuplicateOps = 0,
     this.cumulativeFailedAsks = 0,
@@ -67,6 +68,12 @@ class ResumePlan {
   /// structured status op; a mismatch on reconnect means the repeater itself
   /// restarted and the staged bytes are gone. Zero is the legacy value.
   final int sessionId;
+
+  /// True when the repeater downloaded the image itself (observer fetch)
+  /// rather than receiving an op stream from the app. Such a plan carries
+  /// no frames: it only records which verified image the node is staging,
+  /// so a reconnect can offer the apply without any local image bytes.
+  final bool onlineFetch;
 
   /// Re-send counters for the whole update, kept across pause and resume so
   /// a resumed run does not restart them at zero. Zero in records saved
@@ -105,6 +112,7 @@ class ResumePlan {
         'ble': bleDeviceId,
         'next': nextExpected,
         'sid': sessionId,
+        'fetch': onlineFetch,
         'ret': cumulativeRetries,
         'dup': cumulativeDuplicateOps,
         'fask': cumulativeFailedAsks,
@@ -144,6 +152,8 @@ class ResumePlan {
     if (next is! int) return null;
     final sid = json['sid'];
     final sessionId = sid is int ? sid : 0; // old records had no session id
+    // Old records predate observer downloads and have no fetch flag.
+    final onlineFetch = json['fetch'] == true;
     final ret = json['ret'];
     final cumulativeRetries = ret is int && ret > 0
         ? ret
@@ -177,6 +187,7 @@ class ResumePlan {
       bleDeviceId: str('ble'),
       nextExpected: next,
       sessionId: sessionId,
+      onlineFetch: onlineFetch,
       cumulativeRetries: cumulativeRetries,
       cumulativeDuplicateOps: cumulativeDuplicateOps,
       cumulativeFailedAsks: cumulativeFailedAsks,

@@ -152,7 +152,13 @@ class ResumeController {
         problem: 'The repeater did not answer `ota status`.',
       );
     }
-    if (cliStatus.size != plan.imageSize || cliStatus.offset > plan.imageSize) {
+    // An observer download plan may carry no known size (size 0); the
+    // node's own size is then the only fact, and the SHA gate already
+    // proved the staged image when it reached ready.
+    final sizeKnown = !plan.onlineFetch || plan.imageSize > 0;
+    if (sizeKnown &&
+        (cliStatus.size != plan.imageSize ||
+            cliStatus.offset > plan.imageSize)) {
       return ResumeDecision(
         check: ResumeCheck.unavailable,
         target: target,
@@ -173,6 +179,17 @@ class ResumeController {
         target: target,
         problem: 'The repeater no longer holds the staged update. The firmware '
             'is still saved here, but the upload must start over.',
+      );
+    }
+    if (plan.onlineFetch) {
+      // The node downloads this image itself; there is no op stream to
+      // resume. Until it reports ready the only honest answer is to wait
+      // and check again. The saved plan stays for that recheck.
+      return ResumeDecision(
+        check: ResumeCheck.unavailable,
+        target: target,
+        problem: 'The repeater is still downloading this update. '
+            'Check again in a bit.',
       );
     }
     // Before sending more ops, prove the bytes already staged are the prefix

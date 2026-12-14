@@ -11,6 +11,7 @@ ResumePlan _plan({
   LoRaPreset? preset,
   String transport = 'tcp',
   String? ble,
+  bool onlineFetch = false,
   int cumulativeRetries = 0,
   int cumulativeDuplicateOps = 0,
   int cumulativeFailedAsks = 0,
@@ -45,6 +46,7 @@ ResumePlan _plan({
       bleDeviceId: ble,
       nextExpected: 42,
       sessionId: 0x12345678,
+      onlineFetch: onlineFetch,
       cumulativeRetries: cumulativeRetries,
       cumulativeDuplicateOps: cumulativeDuplicateOps,
       cumulativeFailedAsks: cumulativeFailedAsks,
@@ -96,6 +98,7 @@ void main() {
     expect(decoded.bleDeviceId, 'AA:BB:CC:DD:EE:FF');
     expect(decoded.nextExpected, 42);
     expect(decoded.sessionId, 0x12345678);
+    expect(decoded.onlineFetch, isFalse);
     expect(decoded.cumulativeRetries, 11);
     expect(decoded.cumulativeDuplicateOps, 7);
     expect(decoded.cumulativeFailedAsks, 3);
@@ -132,6 +135,18 @@ void main() {
     expect(decoded.transportKind, 'ble');
     expect(decoded.bleDeviceId, '11:22:33');
     expect(decoded.targetName, plan.targetName);
+    expect(decoded.version, plan.version);
+  });
+
+  test('an observer download plan round trips with no frames', () {
+    final plan = _plan(frames: const [], onlineFetch: true);
+    final decoded = ResumeStore.decode(ResumeStore.encode(plan));
+
+    expect(decoded, isNotNull);
+    expect(decoded!.onlineFetch, isTrue);
+    expect(decoded.frames, isEmpty);
+    expect(decoded.imageSha256, plan.imageSha256);
+    expect(decoded.imageSize, plan.imageSize);
     expect(decoded.version, plan.version);
   });
 
@@ -242,6 +257,9 @@ void main() {
     final legacy = _plan().toJson();
     legacy['sid'] = null;
     expect(ResumePlan.fromJson(legacy, const [])!.sessionId, 0);
+    // Records saved before observer downloads existed have no fetch flag.
+    final legacyFetch = _plan().toJson()..remove('fetch');
+    expect(ResumePlan.fromJson(legacyFetch, const [])!.onlineFetch, isFalse);
     // Records saved before the re-send counters existed decode as zero.
     legacy.remove('ret');
     legacy.remove('dup');

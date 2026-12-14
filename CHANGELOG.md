@@ -22,6 +22,10 @@ All notable changes to MeshCoreRepeaterManager are documented here. The format f
   Pausing an update and continuing it later no longer restarts the re-send
   counts at zero for the new session, so the totals at the end of a resumed
   update cover every session of that update.
+- **A downloaded update can be recovered after losing the connection.**
+  If the connection is lost after the repeater downloaded and verified an
+  update itself, reconnecting now offers to apply the staged image instead
+  of stranding it.
 
 ### Added
 

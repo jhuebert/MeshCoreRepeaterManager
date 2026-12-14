@@ -331,6 +331,11 @@ class AppState extends ChangeNotifier {
       (wifiLink == WifiLinkState.connected || wifiSsid != null);
 
   void setOtaMethod(OtaMethod method) {
+    // Recovered facts describe an image this repeater staged itself; they
+    // are only a selection while the download method is the one that
+    // applies it. Cleared even when the method is unchanged, because a
+    // restore may have set them while another method was already active.
+    if (method != OtaMethod.onlineFetch) _clearRecoveredSelection();
     if (otaMethod == method) return;
     otaMethod = method;
     clearWifiRun();
@@ -407,6 +412,16 @@ class AppState extends ChangeNotifier {
 
   Uint8List? _selectedImage;
   Uint8List? get selectedImage => _selectedImage;
+
+  /// Selection facts restored from a saved observer-download plan, for the
+  /// case where no local image bytes are on this device. The repeater
+  /// already holds the verified image, so the apply only needs its SHA-256,
+  /// size and version to prove the result after the reboot. Cleared whenever
+  /// an explicit selection is made.
+  String? _recoveredSha256;
+  int? _recoveredImageSize;
+  String? _recoveredVersion;
+  int? _recoveredTargetId;
   bool imageLoading = false;
   String? imageError;
 
@@ -876,6 +891,10 @@ class AppState extends ChangeNotifier {
     companionPreset = null;
     companionPathHashMode = null;
     manualRoutePath = '';
+    // The saved plan survives a disconnect and re-derives the recovered
+    // selection on the next sign-in; the in-memory facts must not, or
+    // they would pose as a selection for whatever repeater comes next.
+    _clearRecoveredSelection();
     _resetWifiFacts();
   }
 
@@ -966,6 +985,9 @@ class AppState extends ChangeNotifier {
     manualRouteError = null;
     probeError = null;
     probeTimedOut = false;
+    // A recovered selection belongs to the previous repeater's staged
+    // image; it must never pose as a selection for the new target.
+    _clearRecoveredSelection();
     _resetWifiFacts();
   }
 
@@ -1051,6 +1073,56 @@ class AppState extends ChangeNotifier {
             if (wifiLink != WifiLinkState.connected) {
               wifiSsid = parseWifiSsid(await _cliQuiet(t, 'get wifi.ssid'));
             }
+          }
+          // A repeater that already holds a verified staged image (a
+          // download finished, then the connection was lost) is not a dead
+          // end: surface it as ready to apply instead of letting the next
+          // attempt discard it as stale. Only a size we know, from the
+          // current selection or a saved download plan for this repeater,
+          // may match, and never while an update is running here.
+          final savedPlan = resumePlan;
+          final fetchPlanForNode = savedPlan != null &&
+                  savedPlan.onlineFetch &&
+                  savedPlan.targetPublicKeyHex.toLowerCase() ==
+                      t.publicKeyHex.toLowerCase()
+              ? savedPlan
+              : null;
+          final planForNode = fetchPlanForNode != null &&
+                  fetchPlanForNode.imageSize == status.size
+              ? fetchPlanForNode
+              : null;
+          // A saved download plan for this repeater says what its staged
+          // image is. A selection with a different SHA-256 is a different
+          // image, even at the same size, and must not be offered it.
+          final selectionSha = selectedSha256;
+          final contradictingSelection = planForNode != null &&
+              selectionSha != null &&
+              selectionSha.toLowerCase() !=
+                  planForNode.imageSha256.toLowerCase();
+          // With such a plan saved, only its own size may match: a staging
+          // of another size is not the planned image, whatever the current
+          // selection happens to weigh.
+          final knownSize = fetchPlanForNode != null
+              ? planForNode?.imageSize
+              : selectedImageSize;
+          if (status.state == OtaPhase.ready &&
+              knownSize != null &&
+              knownSize > 0 &&
+              knownSize == status.size &&
+              !contradictingSelection &&
+              (updatePhase == UpdatePhase.idle ||
+                  updatePhase == UpdatePhase.failed ||
+                  updatePhase == UpdatePhase.readyToApply)) {
+            if (planForNode != null &&
+                selectedAsset == null &&
+                selectedLibraryEntry == null &&
+                _selectedImage == null) {
+              _setRecoveredSelection(planForNode);
+              setOtaMethod(OtaMethod.onlineFetch);
+            }
+            updatePhase = UpdatePhase.readyToApply;
+            log_('the repeater already holds a verified staged image '
+                'ready to apply');
           }
           // A new node needs a fresh comparison against its own running image.
           if (_selectedImage != null) clearComparison();
@@ -1338,6 +1410,7 @@ class AppState extends ChangeNotifier {
     selectedLibraryEntry = null;
     selectedBoardOverride = null;
     needsBoardForImage = false;
+    _clearRecoveredSelection();
     _selectedImage = null;
     clearComparison();
     imageLoading = true;
@@ -1518,6 +1591,7 @@ class AppState extends ChangeNotifier {
       selectedAsset = null;
       selectedBoardOverride = null;
       needsBoardForImage = false;
+      _clearRecoveredSelection();
       _selectedImage = null;
       clearComparison();
       imageError = null;
@@ -1569,6 +1643,7 @@ class AppState extends ChangeNotifier {
     selectedAsset = null;
     selectedBoardOverride = null;
     needsBoardForImage = false;
+    _clearRecoveredSelection();
     _selectedImage = null;
     clearComparison();
     imageLoading = true;
@@ -1775,8 +1850,12 @@ class AppState extends ChangeNotifier {
     final asset = selectedAsset;
     if (asset != null) return asset.env;
     final entry = selectedLibraryEntry;
-    if (entry == null) return null;
-    return selectedBoardOverride ?? entry.env;
+    if (entry != null) return selectedBoardOverride ?? entry.env;
+    final recoveredTargetId = _recoveredTargetId;
+    if (recoveredTargetId != null) {
+      return environmentForTargetId(recoveredTargetId);
+    }
+    return null;
   }
 
   /// Give the handshake another, longer chance before asking the operator to
@@ -1845,7 +1924,9 @@ class AppState extends ChangeNotifier {
   /// Version of the current selection. Release versions are already the
   /// sha-free `v<version>` token, so this is also what the UI shows.
   String? get selectedVersion =>
-      selectedAsset?.version ?? selectedLibraryEntry?.version;
+      selectedAsset?.version ??
+      selectedLibraryEntry?.version ??
+      _recoveredVersion;
 
   /// Version token accepted by `ota fetch ver`. The firmware strips a leading
   /// `v` itself, but sending the bare token keeps the CLI reply readable.
@@ -1867,13 +1948,17 @@ class AppState extends ChangeNotifier {
     if (_selectedImage != null) return bytesToHex(sha256List(_selectedImage!));
     final stored = selectedLibraryEntry?.sha256.toLowerCase();
     if (stored != null && stored.length == 64) return stored;
+    if (_recoveredSha256 != null && _recoveredSha256!.length == 64) {
+      return _recoveredSha256;
+    }
     return null;
   }
 
   int? get selectedImageSize =>
       selectedAsset?.size ??
       selectedLibraryEntry?.size ??
-      _selectedImage?.length;
+      _selectedImage?.length ??
+      _recoveredImageSize;
 
   /// Online fetch builds its download URL from the repeater's own environment,
   /// so the selected image must be for that exact build.
@@ -2385,6 +2470,27 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Save the recovery record for an observer download. The repeater holds
+  /// the image, so the plan carries no frames, only the version, SHA-256
+  /// and size needed to offer the apply after a reconnect.
+  Future<void> _saveOnlineFetchPlan(
+    Contact t, {
+    required String version,
+    required String sha,
+    int? size,
+  }) =>
+      saveResumePlan(
+        t: t,
+        image: _selectedImage,
+        targetId: nodeInfo?.targetId ?? 0,
+        frames: const <Uint8List>[],
+        version: version,
+        sha256: sha,
+        imageSize: size,
+        onlineFetch: true,
+        sessionId: 0,
+      );
+
   /// Observer-only download: the repeater fetches the release itself, verifies
   /// it into its spare slot, and waits for the same commit step as LoRa.
   Future<void> runOnlineFetch({required String version}) async {
@@ -2397,19 +2503,56 @@ class AppState extends ChangeNotifier {
     }
     final token = selectedVersionToken!;
     final sha = selectedSha256!;
+    final size = selectedImageSize;
     cancelRequested = false;
     onlineNetStatus = null;
     updatePhase = UpdatePhase.staging;
     log_('arming the download of $token on the repeater');
     notifyListeners();
 
-    await flow.clearStaleStaging(t);
-    await flow.startOnlineFetch(t, token, sha);
-    updatePhase = UpdatePhase.transferring;
-    notifyListeners();
-
     final deadline = DateTime.now().add(const Duration(minutes: 10));
     try {
+      // A verified image from an earlier attempt that was never applied is
+      // kept, not discarded as stale, when it is the size this run
+      // selected: offer the commit instead of downloading it all again.
+      final existing = await flow.status(t);
+      // A saved plan for this repeater with a different SHA-256 describes
+      // a different staged image, even at the same size: never preserve
+      // it as this run's image.
+      final savedPlan = resumePlan;
+      final planContradictsSelection = savedPlan != null &&
+          savedPlan.targetPublicKeyHex.toLowerCase() ==
+              t.publicKeyHex.toLowerCase() &&
+          savedPlan.imageSha256.toLowerCase() != sha.toLowerCase();
+      if (existing?.state == OtaPhase.ready &&
+          size != null &&
+          size > 0 &&
+          existing!.size == size &&
+          !planContradictsSelection) {
+        await _saveOnlineFetchPlan(t, version: version, sha: sha, size: size);
+        updatePhase = UpdatePhase.readyToApply;
+        log_('the repeater already holds a verified staged image '
+            'ready to apply');
+        notifyListeners();
+        return;
+      }
+      if (existing != null &&
+          (existing.state == OtaPhase.staging ||
+              existing.state == OtaPhase.ready)) {
+        log_(existing.state == OtaPhase.ready
+            ? 'discarding a verified staging that was never applied'
+            : 'clearing a stranded partial staging '
+                '(off=${existing.offset} of ${existing.size} bytes)');
+        await flow.abortQuietly(t);
+      }
+      // Save the recovery record before arming the download, so losing the
+      // connection (or the app) cannot strand a verified image on the
+      // repeater with nothing here to offer the apply.
+      await _saveOnlineFetchPlan(t, version: version, sha: sha, size: size);
+      await flow.startOnlineFetch(t, token, sha);
+      updatePhase = UpdatePhase.transferring;
+      notifyListeners();
+
       while (DateTime.now().isBefore(deadline) && !cancelRequested) {
         final net = await flow.netStatus(t);
         if (net != null) {
@@ -2432,6 +2575,7 @@ class AppState extends ChangeNotifier {
       }
       if (cancelRequested) {
         await flow.abortQuietly(t);
+        await _discardResumeRecord();
         throw UpdateFlowException('the download was stopped');
       }
       await flow.awaitReady(t);
@@ -2439,6 +2583,9 @@ class AppState extends ChangeNotifier {
       log_('the repeater downloaded and verified the image');
       notifyListeners();
     } catch (e) {
+      // A lost connection is not a cancelled download: the repeater may
+      // still be fetching, and the saved plan lets a reconnect check again.
+      // Only the cancel branch above aborts the node's download.
       updatePhase = UpdatePhase.failed;
       notifyListeners();
       if (e is UpdateFlowException) rethrow;
@@ -2822,12 +2969,15 @@ class AppState extends ChangeNotifier {
 
   Future<void> saveResumePlan({
     required Contact t,
-    required Uint8List image,
+    Uint8List? image,
     required int targetId,
     required List<Uint8List> frames,
     required String version,
     int nextExpected = 1,
     int? sessionId,
+    bool onlineFetch = false,
+    String? sha256,
+    int? imageSize,
     int? cumulativeRetries,
     int? cumulativeDuplicateOps,
     int? cumulativeFailedAsks,
@@ -2839,8 +2989,11 @@ class AppState extends ChangeNotifier {
         createdAt: DateTime.now().millisecondsSinceEpoch,
         targetPublicKeyHex: t.publicKeyHex,
         targetName: t.name,
-        imageSha256: bytesToHex(sha256List(image)),
-        imageSize: image.length,
+        imageSha256: sha256 ??
+            (image != null
+                ? bytesToHex(sha256List(image))
+                : selectedSha256 ?? ''),
+        imageSize: imageSize ?? image?.length ?? selectedImageSize ?? 0,
         version: version,
         targetId: targetId,
         runningSha256:
@@ -2860,6 +3013,7 @@ class AppState extends ChangeNotifier {
         // A pause or the post-transfer save keeps the id already on the plan;
         // the first save of a fresh update has no OP_START yet, so no id.
         sessionId: sessionId ?? resumePlan?.sessionId ?? 0,
+        onlineFetch: onlineFetch,
         cumulativeRetries:
             cumulativeRetries ?? resumePlan?.cumulativeRetries ?? 0,
         cumulativeDuplicateOps:
@@ -2906,8 +3060,23 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  void _setRecoveredSelection(ResumePlan plan) {
+    _recoveredSha256 = plan.imageSha256.toLowerCase();
+    _recoveredImageSize = plan.imageSize > 0 ? plan.imageSize : null;
+    _recoveredVersion = plan.version.isEmpty ? null : plan.version;
+    _recoveredTargetId = plan.targetId;
+  }
+
+  void _clearRecoveredSelection() {
+    _recoveredSha256 = null;
+    _recoveredImageSize = null;
+    _recoveredVersion = null;
+    _recoveredTargetId = null;
+  }
+
   Future<void> _discardResumeRecord() async {
     await resumeStore?.clear();
+    _clearRecoveredSelection();
     resumePlan = null;
     resumeCheck = ResumeCheck.idle;
     resumeProblem = null;
@@ -2990,6 +3159,9 @@ class AppState extends ChangeNotifier {
   /// Load the image and radio choice recorded with an interrupted update.
   /// Returns null on success or a message explaining what is missing.
   Future<String?> restoreResumeSelection(ResumePlan plan) async {
+    // Facts recovered for an earlier plan must not survive a restore that
+    // fails, or they would pose as this plan's selection.
+    _clearRecoveredSelection();
     final sha = plan.imageSha256.toLowerCase();
     LibraryEntry? entry;
     for (final e in libraryEntries) {
@@ -2999,12 +3171,32 @@ class AppState extends ChangeNotifier {
       }
     }
     if (entry == null) {
-      return 'The firmware image for this update is no longer on this device. '
-          'Save it again to continue.';
-    }
-    await selectLibraryEntryForUpdate(entry);
-    if (_selectedImage == null) {
-      return 'The saved firmware image could not be read.';
+      // An observer download needs no local bytes to apply: the repeater
+      // holds the verified image, and the plan's SHA-256, size and version
+      // are enough to prove the result after the reboot.
+      if (plan.onlineFetch && sha.length == 64) {
+        selectedAsset = null;
+        selectedLibraryEntry = null;
+        selectedBoardOverride = null;
+        needsBoardForImage = false;
+        _selectedImage = null;
+        clearComparison();
+        imageError = null;
+        _setRecoveredSelection(plan);
+      } else {
+        return 'The firmware image for this update is no longer on this device. '
+            'Save it again to continue.';
+      }
+    } else {
+      await selectLibraryEntryForUpdate(entry);
+      if (_selectedImage == null) {
+        if (plan.onlineFetch && sha.length == 64) {
+          imageError = null;
+          _setRecoveredSelection(plan);
+        } else {
+          return 'The saved firmware image could not be read.';
+        }
+      }
     }
     radioPlan = RadioPlan(
       mode: RadioMode
@@ -3106,6 +3298,9 @@ class AppState extends ChangeNotifier {
 
   /// The upload finished before the app died; only the apply is left.
   void finishResumeApply() {
+    if (resumePlan?.onlineFetch == true) {
+      setOtaMethod(OtaMethod.onlineFetch);
+    }
     updatePhase = UpdatePhase.readyToApply;
     log_('the repeater already holds the verified image: ready to apply');
     notifyListeners();
