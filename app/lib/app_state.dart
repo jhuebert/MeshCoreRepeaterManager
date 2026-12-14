@@ -476,6 +476,11 @@ class AppState extends ChangeNotifier {
   /// again). False when the node already had radio2 enabled.
   bool _enabledRadio2ForUpdate = false;
 
+  /// The companion contact path saved before an off-mesh plan forced it
+  /// zero-hop, and its encoded length. Null when no plan saved one.
+  int? _savedContactPathLen;
+  Uint8List? _savedContactPath;
+
   /// The repeater's configured radio2 preset, when it reported one. Used as
   /// the source of truth instead of asking the operator to guess it.
   LoRaPreset? radio2Preset;
@@ -2455,7 +2460,9 @@ class AppState extends ChangeNotifier {
     }
     // Resolve the route before arming so a bad manual path leaves no armed
     // staging session behind. Off-mesh modes are zero-hop by definition.
-    final route = radioPlan.requiresZeroHop ? OtaRoute.zeroHop() : _routeFor(t);
+    final route = radioPlan.requiresZeroHop
+        ? OtaRoute.zeroHop(manual: true)
+        : _routeFor(t);
     updatePhase =
         resume == null ? UpdatePhase.comparing : UpdatePhase.transferring;
     log_(resume == null
@@ -3078,6 +3085,10 @@ class AppState extends ChangeNotifier {
     }
     _radioMoved = false;
     _restorePreset = companionPreset ?? await _liveParams(link);
+    // Save the companion's stored route before the zero-hop push below
+    // overwrites it, so restore can put it back.
+    _savedContactPathLen = t.outPathLen;
+    _savedContactPath = Uint8List.fromList(t.outPath);
     if (radioPlan.mode == RadioMode.radio2) {
       if (radio2Enabled == true) {
         // Leave the node's own radio2 configuration alone; the app uses the
@@ -3101,6 +3112,16 @@ class AppState extends ChangeNotifier {
     await link.setRadioParams(_paramsFor(preset));
     _radioMoved = true;
     log_('companion tuned to ${preset.label}');
+    // Binary requests carry no per-packet path, so the companion would
+    // otherwise keep routing on the saved live-mesh path, and the relays
+    // on that path are not listening on this preset. Push zero-hop into
+    // the companion as well and mirror it locally. A failed push fails
+    // the arm, so runUpdate's finally restores the radios and the route.
+    await link.setContactPath(t, path: const [], encodedPathLen: 0);
+    t
+      ..outPathLen = 0
+      ..outPath = Uint8List(0);
+    log_('companion route to ${t.name} is zero-hop for the private channel');
     // The repeater retunes 2 s after queueing its CLI reply.
     await Future<void>.delayed(const Duration(seconds: 3));
   }
@@ -3143,14 +3164,43 @@ class AppState extends ChangeNotifier {
         await Future<void>.delayed(const Duration(seconds: 3));
       }
     }
+    // Put the saved live-mesh route back, in the companion and locally.
+    // This runs after the node restore commands above, which still had
+    // to travel zero-hop on the private preset. Best effort like the
+    // radio restore: a failure is logged, never raised over the outcome
+    // the transfer already reached.
+    final savedPathLen = _savedContactPathLen;
+    final savedPath = _savedContactPath;
+    if (savedPathLen != null && savedPath != null) {
+      try {
+        if (link != null) {
+          // -1 is the local form of the 0xFF no-route byte; both link
+          // implementations encode it back when they write the record.
+          final restoreLen = savedPathLen == 0xFF ? -1 : savedPathLen;
+          await link.setContactPath(t,
+              path: savedPath, encodedPathLen: restoreLen);
+          t
+            ..outPathLen = restoreLen
+            ..outPath = Uint8List.fromList(savedPath);
+          log_('saved route to ${t.name} restored on the companion');
+        }
+      } catch (e) {
+        log_('saved route restore failed: $e');
+      } finally {
+        _savedContactPathLen = null;
+        _savedContactPath = null;
+      }
+    }
     _radioMoved = false;
     notifyListeners();
   }
 
   /// Extend the repeater's temporary radio window at a window boundary.
   /// Called from inside the transfer engine so no op is in flight while the
-  /// node retunes (its 2 s defer re-applies the same preset, with no revert
-  /// gap when we renew before expiry).
+  /// node retunes. The node applies the preset about 2 s after the CLI
+  /// reply, so after a successful renewal we wait 3 s, exactly as the
+  /// initial arm in [_applyRadioPlan] does, before the next window is sent
+  /// into the retune.
   Future<void> _renewTempRadioIfNeeded(Contact t) async {
     if (radioPlan.mode != RadioMode.tempRadio) return;
     final preset = radioPlan.preset;
@@ -3163,6 +3213,8 @@ class AppState extends ChangeNotifier {
                 .tempRadioCommand);
         log_(
             'temporary channel renewed for ${RadioPlan.tempRadioChunkMinutes} min');
+        // The repeater retunes 2 s after queueing its CLI reply.
+        await Future<void>.delayed(const Duration(seconds: 3));
         return true;
       } catch (e) {
         log_('temporary channel renewal failed '
