@@ -30,6 +30,17 @@ All notable changes to MeshCoreRepeaterManager are documented here. The format f
   or Long range (the repeater's live settings). The frequency stays as it
   was, and every field can still be changed afterwards.
 
+### Changed
+
+- **Transfers now also respect the target repeater's own duty-cycle
+  setting.** During sign-in the app reads the repeater's airtime factor
+  (`get af`) and paces transfers by the lower of the companion's duty and
+  the repeater's own, so a repeater set to 10% duty is no longer paced at
+  the old 50% relay cap. On a direct zero-hop channel with no repeater
+  duty limit read, that arbitrary 50% cap no longer applies either. The
+  channel log line now says "pacing duty" and names the repeater duty
+  when it was read.
+
 ## [1.5.0] - 2026-12-12
 
 later
