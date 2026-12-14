@@ -676,6 +676,10 @@ class OtaTransfer {
   Completer<OtaReport>? _reportWaiter;
   OtaReport? _lastReport;
 
+  /// Watermark of the last progress emit, reused by the final emit before
+  /// a throw so a pausing caller keeps the position it last reported.
+  int? _lastOpsApplied;
+
   /// The START frame of this run, while the node has not yet answered.
   Uint8List? _start;
 
@@ -708,6 +712,7 @@ class OtaTransfer {
       ..reset()
       ..start();
     _reportSub = link.pushes.listen(_onPush);
+    _lastOpsApplied = null;
     try {
       if (resumeFrom > 1) {
         // Resuming: the node keeps its staged bytes and its arm is consumed.
@@ -763,6 +768,18 @@ class OtaTransfer {
         literalBytesSent: literalBytesSent,
         uniqueLiteralBytes: wireOps.uniqueLiteralBytes,
       );
+    } catch (_) {
+      // A window that fails partway (asks unanswered, resend rounds spent,
+      // link lost, cancelled) increments the re-send counters after the
+      // last progress emit. Emit once more with the current counts, at the
+      // last reported watermark, so a caller pausing on the throw saves
+      // them instead of stale window-end values.
+      _emitProgress(
+        phase: TransferPhase.sending,
+        opsApplied: _lastOpsApplied,
+        literalBytes: literalBytesSent,
+      );
+      rethrow;
     } finally {
       await _reportSub?.cancel();
       _reportSub = null;
@@ -1157,9 +1174,10 @@ class OtaTransfer {
     // Total ops the node can report as applied: every frame but OP_END, which
     // advances the watermark without being one of them.
     final total = wireOps.frames.length - 1;
+    _lastOpsApplied = opsApplied?.clamp(0, total);
     onProgress?.call(TransferProgress(
       phase: phase,
-      opsApplied: opsApplied?.clamp(0, total),
+      opsApplied: _lastOpsApplied,
       opsTotal: total,
       packetsSent: packetsSent,
       literalBytesSent: literalBytes,

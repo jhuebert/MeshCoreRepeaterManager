@@ -145,12 +145,13 @@ class ResumePlan {
     final sid = json['sid'];
     final sessionId = sid is int ? sid : 0; // old records had no session id
     final ret = json['ret'];
-    final cumulativeRetries =
-        ret is int ? ret : 0; // old records had no counters
+    final cumulativeRetries = ret is int && ret > 0
+        ? ret
+        : 0; // old records had no counters; negatives are corrupt
     final dup = json['dup'];
-    final cumulativeDuplicateOps = dup is int ? dup : 0;
+    final cumulativeDuplicateOps = dup is int && dup > 0 ? dup : 0;
     final fask = json['fask'];
-    final cumulativeFailedAsks = fask is int ? fask : 0;
+    final cumulativeFailedAsks = fask is int && fask > 0 ? fask : 0;
     String? str(String key) => json[key] is String ? json[key] as String : null;
     final pub = str('pub');
     final sha = str('sha');

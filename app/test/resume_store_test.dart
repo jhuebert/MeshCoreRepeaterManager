@@ -229,6 +229,15 @@ void main() {
     expect(decodeChanged({'size': 'big'}), isNull);
     expect(decodeChanged({'next': null}), isNull);
     expect(decodeChanged({'pub': 42}), isNull);
+    // Negative re-send counters are corrupt data, not counts.
+    final negative = _plan().toJson();
+    negative['ret'] = -3;
+    negative['dup'] = -1;
+    negative['fask'] = -2;
+    final negativePlan = ResumePlan.fromJson(negative, const [])!;
+    expect(negativePlan.cumulativeRetries, 0);
+    expect(negativePlan.cumulativeDuplicateOps, 0);
+    expect(negativePlan.cumulativeFailedAsks, 0);
     // Records saved before the session id existed still decode cleanly.
     final legacy = _plan().toJson();
     legacy['sid'] = null;

@@ -2657,9 +2657,9 @@ class AppState extends ChangeNotifier {
             frames: wireOps.frames,
             version: version,
             nextExpected: (progress?.opsApplied ?? 0) + 1,
-            cumulativeRetries: progress?.retries ?? 0,
-            cumulativeDuplicateOps: progress?.duplicateOps ?? 0,
-            cumulativeFailedAsks: progress?.failedAsks ?? 0,
+            cumulativeRetries: progress?.retries,
+            cumulativeDuplicateOps: progress?.duplicateOps,
+            cumulativeFailedAsks: progress?.failedAsks,
           );
           throw const UpdatePausedException();
         }
@@ -2675,9 +2675,9 @@ class AppState extends ChangeNotifier {
             frames: wireOps.frames,
             version: version,
             nextExpected: (progress?.opsApplied ?? 0) + 1,
-            cumulativeRetries: progress?.retries ?? 0,
-            cumulativeDuplicateOps: progress?.duplicateOps ?? 0,
-            cumulativeFailedAsks: progress?.failedAsks ?? 0,
+            cumulativeRetries: progress?.retries,
+            cumulativeDuplicateOps: progress?.duplicateOps,
+            cumulativeFailedAsks: progress?.failedAsks,
           );
           throw const UpdatePausedException();
         }
@@ -2691,9 +2691,9 @@ class AppState extends ChangeNotifier {
             frames: wireOps.frames,
             version: version,
             nextExpected: (progress?.opsApplied ?? 0) + 1,
-            cumulativeRetries: progress?.retries ?? 0,
-            cumulativeDuplicateOps: progress?.duplicateOps ?? 0,
-            cumulativeFailedAsks: progress?.failedAsks ?? 0,
+            cumulativeRetries: progress?.retries,
+            cumulativeDuplicateOps: progress?.duplicateOps,
+            cumulativeFailedAsks: progress?.failedAsks,
           );
           throw const UpdatePausedException();
         }
@@ -2720,9 +2720,9 @@ class AppState extends ChangeNotifier {
             frames: wireOps.frames,
             version: version,
             nextExpected: (progress?.opsApplied ?? 0) + 1,
-            cumulativeRetries: progress?.retries ?? 0,
-            cumulativeDuplicateOps: progress?.duplicateOps ?? 0,
-            cumulativeFailedAsks: progress?.failedAsks ?? 0,
+            cumulativeRetries: progress?.retries,
+            cumulativeDuplicateOps: progress?.duplicateOps,
+            cumulativeFailedAsks: progress?.failedAsks,
           );
           throw const UpdatePausedException();
         }

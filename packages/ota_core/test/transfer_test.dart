@@ -1061,11 +1061,17 @@ void main() {
     );
     // Exhausted re-send rounds are lost contact, not a definite failure:
     // the node keeps its staged bytes and the transfer can resume.
+    final progress = <TransferProgress>[];
     await expectLater(
-      transfer.run(),
+      transfer.run(onProgress: progress.add),
       throwsA(isA<OtaContactLostException>()
           .having((e) => e.message, 'message', contains('stalled'))),
     );
+    // The re-sends this window spent before stalling are in the last
+    // progress, so pausing on the throw saves them.
+    expect(progress, isNotEmpty);
+    expect(progress.last.duplicateOps, greaterThan(0));
+    expect(progress.last.retries, greaterThan(0));
     // The ops (END included) reached the node: its staged slot was kept.
     expect(harness.node.state, FakeNodeState.ready);
   });
@@ -1110,14 +1116,20 @@ void main() {
       opSpacing: Duration.zero,
       askSettle: Duration.zero,
     );
+    final progress = <TransferProgress>[];
     await expectLater(
-      transfer.run(),
+      transfer.run(onProgress: progress.add),
       throwsA(isA<OtaContactLostException>()
           .having((e) => e.message, 'message', contains('no report'))),
     );
     // 1 initial ask + 2 retries, then the typed outcome: the staged
     // session on the node is untouched (nothing aborted it).
     expect(asksDropped, 3);
+    // The failed asks are in the last progress, so pausing on the throw
+    // saves them instead of the stale counts from before the window.
+    expect(progress, isNotEmpty);
+    expect(progress.last.failedAsks, asksDropped);
+    expect(progress.last.retries, greaterThan(0));
     // The ops (END included) reached the node: its staged slot was kept.
     expect(harness.node.state, FakeNodeState.ready);
   });
