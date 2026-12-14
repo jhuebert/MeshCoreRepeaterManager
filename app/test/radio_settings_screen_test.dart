@@ -178,6 +178,22 @@ void main() {
     expect(find.textContaining('125 kHz · SF8 · CR4/5'), findsOneWidget);
   });
 
+  testWidgets('starting point labels fit on one line at phone width',
+      (tester) async {
+    // At a phone-sized width the selected segment's check icon squeezes
+    // "Long range" onto two lines; the control hides the icon so every
+    // label stays on one line. (The test font is wider than Roboto, so
+    // 600dp here pressures the layout like ~360dp on a device.)
+    tester.view.physicalSize = const Size(600, 2400);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    final app = _app();
+    await tester.pumpWidget(wrap(app, const RadioSettingsScreen()));
+    await tester.pump();
+
+    expect(tester.getSize(find.text('Long range')).height, lessThan(30));
+  });
+
   testWidgets('continuing stores the preset, then moves on', (tester) async {
     _bigView(tester);
     final app = _app();

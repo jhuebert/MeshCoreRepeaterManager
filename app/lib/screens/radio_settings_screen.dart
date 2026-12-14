@@ -242,6 +242,7 @@ class _RadioSettingsScreenState extends State<RadioSettingsScreen> {
                           ),
                         ] else ...[
                           SegmentedButton<_PresetStartingPoint>(
+                            showSelectedIcon: false,
                             segments: [
                               const ButtonSegment(
                                 value: _PresetStartingPoint.fast,
