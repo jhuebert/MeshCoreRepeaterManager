@@ -2024,6 +2024,53 @@ void main() {
     expect(fake.link.calls.contains('setRadioParams'), isTrue);
   });
 
+  test('a temporary-channel update renews the window during the transfer',
+      () async {
+    const env = 'Xiao_S3_WIO_repeater';
+    final base = _FakeCompanion._pattern(0x66, 4096);
+    final image = Uint8List.fromList(base);
+    image[10] ^= 0xFF;
+    fake.setRunningForTest(base);
+    fake.advertiseNewOps = true;
+
+    final app = AppState();
+    var now = DateTime(2026, 11, 19, 12);
+    app.tempRadioRenewal.now = () => now;
+    final lib = FakeLibrary();
+    app.library = lib;
+    app.tcpLinkFactory = (_, __) => fake.link;
+    await app.connectTcp(host: 'unused', port: 0);
+    final entry = lib.addImage(image, env: env, version: 'v1.18.0-r4');
+    app.libraryEntries = await lib.list();
+    app.selectTarget(fake.target);
+    await app.probe();
+    await app.selectLibraryEntryForUpdate(entry);
+    // The fake node does not implement the block-hash oracle; supply the
+    // same diff the real compare would produce. Arming has already happened
+    // by the time this runs, so jump the clock past the renewal threshold
+    // and the first transfer window boundary renews the channel.
+    app.comparisonFactory = (img) async {
+      now = now.add(const Duration(minutes: 11));
+      return remoteDiff(ops: computeDelta(base, img).ops);
+    };
+    app.radioPlan = RadioPlan(
+      mode: RadioMode.tempRadio,
+      preset: RadioPlan.suggestTempRadio(app.livePreset!),
+    );
+
+    await app.runUpdate(version: entry.version);
+
+    expect(app.updatePhase, UpdatePhase.readyToApply);
+    // The arm, the mid-transfer renewal, and the short restore.
+    expect(fake.tempradioCommands, hasLength(3));
+    expect(fake.tempradioCommands[0],
+        endsWith(',${RadioPlan.tempRadioChunkMinutes}'));
+    expect(fake.tempradioCommands[1],
+        endsWith(',${RadioPlan.tempRadioChunkMinutes}'));
+    expect(fake.tempradioCommands.last, endsWith(',1'));
+    expect(app.log.any((l) => l.contains('temporary channel renewed')), isTrue);
+  });
+
   test('lost contact is classified by type, never by message', () {
     expect(isContactLostError(OtaContactLostException('any words')), isTrue);
     expect(isContactLostError(CompanionTimeoutException('any words')), isTrue);

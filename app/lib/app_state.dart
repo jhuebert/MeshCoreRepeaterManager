@@ -3149,8 +3149,10 @@ class AppState extends ChangeNotifier {
 
   /// Extend the repeater's temporary radio window at a window boundary.
   /// Called from inside the transfer engine so no op is in flight while the
-  /// node retunes (its 2 s defer re-applies the same preset, with no revert
-  /// gap when we renew before expiry).
+  /// node retunes. The node applies the preset about 2 s after the CLI
+  /// reply, so after a successful renewal we wait 3 s, exactly as the
+  /// initial arm in [_applyRadioPlan] does, before the next window is sent
+  /// into the retune.
   Future<void> _renewTempRadioIfNeeded(Contact t) async {
     if (radioPlan.mode != RadioMode.tempRadio) return;
     final preset = radioPlan.preset;
@@ -3163,6 +3165,8 @@ class AppState extends ChangeNotifier {
                 .tempRadioCommand);
         log_(
             'temporary channel renewed for ${RadioPlan.tempRadioChunkMinutes} min');
+        // The repeater retunes 2 s after queueing its CLI reply.
+        await Future<void>.delayed(const Duration(seconds: 3));
         return true;
       } catch (e) {
         log_('temporary channel renewal failed '
