@@ -2092,6 +2092,76 @@ void main() {
         greaterThanOrEqualTo(const Duration(seconds: 2)));
   });
 
+  test(
+      'a temporary-channel update forces zero-hop on the companion and '
+      'restores the saved route', () async {
+    const env = 'Xiao_S3_WIO_repeater';
+    final base = _FakeCompanion._pattern(0x66, 4096);
+    final image = Uint8List.fromList(base);
+    image[10] ^= 0xFF;
+    fake.setRunningForTest(base);
+    fake.advertiseNewOps = true;
+
+    final app = AppState();
+    app.tempRadioRenewal.now = () => DateTime(2026, 11, 19, 12);
+    final lib = FakeLibrary();
+    app.library = lib;
+    app.tcpLinkFactory = (_, __) => fake.link;
+    await app.connectTcp(host: 'unused', port: 0);
+    final entry = lib.addImage(image, env: env, version: 'v1.18.0-r4');
+    app.libraryEntries = await lib.list();
+    // The repeater was reached through two relays on the live mesh, so
+    // its stored companion path is two hops. Those relays are not
+    // listening on the private preset.
+    final savedPathLen = PathUtils.encodePathLen(1, 2);
+    final savedPath = Uint8List.fromList([0xAA, 0xBB]);
+    fake.target
+      ..outPathLen = savedPathLen
+      ..outPath = Uint8List.fromList(savedPath);
+    app.selectTarget(fake.target);
+    await app.probe();
+    await app.selectLibraryEntryForUpdate(entry);
+    // The comparison runs after arming: by then the companion must
+    // already hold the zero-hop path, mirrored on the local contact.
+    app.comparisonFactory = (img) async {
+      expect(
+          fake.link.contactPathWrites
+              .any((w) => w.path.isEmpty && w.encodedPathLen == 0),
+          isTrue,
+          reason: 'zero-hop push happens before the comparison');
+      expect(fake.target.outPathLen, 0);
+      expect(fake.target.outPath, isEmpty);
+      expect(app.log.any((l) => l.contains('zero-hop for the private channel')),
+          isTrue);
+      return remoteDiff(ops: computeDelta(base, img).ops);
+    };
+    app.radioPlan = RadioPlan(
+      mode: RadioMode.tempRadio,
+      preset: RadioPlan.suggestTempRadio(app.livePreset!),
+    );
+
+    await app.runUpdate(version: entry.version);
+
+    expect(app.updatePhase, UpdatePhase.readyToApply);
+    final writes = fake.link.contactPathWrites;
+    // One zero-hop push when the plan arms, one again from the manual
+    // transfer route, then the saved route back at restore.
+    expect(writes.where((w) => w.path.isEmpty && w.encodedPathLen == 0),
+        hasLength(2));
+    expect(writes.last.path, savedPath);
+    expect(writes.last.encodedPathLen, savedPathLen);
+    expect(fake.target.outPathLen, savedPathLen);
+    expect(fake.target.outPath, savedPath);
+    expect(app.log.any((l) => l.contains('saved route to tower-1 restored')),
+        isTrue);
+    // The restore push must come after the companion radio restore (the
+    // node restore command travels zero-hop before it, in the same
+    // finally): restoring the path first would strand that command.
+    final calls = fake.link.calls;
+    expect(calls.lastIndexOf('setContactPath'),
+        greaterThan(calls.lastIndexOf('setRadioParams')));
+  });
+
   test('lost contact is classified by type, never by message', () {
     expect(isContactLostError(OtaContactLostException('any words')), isTrue);
     expect(isContactLostError(CompanionTimeoutException('any words')), isTrue);
