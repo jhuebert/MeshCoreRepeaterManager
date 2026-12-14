@@ -6,6 +6,10 @@ All notable changes to MeshCoreRepeaterManager are documented here. The format f
 
 ## [Unreleased]
 
+## [1.5.1] - 2026-12-14
+
+later
+
 ### Fixed
 
 - **Updates over a private channel or the second preset now work when
