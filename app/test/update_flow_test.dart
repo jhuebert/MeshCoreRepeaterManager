@@ -158,6 +158,10 @@ class _FakeCompanion {
   int? dropLinkAfterAsks;
   Object? dropLinkError;
 
+  /// Test seam: silently lose this many initial stream ops, as a lossy
+  /// relay would, so the transfer has to re-send a window.
+  int dropStreamOps = 0;
+
   void _maybeDropLink(bool reached) {
     if (!reached) return;
     link.rawTxError = dropLinkError ??
@@ -456,6 +460,16 @@ class _FakeCompanion {
     if (infoGate != null && frame.length >= 3 && frame[2] == otaOpInfo) {
       gatedInfoRequests++;
       await infoGate!.future;
+    }
+    if (dropStreamOps > 0 &&
+        frame.length >= 3 &&
+        (frame[2] == otaOpLiteral ||
+            frame[2] == otaOpCopy ||
+            frame[2] == otaOpLiteralZ ||
+            frame[2] == otaOpStreamChunk ||
+            frame[2] == otaOpEnd)) {
+      dropStreamOps--;
+      return;
     }
     for (final response in _handleOtaFrame(frame)) {
       link.simulatePush(Uint8List.fromList([
@@ -2201,6 +2215,43 @@ void main() {
     final loaded = await h.app.resumeStore!.load();
     expect(loaded?.nextExpected, 17);
     expect(h.app.log.any((l) => l.contains('lost contact')), isTrue);
+    await h.dir.delete(recursive: true);
+  });
+
+  test('a pause after re-sends saves the counters and a resume continues them',
+      () async {
+    final h = await _contactLossApp(fake);
+    // Lose the first op so the first window is re-sent, then lose the link
+    // after that window is acknowledged.
+    fake.dropStreamOps = 1;
+    fake.dropLinkAfterAsks = 3;
+
+    await expectLater(
+      h.app.runUpdate(version: h.entry.version),
+      throwsA(isA<UpdatePausedException>()),
+    );
+
+    expect(h.app.resumePlan, isNotNull);
+    expect(h.app.resumePlan!.nextExpected, 17);
+    expect(h.app.resumePlan!.cumulativeRetries, greaterThan(0));
+    expect(h.app.resumePlan!.cumulativeDuplicateOps, greaterThan(0));
+    expect(h.app.resumePlan!.cumulativeFailedAsks, 0);
+    final savedDuplicates = h.app.resumePlan!.cumulativeDuplicateOps;
+    final loaded = await h.app.resumeStore!.load();
+    expect(loaded?.cumulativeDuplicateOps, savedDuplicates);
+
+    // Reconnect and resume to completion: the final summary keeps the
+    // re-send count from the paused session.
+    fake.link.rawTxError = null;
+    await fake.link.connect();
+    fake.dropLinkAfterAsks = null;
+    h.app.resumeNextExpected = h.app.resumePlan!.nextExpected;
+    await h.app.resumeTransfer();
+
+    expect(h.app.updatePhase, UpdatePhase.readyToApply);
+    expect(fake.stagedImage, h.image);
+    expect(
+        h.app.log.any((l) => l.contains('$savedDuplicates re-sends')), isTrue);
     await h.dir.delete(recursive: true);
   });
 

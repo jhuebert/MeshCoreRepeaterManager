@@ -18,6 +18,10 @@ All notable changes to MeshCoreRepeaterManager are documented here. The format f
   next chunk was sent while the repeater was still retuning, so it had to be
   sent again and again. The app now waits for the retune to finish, as it
   already did when the channel was first armed.
+- **Re-send counts now cover the whole update across pauses and resumes.**
+  Pausing an update and continuing it later no longer restarts the re-send
+  counts at zero for the new session, so the totals at the end of a resumed
+  update cover every session of that update.
 
 ### Added
 

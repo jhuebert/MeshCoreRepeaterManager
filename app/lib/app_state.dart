@@ -2596,7 +2596,10 @@ class AppState extends ChangeNotifier {
             targetId: targetId,
             frames: wireOps.frames,
             version: version,
-            sessionId: 0); // no OP_START yet: no session id to record
+            sessionId: 0, // no OP_START yet: no session id to record
+            cumulativeRetries: 0,
+            cumulativeDuplicateOps: 0,
+            cumulativeFailedAsks: 0);
       }
 
       final sha = sha256List(image);
@@ -2632,6 +2635,9 @@ class AppState extends ChangeNotifier {
           ops: ops,
           wireOps: wireOps,
           resumeFrom: resume?.nextExpected ?? 1,
+          cumulativeRetries: resume?.plan.cumulativeRetries ?? 0,
+          cumulativeDuplicateOps: resume?.plan.cumulativeDuplicateOps ?? 0,
+          cumulativeFailedAsks: resume?.plan.cumulativeFailedAsks ?? 0,
           route: route,
           timing: transferTiming,
           selectiveAck: selectiveAck,
@@ -2658,6 +2664,9 @@ class AppState extends ChangeNotifier {
             frames: wireOps.frames,
             version: version,
             nextExpected: (progress?.opsApplied ?? 0) + 1,
+            cumulativeRetries: progress?.retries,
+            cumulativeDuplicateOps: progress?.duplicateOps,
+            cumulativeFailedAsks: progress?.failedAsks,
           );
           throw const UpdatePausedException();
         }
@@ -2673,6 +2682,9 @@ class AppState extends ChangeNotifier {
             frames: wireOps.frames,
             version: version,
             nextExpected: (progress?.opsApplied ?? 0) + 1,
+            cumulativeRetries: progress?.retries,
+            cumulativeDuplicateOps: progress?.duplicateOps,
+            cumulativeFailedAsks: progress?.failedAsks,
           );
           throw const UpdatePausedException();
         }
@@ -2686,6 +2698,9 @@ class AppState extends ChangeNotifier {
             frames: wireOps.frames,
             version: version,
             nextExpected: (progress?.opsApplied ?? 0) + 1,
+            cumulativeRetries: progress?.retries,
+            cumulativeDuplicateOps: progress?.duplicateOps,
+            cumulativeFailedAsks: progress?.failedAsks,
           );
           throw const UpdatePausedException();
         }
@@ -2712,6 +2727,9 @@ class AppState extends ChangeNotifier {
             frames: wireOps.frames,
             version: version,
             nextExpected: (progress?.opsApplied ?? 0) + 1,
+            cumulativeRetries: progress?.retries,
+            cumulativeDuplicateOps: progress?.duplicateOps,
+            cumulativeFailedAsks: progress?.failedAsks,
           );
           throw const UpdatePausedException();
         }
@@ -2734,7 +2752,10 @@ class AppState extends ChangeNotifier {
               frames: wireOps.frames,
               version: version,
               nextExpected: (progress?.opsApplied ?? 0) + 1,
-              sessionId: live.sessionId);
+              sessionId: live.sessionId,
+              cumulativeRetries: transferResult.retries,
+              cumulativeDuplicateOps: transferResult.duplicateOps,
+              cumulativeFailedAsks: transferResult.failedAsks);
         }
       }
 
@@ -2786,6 +2807,9 @@ class AppState extends ChangeNotifier {
     required String version,
     int nextExpected = 1,
     int? sessionId,
+    int? cumulativeRetries,
+    int? cumulativeDuplicateOps,
+    int? cumulativeFailedAsks,
   }) async {
     final store = resumeStore;
     if (store == null) return;
@@ -2815,6 +2839,12 @@ class AppState extends ChangeNotifier {
         // A pause or the post-transfer save keeps the id already on the plan;
         // the first save of a fresh update has no OP_START yet, so no id.
         sessionId: sessionId ?? resumePlan?.sessionId ?? 0,
+        cumulativeRetries:
+            cumulativeRetries ?? resumePlan?.cumulativeRetries ?? 0,
+        cumulativeDuplicateOps:
+            cumulativeDuplicateOps ?? resumePlan?.cumulativeDuplicateOps ?? 0,
+        cumulativeFailedAsks:
+            cumulativeFailedAsks ?? resumePlan?.cumulativeFailedAsks ?? 0,
       );
       await store.save(plan);
       resumePlan = plan;
@@ -2835,6 +2865,9 @@ class AppState extends ChangeNotifier {
     required List<Uint8List> frames,
     required String version,
     required int nextExpected,
+    int? cumulativeRetries,
+    int? cumulativeDuplicateOps,
+    int? cumulativeFailedAsks,
   }) async {
     await saveResumePlan(
       t: t,
@@ -2843,6 +2876,9 @@ class AppState extends ChangeNotifier {
       frames: frames,
       version: version,
       nextExpected: nextExpected,
+      cumulativeRetries: cumulativeRetries,
+      cumulativeDuplicateOps: cumulativeDuplicateOps,
+      cumulativeFailedAsks: cumulativeFailedAsks,
     );
     updatePhase = UpdatePhase.idle;
     log_('paused: staged image kept; continue from the Connect screen');

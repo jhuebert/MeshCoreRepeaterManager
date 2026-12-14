@@ -287,6 +287,9 @@ class UpdateFlow {
     int? windowSize,
     WireOps? wireOps,
     int resumeFrom = 1,
+    int cumulativeRetries = 0,
+    int cumulativeDuplicateOps = 0,
+    int cumulativeFailedAsks = 0,
     // Overrides the airtime-derived pacing (tests, or a caller that already
     // knows better).
     Duration? opSpacing,
@@ -323,6 +326,9 @@ class UpdateFlow {
       ops: ops,
       prebuiltOps: wireOps,
       resumeFrom: resumeFrom,
+      cumulativeRetries: cumulativeRetries,
+      cumulativeDuplicateOps: cumulativeDuplicateOps,
+      cumulativeFailedAsks: cumulativeFailedAsks,
       windowSize: windowSize,
       maxRetriesPerWindow: 12,
       // Pace to the radio, not to the companion's queue. One maximum-size
