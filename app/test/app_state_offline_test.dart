@@ -41,6 +41,7 @@ void main() {
       spreadingFactor: 7,
       codingRate: 5,
     );
+    app.nodeAirtimeFactor = 9;
     app.radio2Enabled = true;
     app.manualRoutePath = 'c0ff';
     app.remoteDiff = remoteDiff();
@@ -51,6 +52,7 @@ void main() {
     expect(app.nodeStatus, isNull);
     expect(app.nodeInfo, isNull);
     expect(app.nodePreset, isNull);
+    expect(app.nodeAirtimeFactor, isNull);
     expect(app.radio2Enabled, isNull);
     expect(app.remoteDiff, isNull);
     expect(app.manualRoutePath, isEmpty);

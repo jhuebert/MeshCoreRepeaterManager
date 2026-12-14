@@ -169,6 +169,10 @@ class _FakeCompanion {
   /// Reply to the read-only radio2 status query used during probe.
   String radio2StatusReply = 'off; preset=0,0,0,0';
 
+  /// Reply to the `get af` read used during probe; null answers like old
+  /// firmware (unknown command).
+  String? airtimeFactorReply;
+
   bool get isStaging => _staging != null;
 
   // op-interpreter state
@@ -374,6 +378,9 @@ class _FakeCompanion {
     }
     if (command == 'version') return '$_nodeVersion (Build: Nov 11 2026)';
     if (command == 'radio2 status') return radio2StatusReply;
+    if (command == 'get af') {
+      return airtimeFactorReply ?? 'Err - unknown command';
+    }
     if (command.startsWith('tempradio ')) {
       tempradioCommands.add(command);
       return 'OK - temp params for ${command.split(',').last} mins';
@@ -1022,6 +1029,57 @@ void main() {
     expect(sw.elapsedMilliseconds, greaterThan(200));
   });
 
+  group('effective pacing duty', () {
+    const companionAf0 = TuningParams(rxDelayBaseMs: 0, airtimeFactorMs: 0);
+
+    test('zero-hop, node at 10% duty', () {
+      expect(
+        effectivePacingDutyCycle(companionAf0,
+            nodeAirtimeFactor: 9, zeroHop: true),
+        closeTo(0.1, 1e-9),
+      );
+    });
+
+    test('zero-hop, node duty unknown keeps the companion duty', () {
+      expect(
+        effectivePacingDutyCycle(companionAf0, zeroHop: true),
+        1.0,
+      );
+    });
+
+    test('multi-hop, node duty unknown keeps the relay cap', () {
+      expect(
+        effectivePacingDutyCycle(companionAf0, zeroHop: false),
+        0.5,
+      );
+    });
+
+    test('multi-hop, node at 10% duty wins over the relay cap', () {
+      expect(
+        effectivePacingDutyCycle(companionAf0,
+            nodeAirtimeFactor: 9, zeroHop: false),
+        closeTo(0.1, 1e-9),
+      );
+    });
+
+    test('multi-hop, node at full duty keeps the relay cap', () {
+      expect(
+        effectivePacingDutyCycle(companionAf0,
+            nodeAirtimeFactor: 0, zeroHop: false),
+        0.5,
+      );
+    });
+  });
+
+  test('parseNodeAirtimeFactor reads the get af reply', () {
+    expect(parseNodeAirtimeFactor('> 9'), 9);
+    expect(parseNodeAirtimeFactor('> 1.5'), 1.5);
+    expect(parseNodeAirtimeFactor('> 12'), 9);
+    expect(parseNodeAirtimeFactor('Err - unknown command'), isNull);
+    expect(parseNodeAirtimeFactor(null), isNull);
+    expect(parseNodeAirtimeFactor('>'), isNull);
+  });
+
   test('a manual route transfer derives 1-hop timing', () async {
     const env = 'Xiao_S3_WIO_repeater';
     final image = Uint8List.fromList(_FakeCompanion._pattern(0x5C, 120));
@@ -1552,6 +1610,25 @@ void main() {
     expect(app.radio2Preset!.bandwidthKhz, 125);
     expect(app.radio2Preset!.spreadingFactor, 9);
     expect(app.radio2Preset!.codingRate, 5);
+  });
+
+  test('probe reads the node airtime factor and disconnect clears it',
+      () async {
+    fake.airtimeFactorReply = '> 9';
+    final app = AppState();
+    final lib = FakeLibrary();
+    app.library = lib;
+    app.tcpLinkFactory = (_, __) => fake.link;
+    await app.connectTcp(host: 'unused', port: 0);
+    app.selectTarget(fake.target);
+
+    await app.probe();
+
+    expect(app.probeError, isNull);
+    expect(app.nodeAirtimeFactor, 9);
+
+    await app.disconnect();
+    expect(app.nodeAirtimeFactor, isNull);
   });
 
   test('a refused arm leaves the update failed, not stuck staging', () async {

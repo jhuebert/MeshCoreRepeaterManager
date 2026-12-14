@@ -222,6 +222,11 @@ class AppState extends ChangeNotifier {
   /// it. Used to suggest and validate the off-mesh transfer settings.
   LoRaPreset? nodePreset;
 
+  /// The node's own airtime factor, read with `get af` while checking it
+  /// (0..9; its duty is 100/(af+1) percent). Null when the node did not
+  /// answer, so pacing falls back to the companion duty alone.
+  double? nodeAirtimeFactor;
+
   /// Whether radio2 is enabled on the node, and its status line, read with
   /// `radio2 status`. `null` means the question was not answered.
   bool? radio2Enabled;
@@ -858,6 +863,7 @@ class AppState extends ChangeNotifier {
     nodeStatus = null;
     nodeInfo = null;
     nodePreset = null;
+    nodeAirtimeFactor = null;
     radio2Enabled = null;
     radio2Status = null;
     radio2Preset = null;
@@ -945,6 +951,7 @@ class AppState extends ChangeNotifier {
     nodeStatus = null;
     nodeInfo = null;
     nodePreset = null;
+    nodeAirtimeFactor = null;
     radio2Enabled = null;
     radio2Status = null;
     radio2Preset = null;
@@ -1013,6 +1020,8 @@ class AppState extends ChangeNotifier {
           // old firmware answers neither, and neither query makes the probe fail.
           final radio = await _cliQuiet(t, 'get radio', timing: timing);
           nodePreset = radio == null ? null : LoRaPreset.parse(radio);
+          nodeAirtimeFactor = parseNodeAirtimeFactor(
+              await _cliQuiet(t, 'get af', timing: timing));
           radio2Status = await _cliQuiet(t, 'radio2 status', timing: timing);
           // The fork reports `preset=f,bw,sf,cr` on every status line, including
           // `off; paused`. Older firmware omits it — then the operator enters it.
@@ -1046,6 +1055,7 @@ class AppState extends ChangeNotifier {
       nodeStatus = null;
       nodeInfo = null;
       nodePreset = null;
+      nodeAirtimeFactor = null;
       radio2Enabled = null;
       radio2Status = null;
       radio2Preset = null;
@@ -1154,12 +1164,17 @@ class AppState extends ChangeNotifier {
     final zero = zeroHop || armed;
     // Duty-aware pacing: floor the op spacing at the sustained TX budget
     // the companion reports, so a low-duty (e.g. UK 10%) companion/relay
-    // queue never builds into the retry snowball. Unreadable tuning
-    // (old firmware, fakes) keeps the legacy spacing.
+    // queue never builds into the retry snowball. The target node's own
+    // duty (when its airtime factor was read) limits it further.
+    // Unreadable tuning (old firmware, fakes) keeps the legacy spacing.
     double? duty;
     if (link != null) {
       try {
-        duty = pacingDutyCycle(await link.tuningParams());
+        duty = effectivePacingDutyCycle(
+          await link.tuningParams(),
+          nodeAirtimeFactor: nodeAirtimeFactor,
+          zeroHop: zero,
+        );
       } catch (_) {}
     }
     try {
@@ -1202,11 +1217,16 @@ class AppState extends ChangeNotifier {
             ? 'direct'
             : '${timing.hops} hop(s)';
     final duty = timing.dutyCycle;
+    final nodeAf = nodeAirtimeFactor;
+    final dutyText = duty == null
+        ? ''
+        : ', pacing duty ${(duty * 100).round()}%'
+            '${nodeAf == null ? '' : ' (node duty ${(nodeDutyCycle(nodeAf) * 100).round()}%)'}';
     final info = nodeInfo;
     return 'channel: ${preset.label}, $route, '
         'spacing ${timing.opSpacing(payloadBytes: otaMaxPayload).inMilliseconds} ms, '
         'window ${timing.windowSizeFor(payloadBytes: otaMaxPayload)}'
-        '${duty == null ? '' : ', duty ${(duty * 100).round()}%'}'
+        '$dutyText'
         '${info == null ? '' : ', running ${info.runningVersion}'}';
   }
 
@@ -2627,6 +2647,7 @@ class AppState extends ChangeNotifier {
           resumeFrom: resume?.nextExpected ?? 1,
           route: route,
           timing: transferTiming,
+          nodeAirtimeFactor: nodeAirtimeFactor,
           selectiveAck: selectiveAck,
           onProgress: (p) {
             progress = p;
