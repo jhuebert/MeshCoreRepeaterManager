@@ -9,6 +9,10 @@ import '../widgets/common.dart';
 import '../widgets/wizard.dart';
 import 'review_screen.dart';
 
+/// Starting points for the private preset fields. They only fill the
+/// bandwidth, spreading factor and coding rate; the frequency stays as is.
+enum _PresetStartingPoint { fast, balanced, longRange }
+
 /// Step 5: where the transfer runs.
 ///
 /// The live mesh stays untouched in a temporary-preset or radio2 transfer;
@@ -237,6 +241,37 @@ class _RadioSettingsScreenState extends State<RadioSettingsScreen> {
                                 color: OtaTheme.accent, fontSize: 12),
                           ),
                         ] else ...[
+                          SegmentedButton<_PresetStartingPoint>(
+                            segments: [
+                              const ButtonSegment(
+                                value: _PresetStartingPoint.fast,
+                                label: Text('Fast'),
+                              ),
+                              const ButtonSegment(
+                                value: _PresetStartingPoint.balanced,
+                                label: Text('Balanced'),
+                              ),
+                              ButtonSegment(
+                                value: _PresetStartingPoint.longRange,
+                                label: const Text('Long range'),
+                                enabled: live != null,
+                              ),
+                            ],
+                            selected: _selectedStartingPoint(live),
+                            emptySelectionAllowed: true,
+                            onSelectionChanged: (selection) {
+                              if (selection.isEmpty) return;
+                              _applyStartingPoint(selection.first, live);
+                            },
+                          ),
+                          const SizedBox(height: 6),
+                          const Text(
+                            'Starting points only. A faster preset finishes '
+                            'sooner but needs a clear signal.',
+                            style: TextStyle(
+                                color: OtaTheme.textMuted, fontSize: 11),
+                          ),
+                          const SizedBox(height: 10),
                           TextField(
                             controller: _frequency,
                             keyboardType: const TextInputType.numberWithOptions(
@@ -467,6 +502,42 @@ class _RadioSettingsScreenState extends State<RadioSettingsScreen> {
         ),
       ),
     );
+  }
+
+  Set<_PresetStartingPoint> _selectedStartingPoint(LoRaPreset? live) {
+    final selected = <_PresetStartingPoint>{};
+    if (_bandwidthHz == 125000 && _codingRate == 5) {
+      if (_spreadingFactor == 7) selected.add(_PresetStartingPoint.fast);
+      if (_spreadingFactor == 8) selected.add(_PresetStartingPoint.balanced);
+    }
+    if (live != null &&
+        _bandwidthHz == live.bandwidthHz &&
+        _spreadingFactor == live.spreadingFactor &&
+        _codingRate == live.codingRate) {
+      selected.add(_PresetStartingPoint.longRange);
+    }
+    return selected;
+  }
+
+  void _applyStartingPoint(_PresetStartingPoint point, LoRaPreset? live) {
+    setState(() {
+      switch (point) {
+        case _PresetStartingPoint.fast:
+          _bandwidthHz = 125000;
+          _spreadingFactor = 7;
+          _codingRate = 5;
+        case _PresetStartingPoint.balanced:
+          _bandwidthHz = 125000;
+          _spreadingFactor = 8;
+          _codingRate = 5;
+        case _PresetStartingPoint.longRange:
+          if (live != null) {
+            _bandwidthHz = live.bandwidthHz;
+            _spreadingFactor = live.spreadingFactor;
+            _codingRate = live.codingRate;
+          }
+      }
+    });
   }
 
   List<int> _bandwidthItems() {

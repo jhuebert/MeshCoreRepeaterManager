@@ -6,6 +6,13 @@ All notable changes to MeshCoreRepeaterManager are documented here. The format f
 
 ## [Unreleased]
 
+### Added
+
+- **Starting points for a private preset.** On the Radio step, the private
+  preset fields can start from Fast (SF7, 125 kHz), Balanced (SF8, 125 kHz)
+  or Long range (the repeater's live settings). The frequency stays as it
+  was, and every field can still be changed afterwards.
+
 ## [1.5.0] - 2026-12-12
 
 later

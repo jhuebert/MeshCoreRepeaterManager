@@ -107,6 +107,45 @@ void main() {
     expect(save.onPressed, isNotNull);
   });
 
+  testWidgets('starting points fill the preset and keep the frequency',
+      (tester) async {
+    _bigView(tester);
+    final app = _app();
+    await tester.pumpWidget(wrap(app, const RadioSettingsScreen()));
+    await tester.pump();
+
+    expect(find.text('Fast'), findsOneWidget);
+    expect(find.text('Balanced'), findsOneWidget);
+    expect(find.text('Long range'), findsOneWidget);
+    expect(find.textContaining('Starting points only.'), findsOneWidget);
+    final field = tester.widget<TextField>(
+      find.widgetWithText(TextField, 'Frequency (MHz)'),
+    );
+    final frequency = field.controller!.text;
+
+    await tester.tap(find.text('Fast'));
+    await tester.pump();
+    expect(find.textContaining('125 kHz · SF7 · CR4/5'), findsOneWidget);
+
+    await tester.tap(find.text('Balanced'));
+    await tester.pump();
+    expect(find.textContaining('125 kHz · SF8 · CR4/5'), findsOneWidget);
+
+    await tester.tap(find.text('Long range'));
+    await tester.pump();
+    expect(find.textContaining('$frequency MHz · 62.5 kHz · SF7 · CR4/5'),
+        findsOneWidget);
+    expect(field.controller!.text, frequency);
+
+    await tester.tap(find.text('Review'));
+    await tester.pumpAndSettle();
+    expect(app.radioPlan.preset!.bandwidthHz, _live.bandwidthHz);
+    expect(app.radioPlan.preset!.spreadingFactor, _live.spreadingFactor);
+    expect(app.radioPlan.preset!.codingRate, _live.codingRate);
+    expect(app.radioPlan.preset!.frequencyHz,
+        RadioPlan.suggestTempRadio(_live).frequencyHz);
+  });
+
   testWidgets('continuing stores the preset, then moves on', (tester) async {
     _bigView(tester);
     final app = _app();
@@ -225,6 +264,7 @@ void main() {
 
     expect(find.textContaining('Using the repeater\'s current radio2 preset'),
         findsOneWidget);
+    expect(find.text('Fast'), findsNothing);
     expect(find.widgetWithText(TextField, 'Frequency (MHz)'), findsNothing);
     await tester.tap(find.text('Review'));
     await tester.pumpAndSettle();
