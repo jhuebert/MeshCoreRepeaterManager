@@ -1173,7 +1173,7 @@ class AppState extends ChangeNotifier {
         duty = effectivePacingDutyCycle(
           await link.tuningParams(),
           nodeAirtimeFactor: nodeAirtimeFactor,
-          zeroHop: zero,
+          zeroHop: zero || policyIsZeroHop(t, null),
         );
       } catch (_) {}
     }

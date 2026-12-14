@@ -1082,6 +1082,12 @@ void main() {
         isFalse);
     expect(policyIsZeroHop(contact(0, []), null), isTrue);
     expect(policyIsZeroHop(contact(-1, []), null), isFalse);
+    expect(
+        policyIsZeroHop(
+            contact(PathUtils.encodePathLen(1, 2), [170, 187]), null),
+        isFalse);
+    expect(policyIsZeroHop(contact(PathUtils.encodePathLen(2, 0), []), null),
+        isTrue);
   });
 
   test('parseNodeAirtimeFactor reads the get af reply', () {
@@ -1715,6 +1721,45 @@ void main() {
     // the update was paused and resumed (which starts in transferring).
     expect(phasesWhileSending, contains(UpdatePhase.transferring));
     expect(app.updatePhase, UpdatePhase.readyToApply);
+  });
+
+  test('a live zero-hop transfer is not held to the relay duty cap', () async {
+    const env = 'Xiao_S3_WIO_repeater';
+    final base = _FakeCompanion._pattern(0x33, 4096);
+    final image = Uint8List.fromList(base);
+    image[10] ^= 0xFF;
+    fake.setRunningForTest(base);
+    fake.advertiseNewOps = true;
+    // A stored zero-hop DIRECT route: no relay forwards this transfer, so
+    // the 50% multi-hop cap must not apply when neither end limits duty
+    // (the fake companion tunes af 0 and answers no `get af`).
+    fake.target
+      ..outPathLen = 0
+      ..outPath = Uint8List(0);
+
+    final dir = await Directory.systemTemp.createTemp('zero_hop_duty_test');
+    final app = AppState();
+    app.resumeStore = ResumeStore(File('${dir.path}/ota_resume.bin'));
+    final lib = FakeLibrary();
+    app.library = lib;
+    app.tcpLinkFactory = (_, __) => fake.link;
+    await app.connectTcp(host: 'unused', port: 0);
+    final entry = lib.addImage(image, env: env, version: 'v1.18.0-r4');
+    app.libraryEntries = await lib.list();
+    app.selectTarget(fake.target);
+    await app.probe();
+    await app.selectLibraryEntryForUpdate(entry);
+    app.comparisonFactory =
+        (img) async => remoteDiff(ops: computeDelta(base, img).ops);
+    addTearDown(() async {
+      await dir.delete(recursive: true);
+    });
+
+    await app.runUpdate(version: entry.version);
+
+    expect(app.updatePhase, UpdatePhase.readyToApply);
+    expect(app.log.join('\n'), contains('pacing duty 100%'));
+    expect(app.log.join('\n'), isNot(contains('node duty')));
   });
 
   test('nodeStatus and ping use the structured ops on the live link', () async {
