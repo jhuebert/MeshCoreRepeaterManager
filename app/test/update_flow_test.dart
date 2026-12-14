@@ -2086,6 +2086,12 @@ void main() {
     expect(fake.target.outPath, savedPath);
     expect(app.log.any((l) => l.contains('saved route to tower-1 restored')),
         isTrue);
+    // The restore push must come after the companion radio restore (the
+    // node restore command travels zero-hop before it, in the same
+    // finally): restoring the path first would strand that command.
+    final calls = fake.link.calls;
+    expect(calls.lastIndexOf('setContactPath'),
+        greaterThan(calls.lastIndexOf('setRadioParams')));
   });
 
   test('lost contact is classified by type, never by message', () {
