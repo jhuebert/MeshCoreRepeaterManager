@@ -505,16 +505,16 @@ class _RadioSettingsScreenState extends State<RadioSettingsScreen> {
   }
 
   Set<_PresetStartingPoint> _selectedStartingPoint(LoRaPreset? live) {
-    final selected = <_PresetStartingPoint>{};
-    if (_bandwidthHz == 125000 && _codingRate == 5) {
-      if (_spreadingFactor == 7) selected.add(_PresetStartingPoint.fast);
-      if (_spreadingFactor == 8) selected.add(_PresetStartingPoint.balanced);
-    }
     if (live != null &&
         _bandwidthHz == live.bandwidthHz &&
         _spreadingFactor == live.spreadingFactor &&
         _codingRate == live.codingRate) {
-      selected.add(_PresetStartingPoint.longRange);
+      return {_PresetStartingPoint.longRange};
+    }
+    final selected = <_PresetStartingPoint>{};
+    if (_bandwidthHz == 125000 && _codingRate == 5) {
+      if (_spreadingFactor == 7) selected.add(_PresetStartingPoint.fast);
+      if (_spreadingFactor == 8) selected.add(_PresetStartingPoint.balanced);
     }
     return selected;
   }

@@ -146,6 +146,38 @@ void main() {
         RadioPlan.suggestTempRadio(_live).frequencyHz);
   });
 
+  testWidgets('one starting point is selected when it matches the live preset',
+      (tester) async {
+    _bigView(tester);
+    const liveFast = LoRaPreset(
+      frequencyHz: 910525000,
+      bandwidthHz: 125000,
+      spreadingFactor: 7,
+      codingRate: 5,
+    );
+    final app = _app();
+    app.nodePreset = liveFast;
+    app.radioPlan = RadioPlan(
+      mode: RadioMode.tempRadio,
+      preset: RadioPlan.suggestTempRadio(liveFast),
+    );
+    await tester.pumpWidget(wrap(app, const RadioSettingsScreen()));
+    await tester.pump();
+
+    // The fields match both Fast and the live preset, but the control is
+    // single-selection: only Long range, the live-derived default, is shown
+    // selected, and pumping must not assert.
+    final segmented = tester.widget<SegmentedButton>(
+      find.byWidgetPredicate((widget) => widget is SegmentedButton),
+    );
+    expect(segmented.selected, hasLength(1));
+    expect(segmented.selected.single.toString(), contains('longRange'));
+
+    await tester.tap(find.text('Balanced'));
+    await tester.pump();
+    expect(find.textContaining('125 kHz · SF8 · CR4/5'), findsOneWidget);
+  });
+
   testWidgets('continuing stores the preset, then moves on', (tester) async {
     _bigView(tester);
     final app = _app();
