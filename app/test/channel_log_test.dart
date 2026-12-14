@@ -38,8 +38,21 @@ void main() {
         contains(
             'spacing ${timing.opSpacing(payloadBytes: otaMaxPayload).inMilliseconds} ms'));
     expect(line, contains('window 14'));
-    expect(line, contains('duty 50%'));
+    expect(line, contains('pacing duty 50%'));
     expect(line, contains('running v1.1.0-rc5'));
+  });
+
+  test('a known node airtime factor names the node duty', () {
+    final app = AppState()..nodeAirtimeFactor = 9;
+    final line = app.channelLogLine(
+      const RouteTimingPolicy(
+        radioParams: _slowRadio,
+        hops: 1,
+        dutyCycle: 0.1,
+      ),
+    );
+
+    expect(line, contains('pacing duty 10% (node duty 10%)'));
   });
 
   test('flooded route without duty or node info omits both', () {

@@ -12,6 +12,9 @@ ResumePlan _plan({
   String transport = 'tcp',
   String? ble,
   bool onlineFetch = false,
+  int cumulativeRetries = 0,
+  int cumulativeDuplicateOps = 0,
+  int cumulativeFailedAsks = 0,
 }) =>
     ResumePlan(
       createdAt: 1732000000000,
@@ -44,6 +47,9 @@ ResumePlan _plan({
       nextExpected: 42,
       sessionId: 0x12345678,
       onlineFetch: onlineFetch,
+      cumulativeRetries: cumulativeRetries,
+      cumulativeDuplicateOps: cumulativeDuplicateOps,
+      cumulativeFailedAsks: cumulativeFailedAsks,
     );
 
 void main() {
@@ -60,7 +66,11 @@ void main() {
   });
 
   test('frames and metadata survive an encode/decode round trip', () {
-    final plan = _plan(ble: 'AA:BB:CC:DD:EE:FF');
+    final plan = _plan(
+        ble: 'AA:BB:CC:DD:EE:FF',
+        cumulativeRetries: 11,
+        cumulativeDuplicateOps: 7,
+        cumulativeFailedAsks: 3);
     final decoded = ResumeStore.decode(ResumeStore.encode(plan));
 
     expect(decoded, isNotNull);
@@ -89,6 +99,9 @@ void main() {
     expect(decoded.nextExpected, 42);
     expect(decoded.sessionId, 0x12345678);
     expect(decoded.onlineFetch, isFalse);
+    expect(decoded.cumulativeRetries, 11);
+    expect(decoded.cumulativeDuplicateOps, 7);
+    expect(decoded.cumulativeFailedAsks, 3);
     expect(decoded.createdAt, plan.createdAt);
   });
 
@@ -231,6 +244,15 @@ void main() {
     expect(decodeChanged({'size': 'big'}), isNull);
     expect(decodeChanged({'next': null}), isNull);
     expect(decodeChanged({'pub': 42}), isNull);
+    // Negative re-send counters are corrupt data, not counts.
+    final negative = _plan().toJson();
+    negative['ret'] = -3;
+    negative['dup'] = -1;
+    negative['fask'] = -2;
+    final negativePlan = ResumePlan.fromJson(negative, const [])!;
+    expect(negativePlan.cumulativeRetries, 0);
+    expect(negativePlan.cumulativeDuplicateOps, 0);
+    expect(negativePlan.cumulativeFailedAsks, 0);
     // Records saved before the session id existed still decode cleanly.
     final legacy = _plan().toJson();
     legacy['sid'] = null;
@@ -238,5 +260,13 @@ void main() {
     // Records saved before observer downloads existed have no fetch flag.
     final legacyFetch = _plan().toJson()..remove('fetch');
     expect(ResumePlan.fromJson(legacyFetch, const [])!.onlineFetch, isFalse);
+    // Records saved before the re-send counters existed decode as zero.
+    legacy.remove('ret');
+    legacy.remove('dup');
+    legacy.remove('fask');
+    final legacyPlan = ResumePlan.fromJson(legacy, const [])!;
+    expect(legacyPlan.cumulativeRetries, 0);
+    expect(legacyPlan.cumulativeDuplicateOps, 0);
+    expect(legacyPlan.cumulativeFailedAsks, 0);
   });
 }
