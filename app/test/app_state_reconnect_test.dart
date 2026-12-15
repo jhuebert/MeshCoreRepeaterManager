@@ -5,6 +5,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mesh_protocol/mesh_protocol.dart';
 
 import 'package:meshcore_repeater_manager/app_state.dart';
+import 'package:meshcore_repeater_manager/services/radio_plan.dart';
+
+import 'support.dart';
 
 /// A fake companion that answers the contacts listing with an empty list,
 /// like a freshly connected stock companion.
@@ -100,5 +103,52 @@ void main() {
     }
     expect(app.companionPreset?.frequencyHz, 868000000);
     expect(app.companionPreset?.bandwidthHz, 125000);
+  });
+
+  test('reconnect after a drop preserves the workflow state', () async {
+    // Regression (Mall Cop): recovering a dropped BLE companion meant
+    // backing out to Connect and reconnecting through Disconnect, which
+    // discards the target, probe facts, method, radio plan and manual
+    // route. reconnect() adopts over the old link without disposing, so
+    // all of it must survive.
+    final app = AppState();
+    final created = <FakeDeviceLink>[];
+    app.tcpLinkFactory = (_, __) {
+      final link = _companion();
+      created.add(link);
+      return link;
+    };
+
+    await app.connectTcp(host: '127.0.0.1', port: 5000);
+    app.selectTarget(contact('riley'));
+    app.nodeInfo = nodeInfo();
+    app.radioPlan = const RadioPlan(
+      mode: RadioMode.tempRadio,
+      preset: LoRaPreset(
+        frequencyHz: 926000000,
+        bandwidthHz: 500000,
+        spreadingFactor: 7,
+        codingRate: 5,
+      ),
+    );
+    app.manualRoutePath = 'c0ff';
+    app.otaMethod = OtaMethod.onlineFetch;
+
+    created.single.simulateDrop();
+    for (var i = 0; i < 100 && !app.linkDown; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    expect(app.linkDown, isTrue);
+
+    await app.reconnect();
+
+    expect(created, hasLength(2));
+    expect(app.linkDown, isFalse);
+    expect(app.target?.name, 'riley');
+    expect(app.nodeInfo, isNotNull);
+    expect(app.radioPlan.mode, RadioMode.tempRadio);
+    expect(app.radioPlan.preset?.frequencyHz, 926000000);
+    expect(app.manualRoutePath, 'c0ff');
+    expect(app.otaMethod, OtaMethod.onlineFetch);
   });
 }

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -36,6 +38,20 @@ class _CountingAppState extends AppState {
   @override
   Future<void> runUpdate({required String version, ResumeRun? resume}) async {
     runCalls++;
+  }
+}
+
+class _ReconnectCountingAppState extends _CountingAppState {
+  int reconnectCalls = 0;
+  bool throwOnReconnect = false;
+  Completer<void>? reconnectGate;
+
+  @override
+  Future<void> reconnect() async {
+    reconnectCalls++;
+    final gate = reconnectGate;
+    if (gate != null) await gate.future;
+    if (throwOnReconnect) throw StateError('no companion');
   }
 }
 
@@ -325,6 +341,104 @@ void main() {
     expect(find.textContaining('Cancel'), findsNothing);
     await tester.tap(find.text('Back'));
     await tester.pump();
+  });
+
+  testWidgets(
+      'a failed update with the companion link down reconnects in place '
+      'and retries', (tester) async {
+    // Regression (Mall Cop): a dropped BLE companion during the arm left
+    // only Back on this screen, so recovering meant walking back to
+    // Connect and losing the target, selection and radio plan to
+    // Disconnect. The reconnect must happen here, preserving AppState.
+    _bigView(tester);
+    final app = _ReconnectCountingAppState()
+      ..updatePhase = UpdatePhase.failed
+      ..linkDown = true;
+    app.target = contact('riley');
+
+    await tester.pumpWidget(wrap(app, const TransferScreen()));
+    await tester.pump();
+    await tester.pump();
+
+    expect(find.text('Reconnect companion'), findsOneWidget);
+    await tester.tap(find.text('Reconnect companion'));
+    await tester.pump();
+    await tester.pump();
+
+    expect(app.reconnectCalls, 1);
+    expect(app.runCalls, greaterThanOrEqualTo(2)); // initial + retry
+    expect(app.target, isNotNull);
+  });
+
+  testWidgets('a failed reconnect reports the error and does not retry',
+      (tester) async {
+    _bigView(tester);
+    final app = _ReconnectCountingAppState()
+      ..updatePhase = UpdatePhase.failed
+      ..linkDown = true
+      ..throwOnReconnect = true;
+    app.target = contact('riley');
+
+    await tester.pumpWidget(wrap(app, const TransferScreen()));
+    await tester.pump();
+    await tester.pump();
+    final runsBefore = app.runCalls;
+
+    await tester.tap(find.text('Reconnect companion'));
+    await tester.pump();
+    await tester.pump();
+
+    expect(app.reconnectCalls, 1);
+    expect(app.runCalls, runsBefore); // no retry after a failed reconnect
+    expect(find.textContaining('Could not reconnect to the companion'),
+        findsOneWidget);
+  });
+
+  testWidgets('the reconnect button shows progress while waiting',
+      (tester) async {
+    _bigView(tester);
+    final gate = Completer<void>();
+    final app = _ReconnectCountingAppState()
+      ..updatePhase = UpdatePhase.failed
+      ..linkDown = true
+      ..reconnectGate = gate;
+    app.target = contact('riley');
+
+    await tester.pumpWidget(wrap(app, const TransferScreen()));
+    await tester.pump();
+    await tester.pump();
+
+    await tester.tap(find.text('Reconnect companion'));
+    await tester.pump();
+
+    expect(find.text('Reconnecting…'), findsOneWidget);
+
+    gate.complete();
+    await tester.pump();
+    await tester.pump();
+
+    expect(app.reconnectCalls, 1);
+    expect(app.runCalls, greaterThanOrEqualTo(2));
+  });
+
+  testWidgets('a failed update with the link up offers a plain retry',
+      (tester) async {
+    _bigView(tester);
+    final app = _ReconnectCountingAppState()..updatePhase = UpdatePhase.failed;
+    app.target = contact('riley');
+
+    await tester.pumpWidget(wrap(app, const TransferScreen()));
+    await tester.pump();
+    await tester.pump();
+
+    expect(find.text('Try again'), findsOneWidget);
+    expect(find.text('Reconnect companion'), findsNothing);
+    await tester.tap(find.text('Try again'));
+    await tester.pump();
+    await tester.pump();
+
+    expect(app.reconnectCalls, 0);
+    expect(app.runCalls, greaterThanOrEqualTo(2));
   });
 
   testWidgets('a transferring update can be paused with an hour-level ETA',

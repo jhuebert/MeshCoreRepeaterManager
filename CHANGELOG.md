@@ -18,6 +18,12 @@ All notable changes to MeshCoreRepeaterManager are documented here. The format f
   and only then continues.
 - Arm and compare failures are now written to the update log, not only
   shown as an on-screen error, so a copied log carries the exact failure.
+- **Recovering a dropped companion link no longer costs the whole
+  workflow.** A failed update now offers "Reconnect companion" on the
+  Transfer screen (reconnect, then try again, staying on the screen) and
+  on the Connect card, instead of only Back and Disconnect. Disconnect
+  remains the deliberate fresh start; reconnecting keeps the target,
+  firmware selection and radio plan.
 - **The transfer window settles instead of sawtoothing back to the policy
   ceiling.** After a stall the window probed gently back toward the size
   that stalled, but one clean window above that size forgot the ceiling

@@ -185,7 +185,12 @@ class AppState extends ChangeNotifier {
   /// link redials on its own after a drop) refreshes the companion facts
   /// adopted at connect time instead of leaving them stale for the session.
   StreamSubscription<LinkState>? _linkStateSub;
-  bool _linkWasDown = false;
+
+  /// True while the companion link is unexpectedly down. Screens use it
+  /// to offer an in-place reconnect (which keeps the target, selection
+  /// and radio plan) instead of sending the operator back to Connect,
+  /// where reconnecting through Disconnect would discard all of it.
+  bool linkDown = false;
 
   RadioLink? get link => _link;
   CompanionClient? get client => _client;
@@ -744,7 +749,7 @@ class AppState extends ChangeNotifier {
     final previous = _link;
     _link = link;
     await _linkStateSub?.cancel();
-    _linkWasDown = false;
+    linkDown = false;
     _linkStateSub = link.state.listen((state) => _onLinkState(link, state));
     final factory = clientFactory;
     _client = factory != null
@@ -805,7 +810,7 @@ class AppState extends ChangeNotifier {
   void _onLinkState(RadioLink link, LinkState state) {
     if (!identical(_link, link)) return;
     if (state == LinkState.disconnected) {
-      if (!_linkWasDown) {
+      if (!linkDown) {
         log_('companion link lost');
         // TCP redials by itself; BLE does not. Arm the OS-level passive
         // reconnect so a companion that dropped or rebooted (a radio
@@ -817,11 +822,12 @@ class AppState extends ChangeNotifier {
           unawaited(_armPassiveReconnect(link as PassiveConnectLink));
         }
       }
-      _linkWasDown = true;
+      linkDown = true;
       return;
     }
-    if (state != LinkState.connected || !_linkWasDown) return;
-    _linkWasDown = false;
+    if (state != LinkState.connected || !linkDown) return;
+    linkDown = false;
+    notifyListeners();
     unawaited(_refreshAfterReconnect(link));
   }
 
@@ -893,7 +899,7 @@ class AppState extends ChangeNotifier {
   Future<void> _disposeLink() async {
     await _linkStateSub?.cancel();
     _linkStateSub = null;
-    _linkWasDown = false;
+    linkDown = false;
     try {
       await _link?.disconnect();
     } catch (_) {}

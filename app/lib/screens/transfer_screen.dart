@@ -32,6 +32,7 @@ class _TransferScreenState extends State<TransferScreen> {
   String? _error;
   bool _paused = false;
   bool _stopped = false;
+  bool _reconnecting = false;
   int? _lastNotifiedOps;
   late final AppState _app;
 
@@ -100,6 +101,34 @@ class _TransferScreenState extends State<TransferScreen> {
       await TransferForegroundService.setScreenOn(false);
       await TransferForegroundService.stop();
     }
+  }
+
+  /// Reconnect the companion in place, then retry on this screen. The
+  /// reconnect adopts a fresh link without disposing AppState, so the
+  /// target, firmware selection and radio plan all survive: the operator
+  /// never has to walk back to Connect (where reconnecting through
+  /// Disconnect discards the whole workflow) to recover from a dropped
+  /// companion link.
+  Future<void> _reconnectAndRetry() async {
+    if (_reconnecting) return;
+    setState(() {
+      _reconnecting = true;
+      _error = null;
+    });
+    try {
+      await _app.reconnect();
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _reconnecting = false;
+          _error = 'Could not reconnect to the companion: $e';
+        });
+      }
+      return;
+    }
+    if (!mounted) return;
+    setState(() => _reconnecting = false);
+    await _retry();
   }
 
   /// Re-run the whole preparation after a stopped or failed comparison.
@@ -473,6 +502,29 @@ class _TransferScreenState extends State<TransferScreen> {
         onPressed: _retry,
         icon: const Icon(playIcon),
         label: const Text('Compare again'),
+      );
+    }
+    if (phase == UpdatePhase.failed && app.otaMethod == OtaMethod.lora) {
+      if (app.linkDown) {
+        return FilledButton.icon(
+          onPressed: _reconnecting ? null : _reconnectAndRetry,
+          icon: _reconnecting
+              ? const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: Color(0xFF1A1203),
+                  ),
+                )
+              : const Icon(reconnectIcon),
+          label: Text(_reconnecting ? 'Reconnecting…' : 'Reconnect companion'),
+        );
+      }
+      return FilledButton.icon(
+        onPressed: _retry,
+        icon: const Icon(playIcon),
+        label: const Text('Try again'),
       );
     }
     if (app.otaMethod != OtaMethod.lora &&

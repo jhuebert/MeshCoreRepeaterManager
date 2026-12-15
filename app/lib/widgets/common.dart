@@ -12,6 +12,7 @@ const IconData playIcon = Icons.play_arrow;
 const IconData pauseIcon = Icons.pause;
 const IconData stopIcon = Icons.stop;
 const IconData backIcon = Icons.arrow_back;
+const IconData reconnectIcon = Icons.refresh;
 
 /// One size format everywhere in the app.
 String formatBytes(int bytes) => bytes >= 1024 * 1024
