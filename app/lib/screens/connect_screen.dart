@@ -432,8 +432,13 @@ class _ConnectScreenState extends State<ConnectScreen> {
 
   List<Widget> _buildConnectedCard(BuildContext context, AppState app) {
     final down = app.linkDown;
+    // A background passive reconnect cleared the drop: a stale failed
+    // reconnect message must not linger until the next drop shows it again.
+    if (!down) _reconnectError = null;
+    final downIcon =
+        app.transportKind == 'tcp' ? Icons.wifi_off : Icons.bluetooth_disabled;
     return [
-      const SectionHeader('Connected'),
+      SectionHeader(down ? 'Companion link' : 'Connected'),
       Padding(
         padding: const EdgeInsets.symmetric(horizontal: 12),
         child: Card(
@@ -444,7 +449,7 @@ class _ConnectScreenState extends State<ConnectScreen> {
               children: [
                 Row(
                   children: [
-                    Icon(down ? Icons.bluetooth_disabled : Icons.check_circle,
+                    Icon(down ? downIcon : Icons.check_circle,
                         color: down ? OtaTheme.warn : OtaTheme.ok),
                     const SizedBox(width: 10),
                     Expanded(
@@ -466,8 +471,7 @@ class _ConnectScreenState extends State<ConnectScreen> {
                   const Text(
                     'The companion link dropped. Reconnecting should '
                     'resume automatically; if it does not, reconnect '
-                    'from here and the update picks up where it left '
-                    'off.',
+                    'from here. Your target and settings are kept.',
                     style: TextStyle(color: OtaTheme.warn, fontSize: 12),
                   ),
                   const SizedBox(height: 10),

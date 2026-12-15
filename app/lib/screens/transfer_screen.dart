@@ -33,6 +33,7 @@ class _TransferScreenState extends State<TransferScreen> {
   bool _paused = false;
   bool _stopped = false;
   bool _reconnecting = false;
+  bool _retrying = false;
   int? _lastNotifiedOps;
   late final AppState _app;
 
@@ -48,6 +49,11 @@ class _TransferScreenState extends State<TransferScreen> {
 
   void _onAppChanged() {
     if (!mounted) return;
+    if (!_app.linkDown &&
+        _error != null &&
+        _error!.startsWith('Could not reconnect')) {
+      setState(() => _error = null);
+    }
     final ops = _app.progress?.opsApplied;
     if (ops == null || ops == _lastNotifiedOps) return;
     _lastNotifiedOps = ops;
@@ -110,18 +116,19 @@ class _TransferScreenState extends State<TransferScreen> {
   /// Disconnect discards the whole workflow) to recover from a dropped
   /// companion link.
   Future<void> _reconnectAndRetry() async {
-    if (_reconnecting) return;
+    if (_reconnecting || _retrying) return;
     setState(() {
       _reconnecting = true;
       _error = null;
     });
     try {
       await _app.reconnect();
-    } catch (e) {
+    } catch (_) {
       if (mounted) {
         setState(() {
           _reconnecting = false;
-          _error = 'Could not reconnect to the companion: $e';
+          _error = 'Could not reconnect to the companion. Check it is '
+              'powered and nearby, then try again.';
         });
       }
       return;
@@ -134,13 +141,18 @@ class _TransferScreenState extends State<TransferScreen> {
   /// Re-run the whole preparation after a stopped or failed comparison.
   /// runUpdate restored the radios on the way out, so this arms afresh.
   Future<void> _retry() async {
-    if (!mounted) return;
-    setState(() {
-      _started = false;
-      _stopped = false;
-      _error = null;
-    });
-    await _start();
+    if (!mounted || _retrying) return;
+    _retrying = true;
+    try {
+      setState(() {
+        _started = false;
+        _stopped = false;
+        _error = null;
+      });
+      await _start();
+    } finally {
+      _retrying = false;
+    }
   }
 
   @override
@@ -504,10 +516,33 @@ class _TransferScreenState extends State<TransferScreen> {
         label: const Text('Compare again'),
       );
     }
-    if (phase == UpdatePhase.failed && app.otaMethod == OtaMethod.lora) {
+    if (phase == UpdatePhase.failed && app.linkDown) {
+      return FilledButton.icon(
+        onPressed: _reconnecting || _retrying ? null : _reconnectAndRetry,
+        icon: _reconnecting
+            ? const SizedBox(
+                width: 18,
+                height: 18,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: Color(0xFF1A1203),
+                ),
+              )
+            : const Icon(reconnectIcon),
+        label: Text(_reconnecting ? 'Reconnecting…' : 'Reconnect companion'),
+      );
+    }
+    if (phase == UpdatePhase.failed) {
+      return FilledButton.icon(
+        onPressed: _retrying ? null : _retry,
+        icon: const Icon(playIcon),
+        label: Text(app.otaMethod == OtaMethod.lora ? 'Try again' : 'Retry'),
+      );
+    }
+    if (app.otaMethod != OtaMethod.lora && _error != null) {
       if (app.linkDown) {
         return FilledButton.icon(
-          onPressed: _reconnecting ? null : _reconnectAndRetry,
+          onPressed: _reconnecting || _retrying ? null : _reconnectAndRetry,
           icon: _reconnecting
               ? const SizedBox(
                   width: 18,
@@ -522,15 +557,7 @@ class _TransferScreenState extends State<TransferScreen> {
         );
       }
       return FilledButton.icon(
-        onPressed: _retry,
-        icon: const Icon(playIcon),
-        label: const Text('Try again'),
-      );
-    }
-    if (app.otaMethod != OtaMethod.lora &&
-        (phase == UpdatePhase.failed || _error != null)) {
-      return FilledButton.icon(
-        onPressed: _retry,
+        onPressed: _retrying ? null : _retry,
         icon: const Icon(playIcon),
         label: const Text('Retry'),
       );

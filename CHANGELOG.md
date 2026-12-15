@@ -20,18 +20,34 @@ All notable changes to MeshCoreRepeaterManager are documented here. The format f
   shown as an on-screen error, so a copied log carries the exact failure.
 - **Recovering a dropped companion link no longer costs the whole
   workflow.** A failed update now offers "Reconnect companion" on the
-  Transfer screen (reconnect, then try again, staying on the screen) and
-  on the Connect card, instead of only Back and Disconnect. Disconnect
+  Transfer screen (reconnect, then try again, staying on the screen), on
+  the Verify screen while apply/verification is still deciding, and on
+  the Connect card, instead of only Back and Disconnect. Disconnect
   remains the deliberate fresh start; reconnecting keeps the target,
-  firmware selection and radio plan.
+  firmware selection and radio plan. Online-fetch and WiFi failures get
+  the same in-place reconnect, and the old link is released before the
+  replacement connects so a BLE reconnect cannot tear down its own fresh
+  connection. Overlapping reconnect requests share one attempt.
+- **A passive reconnect during a radio retune keeps the live preset
+  truthful.** The companion can report the temporary private preset while
+  recovering; that is no longer stored as the companion's live preset,
+  and a successful restore records the live preset again so the next
+  off-mesh update restores the mesh rather than the private channel.
+- **A failed update publishes its failed state only after the radios are
+  restored.** Retry/Reconnect could previously be tapped while cleanup
+  was still running, starting a second update and stopping the first
+  one's foreground service. Retry is also guarded against a double tap.
 - **The transfer window settles instead of sawtoothing back to the policy
   ceiling.** After a stall the window probed gently back toward the size
   that stalled, but one clean window above that size forgot the ceiling
   entirely and sprinted back to the policy window to stall there again
   (visible in field logs as a repeating climb and halving on a fast
-  direct link). The ceiling now stays for the rest of the run: growth
-  above the fast recovery zone remains one step per three clean windows,
-  while beating the ceiling still releases the widened spacing floor.
+  direct link). The ceiling now stays: growth above the fast recovery
+  zone remains one step per three clean windows, while beating the ceiling
+  still releases the widened spacing floor. After twelve clean windows
+  above the ceiling the link is treated as recovered: the ceiling is
+  relaxed and growth proceeds at two clean windows per step instead of
+  staying pinned forever (or sprinting back at one per window).
 
 ## [1.5.1] - 2026-12-14
 

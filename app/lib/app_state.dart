@@ -186,6 +186,10 @@ class AppState extends ChangeNotifier {
   /// adopted at connect time instead of leaving them stale for the session.
   StreamSubscription<LinkState>? _linkStateSub;
 
+  /// In-flight [reconnect]; overlapping callers share one attempt instead of
+  /// racing two link adoptions on the same companion.
+  Future<void>? _reconnectFuture;
+
   /// True while the companion link is unexpectedly down. Screens use it
   /// to offer an in-place reconnect (which keeps the target, selection
   /// and radio plan) instead of sending the operator back to Connect,
@@ -811,6 +815,7 @@ class AppState extends ChangeNotifier {
     if (!identical(_link, link)) return;
     if (state == LinkState.disconnected) {
       if (!linkDown) {
+        linkDown = true;
         log_('companion link lost');
         // TCP redials by itself; BLE does not. Arm the OS-level passive
         // reconnect so a companion that dropped or rebooted (a radio
@@ -822,7 +827,6 @@ class AppState extends ChangeNotifier {
           unawaited(_armPassiveReconnect(link as PassiveConnectLink));
         }
       }
-      linkDown = true;
       return;
     }
     if (state != LinkState.connected || !linkDown) return;
@@ -845,6 +849,18 @@ class AppState extends ChangeNotifier {
   Duration companionReturnTimeout = const Duration(seconds: 20);
 
   Future<void> _refreshAfterReconnect(RadioLink link) async {
+    // While an update is actively driving the radio/transfer, do not run
+    // extra exchanges on the link: they would race the recovery path that is
+    // waiting for this exact reconnect, and a failed contact fetch would
+    // wipe the target's contact list mid-update. Once the flow settles the
+    // normal screens refresh what they need.
+    final activeFlow = updatePhase == UpdatePhase.probing ||
+        updatePhase == UpdatePhase.comparing ||
+        updatePhase == UpdatePhase.staging ||
+        updatePhase == UpdatePhase.transferring ||
+        updatePhase == UpdatePhase.applying ||
+        updatePhase == UpdatePhase.verifying;
+    if (activeFlow) return;
     final ParsedSelfInfo info;
     try {
       info = await link.selfInfo();
@@ -852,11 +868,11 @@ class AppState extends ChangeNotifier {
       return; // Keep the last known facts; the link may have dropped again.
     }
     if (!identical(_link, link)) return;
-    _applySelfInfo(info);
-    final midTransfer = updatePhase == UpdatePhase.staging ||
-        updatePhase == UpdatePhase.transferring ||
-        updatePhase == UpdatePhase.verifying;
-    if (!midTransfer) await _refreshContacts();
+    // A passive reconnect during a radio arm returns the companion on the
+    // temporary preset. Never capture that as the companion's live preset:
+    // _restoreRadioPlan owns putting it back and updating companionPreset.
+    if (_restorePreset == null) _applySelfInfo(info);
+    await _refreshContacts();
     if (identical(_link, link)) notifyListeners();
   }
 
@@ -877,23 +893,59 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Restore the companion link after a WiFi network switch. Joining the
-  /// repeater's hotspot can drop a TCP link; BLE usually survives.
-  Future<void> reconnect() async {
+  /// Restore the companion link after a WiFi network switch or a dropped
+  /// BLE/TCP link. Reconnecting preserves the target, selection, radio plan
+  /// and manual route instead of disposing the session.
+  Future<void> reconnect() {
+    final running = _reconnectFuture;
+    if (running != null) return running;
+    late final Future<void> future;
+    future = _reconnectImpl().whenComplete(() {
+      if (identical(_reconnectFuture, future)) _reconnectFuture = null;
+    });
+    _reconnectFuture = future;
+    return future;
+  }
+
+  Future<void> _reconnectImpl() async {
+    // Release the superseded link before opening the replacement. For BLE
+    // both links wrap the same BluetoothDevice and `disconnect()` is
+    // device-wide: calling it on the old link after the new one connected
+    // would tear the fresh GATT connection straight back down. It also
+    // cancels any armed passive request so the two paths cannot race.
+    final previous = _link;
+    await _linkStateSub?.cancel();
+    _linkStateSub = null;
+    _link = null;
+    _client = null;
+    _flow = null;
+    if (previous != null) {
+      try {
+        await previous.disconnect();
+      } catch (_) {}
+    }
+    linkDown = true;
+    notifyListeners();
     final device = _bleDevice;
     late final RadioLink link;
-    if (transportKind == 'ble' && device != null) {
-      final ble = BleDeviceLink(device: device);
-      await ble.connect();
-      link = ble;
-    } else {
-      link = tcpLinkFactory?.call(tcpHost, tcpPort) ??
-          TcpDeviceLink(host: tcpHost, port: tcpPort);
-      await link.connect();
+    try {
+      if (transportKind == 'ble' && device != null) {
+        final ble = BleDeviceLink(device: device);
+        await ble.connect();
+        link = ble;
+      } else {
+        link = tcpLinkFactory?.call(tcpHost, tcpPort) ??
+            TcpDeviceLink(host: tcpHost, port: tcpPort);
+        await link.connect();
+      }
+      // Adopt without disposing: the target and method must survive a
+      // network switch.
+      await _adoptLink(link);
+    } catch (_) {
+      linkDown = true;
+      notifyListeners();
+      rethrow;
     }
-    // Adopt without disposing: the target and method must survive a network
-    // switch.
-    await _adoptLink(link);
   }
 
   Future<void> _disposeLink() async {
@@ -2907,7 +2959,6 @@ class AppState extends ChangeNotifier {
         // attempt. A resume keeps it: the node has everything below
         // next_expected, so the operator can reconnect and try again.
         if (resume == null) await flow.abortQuietly(t);
-        updatePhase = UpdatePhase.failed;
         throw UpdateFlowException('transfer failed: ${e.message}');
       }
       // A transport-layer failure (e.g. the companion's binary-request
@@ -2933,8 +2984,6 @@ class AppState extends ChangeNotifier {
           throw const UpdatePausedException();
         }
         if (resume == null) await flow.abortQuietly(t);
-        updatePhase = UpdatePhase.failed;
-        log_('transfer failed: $e');
         throw UpdateFlowException('transfer failed: $e');
       }
 
@@ -2971,32 +3020,38 @@ class AppState extends ChangeNotifier {
           '${transferResult.failedAsks} failed asks');
       notifyListeners();
     } on UpdateComparisonCancelledException catch (_) {
-      // Nothing was staged, so there is no resumable upload to keep.
+      // Nothing was staged, so there is no resumable upload to keep. Put the
+      // radios back before publishing idle so the stopped screen cannot offer
+      // "Compare again" while cleanup is still running.
+      if (_radioMoved) await _restoreRadioPlan(t);
       updatePhase = UpdatePhase.idle;
       log_('comparison stopped: nothing was staged');
       notifyListeners();
       rethrow;
-    } catch (e) {
-      // Stage/arm/verification failures land here. The transfer path already
-      // sets failed (or idle on cancel) before rethrowing — keep those — but
-      // anything earlier would otherwise leave the phase stuck at staging or
-      // transferring with no way forward.
+    } catch (e, st) {
+      // Restore the radios before publishing failed: the Transfer screen's
+      // retry/reconnect actions must not become tappable while this run is
+      // still unwinding cleanup (that raced a second runUpdate and killed
+      // its foreground service). A pause already set idle and persisted its
+      // resume plan before throwing, so it keeps its idle state.
+      if (_radioMoved) {
+        await _restoreRadioPlan(t);
+      } else {
+        _restorePreset = null;
+      }
       if (updatePhase != UpdatePhase.failed &&
           updatePhase != UpdatePhase.idle) {
         updatePhase = UpdatePhase.failed;
-        // Arm/compare/stage failures otherwise reach only the screen's
-        // error line, never the copied log an operator pastes for triage.
+        // Arm/compare/stage/transfer failures otherwise reach only the
+        // screen's error line, never the copied log an operator pastes for
+        // triage.
         log_('update failed: $e');
         notifyListeners();
       }
-      rethrow;
+      Error.throwWithStackTrace(e, st);
     } finally {
-      // Put the radios back before the operator commits: the apply (and its
-      // verification) belongs on the live mesh, and the temporary preset was
-      // only ever for the transfer. A pause above has already persisted its
-      // resume plan before this runs, and _restoreRadioPlan is best effort
-      // (it logs its own failures), so a dead companion link here cannot
-      // mask the pause, the failure, or the completed transfer.
+      // A cancellation still gets its restore here; success and the catch
+      // above have already restored and cleared _radioMoved.
       if (_radioMoved) await _restoreRadioPlan(t);
     }
   }
@@ -3260,13 +3315,34 @@ class AppState extends ChangeNotifier {
           : ResumeController(
               plan: plan,
               connect: () async {
-                if (connectionPhase == ConnectionPhase.connected) return null;
+                final link = _link;
+                if (connectionPhase == ConnectionPhase.connected &&
+                    !linkDown &&
+                    link != null &&
+                    link.currentState == LinkState.connected) {
+                  return null;
+                }
+                // The session thinks it is connected but its link dropped:
+                // recover in place first so resume does not fail with
+                // "not connected" on every check.
+                if (connectionPhase == ConnectionPhase.connected && linkDown) {
+                  try {
+                    await reconnect();
+                    if (connectionPhase == ConnectionPhase.connected &&
+                        !linkDown &&
+                        _link?.currentState == LinkState.connected) {
+                      return null;
+                    }
+                  } catch (_) {
+                    // Fall back to the saved plan's own connection details.
+                  }
+                }
                 if (plan.transportKind == 'ble' && plan.bleDeviceId != null) {
                   await connectBle(BluetoothDevice.fromId(plan.bleDeviceId!));
                 } else {
                   await connectTcp(host: plan.tcpHost, port: plan.tcpPort);
                 }
-                return connectionPhase == ConnectionPhase.connected
+                return connectionPhase == ConnectionPhase.connected && !linkDown
                     ? null
                     : (connectError ?? 'Could not reconnect to the companion.');
               },
@@ -3369,35 +3445,49 @@ class AppState extends ChangeNotifier {
   /// usually already reports [preset] and no second write is needed.
   Future<void> _tuneCompanionRadio(RadioLink link, LoRaPreset preset) async {
     final params = _paramsFor(preset);
-    try {
-      await link.setRadioParams(params);
-      return;
-    } on DeviceCommandError catch (e) {
-      if (!e.mayHaveApplied) rethrow;
-      log_('companion radio change interrupted ($e): '
-          'waiting for the companion to return');
-      if (!await _waitForCompanionReturn(link)) rethrow;
-      final now = await link.radioParams();
-      if (now.frequencyHz == params.frequencyHz &&
-          now.bandwidthHz == params.bandwidthHz &&
-          now.spreadingFactor == params.spreadingFactor &&
-          now.codingRate == params.codingRate) {
-        log_('companion already on ${preset.label}');
+    final deadline = DateTime.now().add(companionReturnTimeout);
+    var interrupted = false;
+    while (true) {
+      try {
+        if (!interrupted) {
+          await link.setRadioParams(params);
+          return;
+        }
+        final now = await link.radioParams();
+        if (now.frequencyHz == params.frequencyHz &&
+            now.bandwidthHz == params.bandwidthHz &&
+            now.spreadingFactor == params.spreadingFactor &&
+            now.codingRate == params.codingRate) {
+          log_('companion already on ${preset.label}');
+          return;
+        }
+        await link.setRadioParams(params);
         return;
+      } on DeviceCommandError catch (e) {
+        if (!e.mayHaveApplied) rethrow;
+        if (!interrupted) {
+          interrupted = true;
+          log_('companion radio change interrupted ($e): '
+              'waiting for the companion to return');
+        }
+        final remaining = deadline.difference(DateTime.now());
+        if (remaining <= Duration.zero) rethrow;
+        // A write can fail before the platform reports the disconnect, so a
+        // cached "connected" state is not proof the link is usable: retry
+        // the read shortly, and when the link is down wait for the passive
+        // reconnect it just armed.
+        if (link.currentState == LinkState.connected) {
+          await Future<void>.delayed(const Duration(milliseconds: 200));
+        } else {
+          try {
+            await link.state
+                .firstWhere((s) => s == LinkState.connected)
+                .timeout(remaining);
+          } on TimeoutException {
+            rethrow;
+          }
+        }
       }
-      await link.setRadioParams(params);
-    }
-  }
-
-  Future<bool> _waitForCompanionReturn(RadioLink link) async {
-    if (link.currentState == LinkState.connected) return true;
-    try {
-      await link.state
-          .firstWhere((s) => s == LinkState.connected)
-          .timeout(companionReturnTimeout);
-      return true;
-    } on TimeoutException {
-      return false;
     }
   }
 
@@ -3411,7 +3501,9 @@ class AppState extends ChangeNotifier {
       throw UpdateFlowException('no link for the radio settings');
     }
     _radioMoved = false;
-    _restorePreset = companionPreset ?? await _liveParams(link);
+    // Prefer the node's own live preset: a passive reconnect during the arm
+    // may have refreshed companionPreset from the temporary preset.
+    _restorePreset = nodePreset ?? companionPreset ?? await _liveParams(link);
     // Save the companion's stored route before the zero-hop push below
     // overwrites it, so restore can put it back.
     _savedContactPathLen = t.outPathLen;
@@ -3482,6 +3574,9 @@ class AppState extends ChangeNotifier {
       if (link != null && live != null) {
         try {
           await _tuneCompanionRadio(link, live);
+          // Keep the session's recorded live preset truthful: a passive
+          // reconnect during the arm may have seen the temporary preset.
+          companionPreset = live;
           log_('companion back on ${live.label}');
         } catch (e) {
           log_('companion radio restore failed: $e');
@@ -3519,6 +3614,7 @@ class AppState extends ChangeNotifier {
       }
     }
     _radioMoved = false;
+    _restorePreset = null;
     notifyListeners();
   }
 

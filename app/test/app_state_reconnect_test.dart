@@ -23,6 +23,25 @@ FakeDeviceLink _companion() {
   return link;
 }
 
+class _LoggingLink extends FakeDeviceLink {
+  _LoggingLink(this.events, this.label);
+
+  final List<String> events;
+  final String label;
+
+  @override
+  Future<void> connect() async {
+    await super.connect();
+    events.add('connect:$label');
+  }
+
+  @override
+  Future<void> disconnect() async {
+    events.add('disconnect:$label');
+    await super.disconnect();
+  }
+}
+
 void main() {
   test('reconnect disconnects the superseded link', () async {
     final app = AppState();
@@ -45,6 +64,42 @@ void main() {
     expect(created.first.calls, contains('disconnect'));
     expect(app.link, same(created.last));
     expect(app.connectionPhase, ConnectionPhase.connected);
+  });
+
+  test('reconnect releases the superseded link before opening the new one',
+      () async {
+    // Regression (BLE reconnect): both BLE links wrap the same
+    // BluetoothDevice, whose disconnect is device-wide. Disconnecting the
+    // superseded link after the new one connected tore the fresh GATT
+    // connection back down.
+    final app = AppState();
+    final events = <String>[];
+    var created = 0;
+    app.tcpLinkFactory = (_, __) {
+      final index = created++;
+      events.add('create:$index');
+      final link = _LoggingLink(events, 'link$index');
+      link.frameHandler = (frame) {
+        if (frame.isEmpty) return;
+        if (frame[0] == cmdGetContacts) {
+          link.simulatePush(
+              Uint8List.fromList([respCodeEndOfContacts, 0, 0, 0, 0]));
+        }
+      };
+      return link;
+    };
+
+    await app.connectTcp(host: '127.0.0.1', port: 5000);
+    events.clear();
+
+    final first = app.reconnect();
+    final second = app.reconnect();
+    expect(identical(first, second), isTrue,
+        reason: 'overlapping reconnects share one attempt');
+    await first;
+
+    expect(created, 2);
+    expect(events, ['disconnect:link0', 'create:1', 'connect:link1']);
   });
 
   test('an unexpected drop arms passive reconnect on the link', () async {
@@ -103,6 +158,29 @@ void main() {
     }
     expect(app.companionPreset?.frequencyHz, 868000000);
     expect(app.companionPreset?.bandwidthHz, 125000);
+  });
+
+  test('a failed reconnect keeps the workflow and stays in the down state',
+      () async {
+    final app = AppState();
+    app.tcpLinkFactory = (_, __) => _companion();
+    await app.connectTcp(host: '127.0.0.1', port: 5000);
+    app.selectTarget(contact('riley'));
+    app.otaMethod = OtaMethod.onlineFetch;
+
+    app.tcpLinkFactory = (_, __) => throw StateError('no companion');
+    await expectLater(app.reconnect(), throwsA(isA<StateError>()));
+
+    expect(app.linkDown, isTrue);
+    expect(app.target?.name, 'riley');
+    expect(app.otaMethod, OtaMethod.onlineFetch);
+    expect(app.connectionPhase, ConnectionPhase.connected);
+
+    // A later reconnect is not stuck behind the failed attempt.
+    app.tcpLinkFactory = (_, __) => _companion();
+    await app.reconnect();
+    expect(app.linkDown, isFalse);
+    expect(app.link, isNotNull);
   });
 
   test('reconnect after a drop preserves the workflow state', () async {

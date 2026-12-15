@@ -394,6 +394,33 @@ void main() {
         findsOneWidget);
   });
 
+  testWidgets('a background reconnect clears a stale reconnect error',
+      (tester) async {
+    _bigView(tester);
+    final app = _ReconnectCountingAppState()
+      ..updatePhase = UpdatePhase.failed
+      ..linkDown = true
+      ..throwOnReconnect = true;
+    app.target = contact('riley');
+
+    await tester.pumpWidget(wrap(app, const TransferScreen()));
+    await tester.pump();
+    await tester.pump();
+    await tester.tap(find.text('Reconnect companion'));
+    await tester.pump();
+    await tester.pump();
+    expect(find.textContaining('Could not reconnect to the companion'),
+        findsOneWidget);
+
+    app.linkDown = false;
+    app.log_('companion link back');
+    await tester.pump();
+
+    expect(find.textContaining('Could not reconnect to the companion'),
+        findsNothing);
+    expect(find.text('Try again'), findsOneWidget);
+  });
+
   testWidgets('the reconnect button shows progress while waiting',
       (tester) async {
     _bigView(tester);
@@ -419,6 +446,48 @@ void main() {
 
     expect(app.reconnectCalls, 1);
     expect(app.runCalls, greaterThanOrEqualTo(2));
+  });
+
+  testWidgets(
+      'a failed online-fetch update with the link down reconnects in place',
+      (tester) async {
+    // Online-fetch/observer downloads run on the same companion link; a
+    // dropped link used to offer only a dead-end Retry.
+    _bigView(tester);
+    final app = _ReconnectCountingAppState()
+      ..otaMethod = OtaMethod.onlineFetch
+      ..updatePhase = UpdatePhase.failed
+      ..linkDown = true;
+    app.target = contact('riley');
+
+    await tester.pumpWidget(wrap(app, const TransferScreen()));
+    await tester.pump();
+    await tester.pump();
+
+    expect(find.text('Reconnect companion'), findsOneWidget);
+    expect(find.text('Retry'), findsNothing);
+    await tester.tap(find.text('Reconnect companion'));
+    await tester.pump();
+    await tester.pump();
+
+    expect(app.reconnectCalls, 1);
+    expect(app.runCalls, greaterThanOrEqualTo(2));
+  });
+
+  testWidgets('a failed online-fetch update with the link up offers Retry',
+      (tester) async {
+    _bigView(tester);
+    final app = _ReconnectCountingAppState()
+      ..otaMethod = OtaMethod.onlineFetch
+      ..updatePhase = UpdatePhase.failed;
+    app.target = contact('riley');
+
+    await tester.pumpWidget(wrap(app, const TransferScreen()));
+    await tester.pump();
+    await tester.pump();
+
+    expect(find.text('Retry'), findsOneWidget);
+    expect(find.text('Reconnect companion'), findsNothing);
   });
 
   testWidgets('a failed update with the link up offers a plain retry',

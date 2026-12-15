@@ -212,6 +212,33 @@ void main() {
         findsOneWidget);
   });
 
+  testWidgets('a background reconnect clears the old reconnect error',
+      (tester) async {
+    _bigView(tester);
+    final app = _ReconnectCountingAppState()
+      ..connectionPhase = ConnectionPhase.connected
+      ..companionName = 'Fake companion'
+      ..linkDown = true
+      ..throwOnReconnect = true;
+
+    await tester.pumpWidget(wrap(app, const ConnectScreen()));
+    await tester.pump();
+    await tester.tap(find.text('Reconnect companion'));
+    await tester.pump();
+    await tester.pump();
+    expect(find.textContaining('Could not reconnect to the companion'),
+        findsOneWidget);
+
+    // The passive reconnect restored the link on its own.
+    app.linkDown = false;
+    app.log_('companion link back');
+    await tester.pump();
+
+    expect(find.textContaining('Could not reconnect to the companion'),
+        findsNothing);
+    expect(find.textContaining('Continue'), findsOneWidget);
+  });
+
   testWidgets('the Connect reconnect button shows progress while waiting',
       (tester) async {
     _bigView(tester);

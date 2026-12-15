@@ -2047,6 +2047,48 @@ void main() {
     }
   });
 
+  test('AIMD: sustained clean windows relax a low stall ceiling', () async {
+    // A stall recorded at a lower window must not throttle growth for the
+    // rest of the run once the link proves clean for a sustained stretch.
+    final harness = _Harness();
+    final target = _patternImage(131072);
+    harness.wire(base: Uint8List(0), target: target);
+    final seen = <int>{};
+    var lossy = true;
+    final logs = <String>[];
+    late OtaTransfer transfer;
+    harness.dropOutgoing = (frame) {
+      if (frame[2] == otaOpAsk) return false;
+      final seq = _seqOf(frame);
+      if (!lossy) return false;
+      if (transfer.effectiveWindowSize > 12) return true;
+      return seq == 41 && seen.add(seq);
+    };
+    transfer = harness.makeTransfer(
+      target: target,
+      base: Uint8List(0),
+      windowSize: 16,
+      askTimeout: const Duration(milliseconds: 30),
+      onLog: (line) {
+        logs.add(line);
+        // Once the window stalls at 13 (the second, lower ceiling), restore
+        // a clean link so the recovery can be observed to its end.
+        if (line.contains('ceiling 13')) lossy = false;
+      },
+    );
+    await transfer.run();
+    expect(harness.node.state, FakeNodeState.ready);
+    expect(harness.node.stagedImage, target);
+    expect(
+      logs.any((l) => l.contains('ceiling relaxed after sustained clean')),
+      isTrue,
+      reason: 'a ceiling must relax after sustained clean windows: $logs',
+    );
+    expect(transfer.effectiveWindowSize, 16,
+        reason: 'growth must resume to the policy window after the ceiling '
+            'relaxes');
+  });
+
   test('slow timing opens at a small window, fast at full', () {
     final target = _patternImage(4096);
     final slowHarness = _Harness();
