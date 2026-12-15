@@ -177,7 +177,7 @@ class _ResumeScreenState extends State<ResumeScreen> {
                   Text(
                     check == ResumeCheck.readyToApply
                         ? 'Fully uploaded and checked. Not applied yet.'
-                        : '${(fraction * 100).round()}% of ${_mb(plan.imageSize)} uploaded',
+                        : '${(fraction * 100).round()}% of ${_mb(plan.imageSize)} staged',
                     style: const TextStyle(
                         color: OtaTheme.textMuted, fontSize: 11),
                   ),

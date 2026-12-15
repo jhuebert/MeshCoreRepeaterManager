@@ -73,6 +73,17 @@ void main() {
     expect(await renewal.maybeRenew(renew: () => answer(true)), isFalse);
   });
 
+  test('armedAt reports the arm and tracks renewals', () async {
+    expect(renewal.armedAt, isNull);
+    renewal.arm();
+    expect(renewal.armedAt, DateTime(2026, 11, 19, 12));
+    clock = clock.add(const Duration(minutes: 11));
+    await renewal.maybeRenew(renew: () => answer(true));
+    expect(renewal.armedAt, DateTime(2026, 11, 19, 12, 11));
+    renewal.clear();
+    expect(renewal.armedAt, isNull);
+  });
+
   test('the clock can be swapped for a test seam', () {
     final started = renewal.now;
     DateTime other() => clock.add(const Duration(hours: 1));

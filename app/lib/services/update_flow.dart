@@ -32,42 +32,34 @@ const otaUnsupportedSlotMessage =
 int otaRouteHopCount(OtaRoute route) =>
     route.path.isEmpty ? 0 : PathUtils.getHashCount(route.encodedPathLen);
 
-/// Duty fraction for a node's own airtime factor: 1/(1+factor). Factor 0
-/// means 100% (no firmware limit).
-double nodeDutyCycle(double airtimeFactor) => 1.0 / (1.0 + airtimeFactor);
-
-/// Parse a `get af` reply (`> <float>`, e.g. `> 9` or `> 1.5`). The value
-/// is the last whitespace-separated token, clamped to the firmware range
-/// 0..9. Null when the reply carries no usable number (old firmware, a
-/// lost read): pacing then falls back to the companion duty alone.
-double? parseNodeAirtimeFactor(String? reply) {
+/// Parse a `get dutycycle` reply (`> 10.0%`) into a duty fraction
+/// (0..1). The percent is the last whitespace-separated token. Null when
+/// the reply carries no usable percent (a lost read): pacing then falls
+/// back to the companion duty alone.
+double? parseNodeDutyCycle(String? reply) {
   if (reply == null) return null;
   final tokens = reply.trim().split(RegExp(r'\s+'));
   if (tokens.isEmpty || tokens.last.isEmpty) return null;
-  final value = double.tryParse(tokens.last);
-  if (value == null || !value.isFinite) return null;
-  if (value < 0) return 0;
-  if (value > 9) return 9;
-  return value;
+  final percent = double.tryParse(tokens.last.replaceAll('%', ''));
+  if (percent == null || !percent.isFinite || percent <= 0 || percent > 100) {
+    return null;
+  }
+  return percent / 100.0;
 }
 
 /// Effective pacing duty for a transfer: the companion's own duty from
 /// [tuning], capped at the 50% firmware default every unreadable relay
 /// runs (multi-hop only; a zero-hop channel has no relay to pace for),
-/// then limited by the target node's own duty when its airtime factor
-/// was read.
+/// then limited by the target node's own duty cycle when it was read.
 double effectivePacingDutyCycle(
   TuningParams tuning, {
-  double? nodeAirtimeFactor,
+  double? nodeDutyCycle,
   required bool zeroHop,
 }) {
   var duty = dutyCycleForAirtimeFactorMs(tuning.airtimeFactorMs);
   final cap = zeroHop ? 1.0 : 0.5;
   if (duty > cap) duty = cap;
-  if (nodeAirtimeFactor != null) {
-    final nodeDuty = nodeDutyCycle(nodeAirtimeFactor);
-    if (nodeDuty < duty) duty = nodeDuty;
-  }
+  if (nodeDutyCycle != null && nodeDutyCycle < duty) duty = nodeDutyCycle;
   return duty;
 }
 
@@ -342,9 +334,9 @@ class UpdateFlow {
     // Route/preset timing from the app. When null the flow derives it from
     // the companion radio and the route itself.
     RouteTimingPolicy? timing,
-    // The target node's own airtime factor from the sign-in probe, when
+    // The target node's own duty cycle from the sign-in probe, when
     // read; limits the fallback timing derived below.
-    double? nodeAirtimeFactor,
+    double? nodeDutyCycle,
     // The node advertises otaFeatSack: ask with OP_ASK_SACK and re-send only
     // what it lacks.
     bool selectiveAck = false,
@@ -363,11 +355,11 @@ class UpdateFlow {
     final manualRoute = route.manual || route.path.isNotEmpty;
     final effectiveTiming = manualRoute
         ? await _policyFor(target,
-                route: route, nodeAirtimeFactor: nodeAirtimeFactor) ??
+                route: route, nodeDutyCycle: nodeDutyCycle) ??
             timing
         : timing ??
             await _policyFor(target,
-                route: route, nodeAirtimeFactor: nodeAirtimeFactor);
+                route: route, nodeDutyCycle: nodeDutyCycle);
     final spacing = opSpacing ??
         effectiveTiming?.opSpacing(payloadBytes: otaMaxPayload) ??
         const Duration(milliseconds: 150);
@@ -402,7 +394,7 @@ class UpdateFlow {
   /// Timing from the companion radio and the transfer route. Null when the
   /// radio parameters are unavailable (callers fall back to constants).
   Future<RouteTimingPolicy?> _policyFor(Contact target,
-      {OtaRoute? route, double? nodeAirtimeFactor}) async {
+      {OtaRoute? route, double? nodeDutyCycle}) async {
     try {
       final p = await link.radioParams();
       final zeroHop = policyIsZeroHop(target, route);
@@ -410,7 +402,7 @@ class UpdateFlow {
       try {
         duty = effectivePacingDutyCycle(
           await link.tuningParams(),
-          nodeAirtimeFactor: nodeAirtimeFactor,
+          nodeDutyCycle: nodeDutyCycle,
           zeroHop: zeroHop,
         );
       } catch (_) {}
