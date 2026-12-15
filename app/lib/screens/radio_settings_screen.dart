@@ -163,7 +163,7 @@ class _RadioSettingsScreenState extends State<RadioSettingsScreen> {
             const SectionHeader('Where the update runs'),
             RadioGroup<RadioMode>(
               groupValue: _mode,
-              onChanged: (value) => setState(() => _mode = value ?? _mode),
+              onChanged: (value) => _selectMode(app, value ?? _mode),
               child: Column(
                 children: [
                   _modeTile(
@@ -573,6 +573,42 @@ class _RadioSettingsScreenState extends State<RadioSettingsScreen> {
     Navigator.of(context).push(
       MaterialPageRoute(builder: (_) => const ReviewScreen()),
     );
+  }
+
+  void _selectMode(AppState app, RadioMode mode) {
+    if (mode == _mode) return;
+    final live = app.livePreset;
+    final previous = _mode;
+    setState(() {
+      _mode = mode;
+      // Switching from the live mesh for the first time leaves the fields on
+      // the public live frequency. Seed the private bands clear of it so the
+      // operator does not run a "private" transfer on the live channel.
+      if (previous == RadioMode.liveMesh &&
+          mode != RadioMode.liveMesh &&
+          live != null &&
+          _fieldsMatch(live) &&
+          !(mode == RadioMode.radio2 &&
+              app.radio2Enabled == true &&
+              app.radio2Preset != null)) {
+        final suggested = mode == RadioMode.radio2
+            ? RadioPlan.suggestRadio2(live)
+            : RadioPlan.suggestTempRadio(live);
+        _frequency.text = _fmt(suggested.frequencyMhz);
+        _bandwidthHz = suggested.bandwidthHz;
+        _spreadingFactor = suggested.spreadingFactor;
+        _codingRate = suggested.codingRate;
+      }
+    });
+  }
+
+  bool _fieldsMatch(LoRaPreset preset) {
+    final mhz = double.tryParse(_frequency.text.trim());
+    if (mhz == null) return false;
+    return (mhz * 1e6).round() == preset.frequencyHz &&
+        _bandwidthHz == preset.bandwidthHz &&
+        _spreadingFactor == preset.spreadingFactor &&
+        _codingRate == preset.codingRate;
   }
 
   static String _fmt(double value) {

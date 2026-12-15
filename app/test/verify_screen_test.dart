@@ -8,6 +8,13 @@ import 'support.dart';
 
 /// The verify step must never claim success unless the node reported the image
 /// that was sent, and a rollback is a rollback — not a verified update.
+class _VerifyingApp extends AppState {
+  @override
+  Future<void> applyAndVerify({required String expectedVersion}) async {
+    // Keep the phase under test stable: no flow is wired to apply against.
+  }
+}
+
 void main() {
   /// Pump the verify screen in [phase]. No flow is wired, so the screen's
   /// automatic apply fails immediately and leaves the phase exactly as set.
@@ -66,6 +73,18 @@ void main() {
       find.widgetWithText(OutlinedButton, 'Roll back'),
     );
     expect(button.onPressed, isNull);
+  });
+
+  testWidgets('back navigation is blocked while apply/verify is deciding',
+      (tester) async {
+    final app = _VerifyingApp()..updatePhase = UpdatePhase.verifying;
+    await pumpVerify(tester, app);
+
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+
+    expect(find.byType(VerifyScreen), findsOneWidget);
+    expect(find.textContaining('Verification in progress'), findsOneWidget);
   });
 
   testWidgets('a WiFi upload does not run a second apply', (tester) async {

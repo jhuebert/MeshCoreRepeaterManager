@@ -617,11 +617,12 @@ class _FirmwareScreenState extends State<FirmwareScreen>
       BuildContext context, AppState app, FirmwareRelease release) async {
     final saved = await app.downloadReleaseToLibrary(release);
     if (!context.mounted) return;
+    final problem = app.releaseDownloadProblem;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text(saved == 0
-            ? '${release.tag} is already saved'
-            : 'Saved ${release.tag}. $saved images ready offline'),
+        content: Text(saved > 0
+            ? 'Saved ${release.tag}. $saved images ready offline'
+            : (problem ?? '${release.tag} is already saved')),
       ),
     );
   }
@@ -952,9 +953,12 @@ class _VersionCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final app = context.watch<AppState>();
-    final state = _complete || savedCount == 0
+    final downloading = app.downloadingReleaseTag == version;
+    final busyDownloading = app.downloadingReleaseTag != null;
+    final savedState = _complete || savedCount == 0
         ? null
         : '$savedCount of $totalCount images saved';
+    final state = downloading ? 'Downloading…' : savedState;
 
     return Card(
       color: selected ? OtaTheme.surfaceHigh : null,
@@ -989,29 +993,40 @@ class _VersionCard extends StatelessWidget {
               const SizedBox(width: 8),
             ],
             IconButton(
-              tooltip: offline
-                  ? (_complete
-                      ? 'Saved for offline use'
-                      : 'Missing images can only be downloaded on a connection')
-                  : _complete
-                      ? 'Saved for offline use'
-                      : 'Save every image of this version for offline use',
+              tooltip: downloading
+                  ? 'Downloading this version…'
+                  : offline
+                      ? (_complete
+                          ? 'Saved for offline use'
+                          : 'Missing images can only be downloaded on a connection')
+                      : _complete
+                          ? 'Saved for offline use'
+                          : 'Save every image of this version for offline use',
               // A complete version has nothing to download; a partial one
-              // can always fetch the rest on a connection.
-              onPressed: offline || _complete ? null : onSave,
-              icon: Icon(
-                _complete
-                    ? Icons.cloud_done
-                    : savedCount == 0
-                        ? Icons.cloud_download_outlined
-                        : Icons.cloud_download,
-                color: _complete
-                    ? OtaTheme.ok
-                    : savedCount == 0
-                        ? OtaTheme.accent
-                        : OtaTheme.warn,
-                size: 20,
-              ),
+              // can always fetch the rest on a connection. One download at
+              // a time is reported by the busy row instead of silently
+              // starting a second or claiming it is already saved.
+              onPressed:
+                  offline || _complete || busyDownloading ? null : onSave,
+              icon: downloading
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : Icon(
+                      _complete
+                          ? Icons.cloud_done
+                          : savedCount == 0
+                              ? Icons.cloud_download_outlined
+                              : Icons.cloud_download,
+                      color: _complete
+                          ? OtaTheme.ok
+                          : savedCount == 0
+                              ? OtaTheme.accent
+                              : OtaTheme.warn,
+                      size: 20,
+                    ),
             ),
             if (onDelete != null)
               IconButton(

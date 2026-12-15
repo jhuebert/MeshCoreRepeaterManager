@@ -89,7 +89,13 @@ enum VerificationLevel { hash, versionOnly }
 
 /// True for the fork's retired `filter-v*` / `-filter-<sha>` naming. Used once
 /// at startup to drop library entries that can no longer identify a release.
-bool _hasRetiredNaming(String value) => value.toLowerCase().contains('filter');
+/// Match the actual retired shapes, not any string containing "filter": a
+/// user-imported `my-filter-build.bin` is user data, not a stale release.
+bool _hasRetiredNaming(String value) {
+  final lower = value.toLowerCase();
+  return RegExp(r'(^|[-_/])filter-v\d').hasMatch(lower) ||
+      RegExp(r'-filter-[0-9a-f]{6,}').hasMatch(lower);
+}
 
 /// Delete only the library entries whose version or file name still uses the
 /// retired `filter` naming, leaving imports and other saved versions alone.
@@ -97,8 +103,9 @@ bool _hasRetiredNaming(String value) => value.toLowerCase().contains('filter');
 Future<List<LibraryEntry>> cleanRetiredLibraryEntries(
     FirmwareLibrary library) async {
   final stale = (await library.list())
-      .where(
-          (e) => _hasRetiredNaming(e.version) || _hasRetiredNaming(e.fileName))
+      .where((e) =>
+          e.origin == 'github' &&
+          (_hasRetiredNaming(e.version) || _hasRetiredNaming(e.fileName)))
       .toList();
   for (final entry in stale) {
     await library.delete(entry);
@@ -357,6 +364,9 @@ class AppState extends ChangeNotifier {
   // ---------------- firmware selection ----------------
 
   GitHubSource? _source;
+
+  /// Test seam for a hermetic GitHub source. Production uses [_openSource].
+  GitHubSource Function()? sourceFactory;
   Catalog? catalog;
   bool catalogLoading = false;
   ReleaseTrack releaseTrack = ReleaseTrack.stable;
@@ -526,6 +536,14 @@ class AppState extends ChangeNotifier {
   final List<String> log = [];
   bool cancelRequested = false;
 
+  /// True while a transfer/compare/apply is driving the link. Screens use
+  /// this to block navigation that could start a second concurrent run.
+  bool _updateRunning = false;
+  bool get updateRunning => _updateRunning;
+
+  bool _applyRunning = false;
+  bool get applyRunning => _applyRunning;
+
   /// Whether the node answered with the newly sent image's hash (the only
   /// proof an update worked — see AGENTS.md).
   bool verifyMatched = false;
@@ -572,6 +590,8 @@ class AppState extends ChangeNotifier {
   Future<GitHubSource> _openSource() async {
     final existing = _source;
     if (existing != null) return existing;
+    final factory = sourceFactory;
+    if (factory != null) return _source = factory();
     final dir = await getTemporaryDirectory();
     _source = GitHubSource(
       fetchJson: httpFetchJson,
@@ -1459,17 +1479,31 @@ class AppState extends ChangeNotifier {
     return null;
   }
 
+  /// Why the last release download saved nothing, or null when it was
+  /// already saved. Drives the picker's feedback instead of calling every
+  /// zero-save attempt "already saved".
+  String? releaseDownloadProblem;
+
   /// Save every image of [release] for offline use — all boards, so the
   /// device carries a complete version rather than a per-device guess.
   /// Returns how many images were newly saved.
   Future<int> downloadReleaseToLibrary(FirmwareRelease release) async {
+    releaseDownloadProblem = null;
     if (offlineMode) {
+      releaseDownloadProblem = 'Offline mode. Go online to download a version.';
       log_('offline mode: go online to download a version');
       return 0;
     }
-    if (downloadingReleaseTag != null) return 0;
+    if (downloadingReleaseTag != null) {
+      releaseDownloadProblem =
+          'Another version is still downloading. Wait for it to finish.';
+      return 0;
+    }
     final total = release.appImages.length;
-    if (total == 0) return 0;
+    if (total == 0) {
+      releaseDownloadProblem = '${release.tag} has no images for this app.';
+      return 0;
+    }
     final missing = release.appImages
         .where((a) => libraryEntryForAsset(a) == null)
         .toList();
@@ -1498,6 +1532,9 @@ class AppState extends ChangeNotifier {
           ? '${release.tag} was already saved for offline use'
           : 'saved ${release.tag} for offline use ($saved image(s))');
     } catch (e) {
+      releaseDownloadProblem = saved == 0
+          ? 'Saving ${release.tag} failed. Check your connection and try again.'
+          : 'Saving ${release.tag} stopped after $saved image(s). Try again.';
       log_('saving ${release.tag} failed after $saved image(s): $e');
     } finally {
       downloadingReleaseTag = null;
@@ -2239,12 +2276,16 @@ class AppState extends ChangeNotifier {
             'retry. The update page is only on that network.';
       }
       if (instruction != null) {
+        // Do not leave the Android local-only hotspot binding active after a
+        // failed preflight: GitHub/asset lookups fail until this is released.
+        await _leaveHotspot();
         wifiProblem = instruction;
         updatePhase = UpdatePhase.failed;
         notifyListeners();
         throw UpdateFlowException(instruction);
       }
     } catch (e) {
+      await _leaveHotspot();
       final message = e is WifiOtaException
           ? e.friendly
           : 'WiFi update could not start: $e';
@@ -2439,10 +2480,30 @@ class AppState extends ChangeNotifier {
       }
     }
     // The node verifies the SHA at OP_END in flash. Poll over WiFi until
-    // ready, never over the LoRa radio.
+    // ready, never over the LoRa radio. A single HTTP hiccup must not fail a
+    // verified staging; retry until the deadline and honor Pause.
     final deadline = DateTime.now().add(const Duration(seconds: 60));
     for (;;) {
-      final text = await client.status(opsBase);
+      if (cancelRequested) {
+        try {
+          await client.abort(opsBase);
+        } catch (_) {}
+        const message = 'The upload was stopped.';
+        wifiProblem = message;
+        updatePhase = UpdatePhase.failed;
+        notifyListeners();
+        throw UpdateFlowException(message);
+      }
+      String text;
+      try {
+        text = await client.status(opsBase);
+      } on WifiOtaOpsException catch (e) {
+        if (e.notFound || DateTime.now().isAfter(deadline)) {
+          throw UpdateFlowException(e.friendly);
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+        continue;
+      }
       final status = OtaStatus.parse(text);
       if (status == null) {
         if (DateTime.now().isAfter(deadline)) {
@@ -2598,6 +2659,20 @@ class AppState extends ChangeNotifier {
   /// at `failed` (or `idle` after a cancel) so the screen can show the way
   /// back; the transfer screen maps the exception to UI.
   Future<void> runUpdate({required String version, ResumeRun? resume}) async {
+    if (_updateRunning) {
+      throw StateError('an update is already running');
+    }
+    _updateRunning = true;
+    notifyListeners();
+    try {
+      await _runUpdate(version: version, resume: resume);
+    } finally {
+      _updateRunning = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> _runUpdate({required String version, ResumeRun? resume}) async {
     final t = target;
     final flow = _flow;
     if (t == null || flow == null) {
@@ -2630,6 +2705,26 @@ class AppState extends ChangeNotifier {
     final route = radioPlan.requiresZeroHop
         ? OtaRoute.zeroHop(manual: true)
         : _routeFor(t);
+    // A manual path override has to reach the companion before the
+    // comparison/ping/staging reads, not only at transfer time: otherwise a
+    // dead saved route fails the comparison before the override is applied.
+    // Off-mesh plans push zero-hop in _applyRadioPlan after the node moves.
+    if (!radioPlan.requiresZeroHop && route.manual) {
+      final link = _link;
+      if (link == null) throw StateError('no link for the update');
+      try {
+        await link.setContactPath(t,
+            path: route.path, encodedPathLen: route.encodedPathLen);
+      } catch (e) {
+        throw UpdateFlowException(
+            'could not set the manual path on the companion: $e');
+      }
+      t
+        ..outPathLen = route.encodedPathLen
+        ..outPath = Uint8List.fromList(route.path);
+      final entered = manualRoutePath.trim();
+      log_('companion route set to ${entered.isEmpty ? 'zero-hop' : entered}');
+    }
     updatePhase =
         resume == null ? UpdatePhase.comparing : UpdatePhase.transferring;
     log_(resume == null
@@ -2640,6 +2735,7 @@ class AppState extends ChangeNotifier {
     RemoteDiffResult? diff;
     _radioMoved = false;
     _compareCancelled = false;
+    cancelRequested = false;
     tempRadioRenewal.clear();
     try {
       if (radioPlan.requiresZeroHop) {
@@ -2770,7 +2866,6 @@ class AppState extends ChangeNotifier {
       }
 
       final sha = sha256List(image);
-      cancelRequested = false;
       progress = null;
       notifyListeners();
 
@@ -3496,6 +3591,18 @@ class AppState extends ChangeNotifier {
 
   /// Commit: `ota apply` → node reboots into the new image.
   Future<void> applyAndVerify({required String expectedVersion}) async {
+    if (_applyRunning) {
+      throw StateError('an apply is already running');
+    }
+    _applyRunning = true;
+    try {
+      await _applyAndVerify(expectedVersion: expectedVersion);
+    } finally {
+      _applyRunning = false;
+    }
+  }
+
+  Future<void> _applyAndVerify({required String expectedVersion}) async {
     final t = target;
     final flow = _flow;
     if (t == null || flow == null) throw StateError('no target');
@@ -3597,19 +3704,27 @@ class AppState extends ChangeNotifier {
   /// only that the node answered admin CLI again — [rolledBack] is what the UI
   /// reports, never "the sent image is running".
   Future<void> rollback() async {
-    final t = target;
-    final flow = _flow;
-    if (t == null || flow == null) throw StateError('no target');
-    updatePhase = UpdatePhase.applying;
-    notifyListeners();
-    await flow.rollback(t);
-    updatePhase = UpdatePhase.verifying;
-    notifyListeners();
-    final ok = await flow.awaitVersion(t, adminPassword, '');
-    verifyMatched = ok;
-    rolledBack = ok;
-    updatePhase = ok ? UpdatePhase.done : UpdatePhase.failed;
-    notifyListeners();
+    if (_applyRunning) {
+      throw StateError('an apply is already running');
+    }
+    _applyRunning = true;
+    try {
+      final t = target;
+      final flow = _flow;
+      if (t == null || flow == null) throw StateError('no target');
+      updatePhase = UpdatePhase.applying;
+      notifyListeners();
+      await flow.rollback(t);
+      updatePhase = UpdatePhase.verifying;
+      notifyListeners();
+      final ok = await flow.awaitVersion(t, adminPassword, '');
+      verifyMatched = ok;
+      rolledBack = ok;
+      updatePhase = ok ? UpdatePhase.done : UpdatePhase.failed;
+      notifyListeners();
+    } finally {
+      _applyRunning = false;
+    }
   }
 
   void log_(String message) {

@@ -312,6 +312,21 @@ void main() {
     expect(app.runCalls, 0);
   });
 
+  testWidgets('back navigation is blocked during an active transfer',
+      (tester) async {
+    _bigView(tester);
+    final app = _CountingAppState()..updatePhase = UpdatePhase.transferring;
+    app.target = contact('riley');
+    await tester.pumpWidget(wrap(app, const TransferScreen()));
+    await tester.pump();
+
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+
+    expect(find.byType(TransferScreen), findsOneWidget);
+    expect(find.textContaining('Update in progress'), findsOneWidget);
+  });
+
   testWidgets('a failed update offers a way back, not a dead cancel',
       (tester) async {
     _bigView(tester);

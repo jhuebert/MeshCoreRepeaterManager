@@ -443,7 +443,18 @@ class UpdateFlow {
       Duration interval = const Duration(milliseconds: 500)}) async {
     final deadline = DateTime.now().add(timeout);
     for (;;) {
-      final reply = await _cli(target, 'ota status');
+      String reply;
+      try {
+        reply = await _cli(target, 'ota status');
+      } catch (_) {
+        // A lost reply after a long transfer must not turn a verified
+        // staging into a failed update: poll again until the deadline.
+        if (DateTime.now().isAfter(deadline)) {
+          throw UpdateFlowException('the node did not answer ota status');
+        }
+        await Future<void>.delayed(interval);
+        continue;
+      }
       final status = OtaStatus.parse(reply);
       if (status == null) {
         if (DateTime.now().isAfter(deadline)) {
@@ -562,8 +573,16 @@ class UpdateFlow {
             // way, the version string is the fallback below.
           }
           final v = (await client.remoteCli(target, 'version')).trim();
-          final token = v.split(RegExp(r'\s+')).first;
-          if (token == expectedVersion) return true;
+          if (v.isEmpty) {
+            // No usable version answer yet; keep polling.
+          } else if (expectedVersion.isEmpty) {
+            // Rollback does not know the previous version string: any valid
+            // version answer proves the node came back on firmware.
+            return true;
+          } else {
+            final token = v.split(RegExp(r'\s+')).first;
+            if (token == expectedVersion) return true;
+          }
         }
       } catch (_) {
         // Still booting — keep polling.

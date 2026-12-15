@@ -222,14 +222,19 @@ class _StagingOpsHttp extends http.BaseClient {
     required this.stagedSize,
     this.failFirstOps = false,
     this.alwaysFailOps = false,
+    this.failFirstPoll = false,
+    this.stallPoll = false,
   });
 
   final int stagedSize;
   final bool failFirstOps;
   final bool alwaysFailOps;
+  final bool failFirstPoll;
+  final bool stallPoll;
   int abortCalls = 0;
   int stageCalls = 0;
   int opsCalls = 0;
+  int pollCalls = 0;
 
   http.StreamedResponse _text(String body, [int code = 200]) =>
       http.StreamedResponse(Stream.value(utf8.encode(body)), code);
@@ -238,7 +243,14 @@ class _StagingOpsHttp extends http.BaseClient {
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
     final path = request.url.path;
     if (request.method == 'GET' && path == '/ota/status') {
-      final state = stageCalls == 0 ? 'staging' : 'ready';
+      if (stageCalls > 0) {
+        pollCalls++;
+        if (failFirstPoll && pollCalls == 1) {
+          return _text('status unavailable', 500);
+        }
+      }
+      final state =
+          stageCalls == 0 ? 'staging' : (stallPoll ? 'staging' : 'ready');
       final offset = stageCalls == 0 ? 8 : stagedSize;
       return _text('running=v1 sha=0000000000000000 state=$state '
           'size=$stagedSize off=$offset err=0');
@@ -507,6 +519,8 @@ void main() {
           contains('companion link did not come back'))),
     );
     expect(connector.joined, [wifiHotspotSsid]);
+    expect(connector.left, isTrue,
+        reason: 'a failed preflight must release the hotspot binding');
     expect(app.updatePhase, UpdatePhase.failed);
   });
 
@@ -739,7 +753,7 @@ void main() {
     expect(client.commands, isNot(contains('ota fetch start')));
   });
 
-  test('a timeout while polling a download keeps the plan and does not abort',
+  test('a lost status reply while polling a download recovers without abort',
       () async {
     const env = 'xiao_s3_wio_repeater_observer';
     const version = 'v1.18.0-r4';
@@ -762,19 +776,16 @@ void main() {
         features: otaFeatDelta | otaFeatApply | otaFeatOnlineFetch);
     await _selectImage(app, env, version, github: true);
     app.setOtaMethod(OtaMethod.onlineFetch);
-    // The ready poll in awaitReady is the third ota status read.
+    // The ready poll in awaitReady is the third ota status read; a single
+    // lost reply must be retried instead of reporting the download failed.
     (app.client as _ScriptedClient).throwOnStatusCall = 3;
 
-    await expectLater(
-      app.runUpdate(version: version),
-      throwsA(isA<UpdateFlowException>()
-          .having((e) => e.message, 'message', contains('download failed'))),
-    );
+    await app.runUpdate(version: version);
 
-    expect(app.updatePhase, UpdatePhase.failed);
+    expect(app.updatePhase, UpdatePhase.readyToApply);
     expect(app.resumePlan?.onlineFetch, isTrue);
-    expect(await app.resumeStore!.load(), isNotNull);
     final client = app.client as _ScriptedClient;
+    expect(client.statusCalls, greaterThanOrEqualTo(4));
     expect(client.commands, isNot(contains('ota abort')));
   });
 
@@ -1372,6 +1383,55 @@ void main() {
     expect(ops.opsCalls, 3);
     expect(ops.abortCalls, 0);
     expect(app.updatePhase, UpdatePhase.failed);
+  });
+
+  test('WiFi ops retries a failed status poll during verification', () async {
+    const version = 'v1.18.0-r4';
+    final app = await _appWithFlow({
+      'start ota': 'Started: http://192.168.4.1/update',
+    });
+    app.nodeInfo = nodeInfo(
+      targetId: targetIdForEnvironment('xiao_s3_wio'),
+      features: otaFeatDelta | otaFeatApply | otaFeatWifiOta,
+    );
+    await _selectImage(app, 'xiao_s3_wio', version);
+    app.setOtaMethod(OtaMethod.wifi);
+    app.wifiConnectorFactory = FakeWifiConnector();
+    app.wifiClientFactory =
+        WifiOtaClient(client: _FakeHttp('{"id":"Roof","hardware":"ESP32"}'));
+    final ops = _StagingOpsHttp(stagedSize: 16, failFirstPoll: true);
+    app.wifiOpsClientFactory = WifiOtaOpsClient(client: ops);
+
+    await app.runUpdate(version: version);
+    expect(ops.pollCalls, greaterThanOrEqualTo(2));
+    expect(app.updatePhase, UpdatePhase.readyToApply);
+    expect(app.wifiOpsActive, isTrue);
+  });
+
+  test('WiFi ops status poll honors Pause during verification', () async {
+    const version = 'v1.18.0-r4';
+    final app = await _appWithFlow({
+      'start ota': 'Started: http://192.168.4.1/update',
+    });
+    app.nodeInfo = nodeInfo(
+      targetId: targetIdForEnvironment('xiao_s3_wio'),
+      features: otaFeatDelta | otaFeatApply | otaFeatWifiOta,
+    );
+    await _selectImage(app, 'xiao_s3_wio', version);
+    app.setOtaMethod(OtaMethod.wifi);
+    app.wifiConnectorFactory = FakeWifiConnector();
+    app.wifiClientFactory =
+        WifiOtaClient(client: _FakeHttp('{"id":"Roof","hardware":"ESP32"}'));
+    final ops = _StagingOpsHttp(stagedSize: 16, stallPoll: true);
+    app.wifiOpsClientFactory = WifiOtaOpsClient(client: ops);
+    Timer(const Duration(milliseconds: 50), app.requestCancel);
+
+    await expectLater(
+      app.runUpdate(version: version),
+      throwsA(isA<UpdateFlowException>()
+          .having((e) => e.message, 'message', contains('was stopped'))),
+    );
+    expect(ops.abortCalls, 1);
   });
 
   test('WiFi ops refuses an image larger than the slot', () async {

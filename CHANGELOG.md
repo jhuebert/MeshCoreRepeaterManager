@@ -6,6 +6,46 @@ All notable changes to MeshCoreRepeaterManager are documented here. The format f
 
 ## [Unreleased]
 
+### Fixed
+
+- **Roll back now reports success when the repeater answers.** The
+  post-rollback check compared the node's version against an empty
+  expected version, so it always waited two minutes and reported failure
+  even when the rollback worked.
+- **Update steps can no longer be started concurrently or left by
+  accident.** System back is blocked while a transfer or apply is
+  deciding (with a short notice), Start is disabled while an update is
+  already running, and a second update/apply call is refused.
+- **Starting a different update from recovery with no connection returns
+  to Connect** instead of skipping the wizard to firmware selection,
+  which left Review with no selected repeater. Review also shows a safe
+  message if it is ever reached without a target.
+- **Pause during the staging phase is honored** instead of being cleared
+  just before the transfer started.
+- **A direct path override is applied before comparison, ping and
+  staging**, not only when the transfer begins, so an override can
+  replace a dead saved route.
+- **Switching from Live mesh to a private channel seeds a preset clear of
+  the live band**, instead of leaving the live frequency in the fields
+  (which ran the "private" transfer on the public channel and tripped the
+  radio2 overlap check).
+- **A lost `ota status` reply while checking a staged image is retried**
+  until the deadline instead of failing an update whose transfer
+  completed; WiFi ops verification polling likewise retries and honors
+  Pause.
+- **A failed WiFi preflight releases the joined hotspot binding**, so
+  online lookups work again instead of failing until the app restarts.
+- **Startup cleanup leaves user imports alone.** The retired-name check
+  now matches the actual `filter-v*` / `-filter-<hash>` release shapes
+  and only applies to GitHub entries, so a custom image named with
+  "filter" is no longer deleted.
+- **Saving a version reports failure/busy/offline truthfully** instead of
+  saying "already saved", shows a progress indicator on the downloading
+  row, and disables other saves while one download runs.
+- **Block-hash metadata and lookups retry lost replies** (including
+  transient device errors), and the block-hash subscription is closed even
+  when a comparison fails.
+
 ## [1.5.1] - 2026-12-14
 
 later

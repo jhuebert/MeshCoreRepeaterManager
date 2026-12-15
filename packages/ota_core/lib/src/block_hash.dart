@@ -312,13 +312,15 @@ class BlockHashClient {
   bool _isFind = false;
 
   Future<BlockHashReport> query(List<BlockHashRange> ranges) async {
-    if (ranges.isEmpty) return _queryOnce(ranges);
     Object? last;
     for (var attempt = 0; attempt < retries; attempt++) {
       try {
         return await _queryOnce(ranges);
       } on BlockHashException catch (e) {
         last = e;
+      } on DeviceCommandError catch (e) {
+        if (!e.mayHaveApplied) rethrow;
+        last = BlockHashException('no answer from the node: $e');
       }
     }
     throw last ?? const BlockHashException('no answer from the node');
@@ -345,6 +347,9 @@ class BlockHashClient {
             length: length, start: start, end: end, fingerprints: fingerprints);
       } on BlockHashException catch (e) {
         last = e;
+      } on DeviceCommandError catch (e) {
+        if (!e.mayHaveApplied) rethrow;
+        last = BlockHashException('no answer from the node: $e');
       }
     }
     throw last ?? const BlockHashException('no answer from the node');

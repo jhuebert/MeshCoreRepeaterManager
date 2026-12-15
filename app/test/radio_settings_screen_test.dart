@@ -107,6 +107,50 @@ void main() {
     expect(save.onPressed, isNotNull);
   });
 
+  testWidgets(
+      'switching from live mesh seeds a private preset clear of the live band',
+      (tester) async {
+    _bigView(tester);
+    final app = _app(mode: RadioMode.liveMesh);
+    app.radioPlan = const RadioPlan(mode: RadioMode.liveMesh);
+    await tester.pumpWidget(wrap(app, const RadioSettingsScreen()));
+    await tester.pump();
+
+    await tester.tap(find.text('Temporary private channel'));
+    await tester.pump();
+    final field = tester.widget<TextField>(
+      find.widgetWithText(TextField, 'Frequency (MHz)'),
+    );
+    final expected = RadioPlan.suggestTempRadio(_live);
+    expect(field.controller!.text, isNot('${_live.frequencyMhz}'));
+    expect(field.controller!.text, contains('${expected.frequencyMhz}'));
+    expect(find.textContaining('must not overlap'), findsNothing);
+
+    final review = tester.widget<FilledButton>(
+      find.widgetWithText(FilledButton, 'Review'),
+    );
+    expect(review.onPressed, isNotNull);
+  });
+
+  testWidgets('switching from live mesh to radio2 avoids the overlap error',
+      (tester) async {
+    _bigView(tester);
+    final app = _app(mode: RadioMode.liveMesh, radio2: false);
+    app.radioPlan = const RadioPlan(mode: RadioMode.liveMesh);
+    await tester.pumpWidget(wrap(app, const RadioSettingsScreen()));
+    await tester.pump();
+
+    await tester.tap(find.text('The repeater\'s second preset'));
+    await tester.pump();
+
+    expect(
+        find.textContaining('must not overlap the live preset'), findsNothing);
+    final review = tester.widget<FilledButton>(
+      find.widgetWithText(FilledButton, 'Review'),
+    );
+    expect(review.onPressed, isNotNull);
+  });
+
   testWidgets('starting points fill the preset and keep the frequency',
       (tester) async {
     _bigView(tester);

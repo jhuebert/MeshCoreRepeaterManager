@@ -142,220 +142,243 @@ class _TransferScreenState extends State<TransferScreen> {
       }
     });
 
-    return Scaffold(
-      appBar: AppBar(title: const Text('Updating')),
-      body: ListView(
-        padding: const EdgeInsets.only(bottom: 24),
-        children: [
-          const WizardBar(step: 7, label: 'Transfer'),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
-            child: Text(
-              target == null
-                  ? 'Updating…'
-                  : 'Updating ${target.name.isNotEmpty ? target.name : 'the node'} to '
-                      '${app.selectedVersion ?? '?'}',
-              style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
+    final running = phase == UpdatePhase.comparing ||
+        phase == UpdatePhase.staging ||
+        phase == UpdatePhase.transferring ||
+        phase == UpdatePhase.probing ||
+        app.updateRunning;
+    return PopScope(
+      canPop: !running,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+              content:
+                  Text('Update in progress. Pause or stop it before leaving.')),
+        );
+      },
+      child: Scaffold(
+        appBar: AppBar(title: const Text('Updating')),
+        body: ListView(
+          padding: const EdgeInsets.only(bottom: 24),
+          children: [
+            const WizardBar(step: 7, label: 'Transfer'),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
+              child: Text(
+                target == null
+                    ? 'Updating…'
+                    : 'Updating ${target.name.isNotEmpty ? target.name : 'the node'} to '
+                        '${app.selectedVersion ?? '?'}',
+                style:
+                    const TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
+              ),
             ),
-          ),
-          const SizedBox(height: 10),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(6),
-                        child: LinearProgressIndicator(
-                          value: fraction,
-                          minHeight: 10,
-                          backgroundColor: OtaTheme.surfaceHigh,
-                          valueColor: const AlwaysStoppedAnimation<Color>(
-                              OtaTheme.accent),
+            const SizedBox(height: 10),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(6),
+                          child: LinearProgressIndicator(
+                            value: fraction,
+                            minHeight: 10,
+                            backgroundColor: OtaTheme.surfaceHigh,
+                            valueColor: const AlwaysStoppedAnimation<Color>(
+                                OtaTheme.accent),
+                          ),
                         ),
                       ),
-                    ),
-                    const SizedBox(width: 10),
-                    SizedBox(
-                      width: 42,
-                      child: Text(
-                        '${(fraction * 100).round()}%',
-                        textAlign: TextAlign.right,
-                        style: const TextStyle(fontSize: 12),
+                      const SizedBox(width: 10),
+                      SizedBox(
+                        width: 42,
+                        child: Text(
+                          '${(fraction * 100).round()}%',
+                          textAlign: TextAlign.right,
+                          style: const TextStyle(fontSize: 12),
+                        ),
                       ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  _statusText(app, phase, fraction, progress, totalBytes),
-                  style:
-                      const TextStyle(color: OtaTheme.textMuted, fontSize: 12),
-                ),
-              ],
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    _statusText(app, phase, fraction, progress, totalBytes),
+                    style: const TextStyle(
+                        color: OtaTheme.textMuted, fontSize: 12),
+                  ),
+                ],
+              ),
             ),
-          ),
-          if (phase == UpdatePhase.comparing ||
-              (app.compareProgress != null && app.remoteDiff == null)) ...[
-            const SectionHeader('Comparing'),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              child: Card(
+            if (phase == UpdatePhase.comparing ||
+                (app.compareProgress != null && app.remoteDiff == null)) ...[
+              const SectionHeader('Comparing'),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                child: Card(
+                  child: Padding(
+                    padding: const EdgeInsets.all(14),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Text(
+                          app.compareProgress == null
+                              ? 'Asking the repeater about its running image on '
+                                  'the channel you chose…'
+                              : '${app.compareProgress!.queries} exchanges · '
+                                  '${_fmtBytes(app.compareProgress!.bytesReused)} '
+                                  'reused so far',
+                          style: const TextStyle(
+                              color: OtaTheme.textMuted,
+                              fontSize: 12,
+                              height: 1.4),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ],
+            const SectionHeader('Steps'),
+            ..._steps(app, phase, fraction),
+            if (_stopped) ...[
+              Card(
+                margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                 child: Padding(
                   padding: const EdgeInsets.all(14),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
+                    children: const [
+                      Text('Comparison stopped',
+                          style: TextStyle(
+                              fontSize: 16, fontWeight: FontWeight.w700)),
+                      SizedBox(height: 8),
                       Text(
-                        app.compareProgress == null
-                            ? 'Asking the repeater about its running image on '
-                                'the channel you chose…'
-                            : '${app.compareProgress!.queries} exchanges · '
-                                '${_fmtBytes(app.compareProgress!.bytesReused)} '
-                                'reused so far',
-                        style: const TextStyle(
+                        'Nothing was staged, and the radios were put back. '
+                        'You can compare again from here.',
+                        style: TextStyle(
                             color: OtaTheme.textMuted,
                             fontSize: 12,
-                            height: 1.4),
+                            height: 1.5),
                       ),
                     ],
                   ),
                 ),
               ),
-            ),
-          ],
-          const SectionHeader('Steps'),
-          ..._steps(app, phase, fraction),
-          if (_stopped) ...[
-            Card(
-              margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-              child: Padding(
-                padding: const EdgeInsets.all(14),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: const [
-                    Text('Comparison stopped',
+            ],
+            if (phase == UpdatePhase.upToDate) ...[
+              Card(
+                margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: const [
+                      Text('Already up to date',
+                          style: TextStyle(
+                              fontSize: 16, fontWeight: FontWeight.w700)),
+                      SizedBox(height: 8),
+                      Text(
+                        'This repeater already runs exactly this image. Nothing '
+                        'was staged or changed.',
                         style: TextStyle(
-                            fontSize: 16, fontWeight: FontWeight.w700)),
-                    SizedBox(height: 8),
-                    Text(
-                      'Nothing was staged, and the radios were put back. '
-                      'You can compare again from here.',
-                      style: TextStyle(
-                          color: OtaTheme.textMuted, fontSize: 12, height: 1.5),
-                    ),
-                  ],
+                            color: OtaTheme.textMuted,
+                            fontSize: 12,
+                            height: 1.5),
+                      ),
+                    ],
+                  ),
                 ),
               ),
-            ),
-          ],
-          if (phase == UpdatePhase.upToDate) ...[
-            Card(
-              margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-              child: Padding(
-                padding: const EdgeInsets.all(14),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: const [
-                    Text('Already up to date',
+            ],
+            if (_paused) ...[
+              Card(
+                margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
+                        children: const [
+                          Icon(Icons.pause_circle_outline,
+                              color: OtaTheme.accent),
+                          SizedBox(width: 10),
+                          Text('Update paused',
+                              style: TextStyle(
+                                  fontSize: 16, fontWeight: FontWeight.w700)),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      const Text(
+                        'The repeater kept the part it already received, and '
+                        'the firmware is still on this device. Nothing was '
+                        'applied. Continue any time from the Connect screen. '
+                        'Only the missing part will be sent.',
                         style: TextStyle(
-                            fontSize: 16, fontWeight: FontWeight.w700)),
-                    SizedBox(height: 8),
-                    Text(
-                      'This repeater already runs exactly this image. Nothing '
-                      'was staged or changed.',
-                      style: TextStyle(
-                          color: OtaTheme.textMuted, fontSize: 12, height: 1.5),
-                    ),
-                  ],
+                            color: OtaTheme.textMuted,
+                            fontSize: 12,
+                            height: 1.5),
+                      ),
+                    ],
+                  ),
                 ),
               ),
-            ),
-          ],
-          if (_paused) ...[
-            Card(
-              margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-              child: Padding(
-                padding: const EdgeInsets.all(14),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Row(
-                      children: const [
-                        Icon(Icons.pause_circle_outline,
-                            color: OtaTheme.accent),
-                        SizedBox(width: 10),
-                        Text('Update paused',
-                            style: TextStyle(
-                                fontSize: 16, fontWeight: FontWeight.w700)),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-                    const Text(
-                      'The repeater kept the part it already received, and '
-                      'the firmware is still on this device. Nothing was '
-                      'applied. Continue any time from the Connect screen. '
-                      'Only the missing part will be sent.',
-                      style: TextStyle(
-                          color: OtaTheme.textMuted, fontSize: 12, height: 1.5),
-                    ),
-                  ],
+            ],
+            if (_error != null) ErrorBanner(_error!),
+            if (phase == UpdatePhase.failed && method == OtaMethod.lora)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
+                child: OutlinedButton.icon(
+                  onPressed: () => Navigator.of(context).pop(),
+                  icon: const Icon(backIcon),
+                  label: const Text('Back'),
                 ),
               ),
-            ),
-          ],
-          if (_error != null) ErrorBanner(_error!),
-          if (phase == UpdatePhase.failed && method == OtaMethod.lora)
+            const SectionHeader('Log'),
             Padding(
-              padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
-              child: OutlinedButton.icon(
-                onPressed: () => Navigator.of(context).pop(),
-                icon: const Icon(backIcon),
-                label: const Text('Back'),
-              ),
-            ),
-          const SectionHeader('Log'),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            child: Container(
-              height: 180,
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: const Color(0xFF0B0F18),
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: OtaTheme.surfaceHigh),
-              ),
-              // One SelectableText joined with newlines: a SelectionArea over
-              // per-line Text widgets copies the lines back to back with no
-              // line feeds. The log is capped at 2000 lines, so a single
-              // text is still cheap to lay out. The whole-number font size
-              // keeps the text crisply rendered.
-              child: Scrollbar(
-                controller: _logController,
-                child: SingleChildScrollView(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: Container(
+                height: 180,
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF0B0F18),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: OtaTheme.surfaceHigh),
+                ),
+                // One SelectableText joined with newlines: a SelectionArea over
+                // per-line Text widgets copies the lines back to back with no
+                // line feeds. The log is capped at 2000 lines, so a single
+                // text is still cheap to lay out. The whole-number font size
+                // keeps the text crisply rendered.
+                child: Scrollbar(
                   controller: _logController,
-                  child: SelectableText(
-                    app.log.join('\n'),
-                    style: const TextStyle(
-                      fontFamily: 'monospace',
-                      fontSize: 12,
-                      color: Color(0xFF9FE8B5),
-                      height: 1.35,
+                  child: SingleChildScrollView(
+                    controller: _logController,
+                    child: SelectableText(
+                      app.log.join('\n'),
+                      style: const TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 12,
+                        color: Color(0xFF9FE8B5),
+                        height: 1.35,
+                      ),
                     ),
                   ),
                 ),
               ),
             ),
-          ),
-          const SizedBox(height: 14),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            child: _buildFooter(context, app, phase),
-          ),
-        ],
+            const SizedBox(height: 14),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: _buildFooter(context, app, phase),
+            ),
+          ],
+        ),
       ),
     );
   }
