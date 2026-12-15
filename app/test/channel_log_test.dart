@@ -42,8 +42,8 @@ void main() {
     expect(line, contains('running v1.1.0-rc5'));
   });
 
-  test('a known node airtime factor names the node duty', () {
-    final app = AppState()..nodeAirtimeFactor = 9;
+  test('a known node duty cycle names the node duty', () {
+    final app = AppState()..nodeDutyCycle = 0.1;
     final line = app.channelLogLine(
       const RouteTimingPolicy(
         radioParams: _slowRadio,

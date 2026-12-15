@@ -365,6 +365,15 @@ every platform target (Android, macOS, Windows) with one command:
   the wire, while bandwidth is in **Hz**. `RadioParams.frequencyHz` is
   normalized to Hz; the CLI (`get radio`, `tempradio`, `radio2`) uses MHz and
   kHz strings. Convert only at the boundaries.
+- Node duty cycle is read with **`get dutycycle`** (a percent reply like
+  `> 10.0%`), never `get af`. The firmware stores one value behind both
+  commands (`af` is deprecated in favour of duty cycle; duty% =
+  100/(af+1)), and new app code must use duty-cycle names, CLI and units
+  throughout. The one exception is the companion wire: stock companion
+  `SELF_INFO` tuning still reports an airtime-factor millisecond field
+  (`TuningParams.airtimeFactorMs` in the `mesh_protocol` subtree, kept for
+  upstream compatibility); convert it to a duty fraction at the boundary
+  (`dutyCycleForAirtimeFactorMs`) and do not spread the old name further.
 - `CMD_DEVICE_QUERY` reports `max_contacts / 2` in one byte; the client clamps
   its reported contacts.
 - `app_target_ver >= 3` selects the V3 direct/channel message response layout;

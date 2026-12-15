@@ -286,9 +286,9 @@ class _FakeCompanion {
   /// Reply to the read-only radio2 status query used during probe.
   String radio2StatusReply = 'off; preset=0,0,0,0';
 
-  /// Reply to the `get af` read used during probe; null answers like old
-  /// firmware (unknown command).
-  String? airtimeFactorReply;
+  /// Reply to the `get dutycycle` read used during probe; null answers
+  /// like old firmware (unknown command).
+  String? dutycycleReply;
 
   bool get isStaging => _staging != null;
 
@@ -501,8 +501,8 @@ class _FakeCompanion {
     }
     if (command == 'version') return '$_nodeVersion (Build: Nov 11 2026)';
     if (command == 'radio2 status') return radio2StatusReply;
-    if (command == 'get af') {
-      return airtimeFactorReply ?? 'Err - unknown command';
+    if (command == 'get dutycycle') {
+      return dutycycleReply ?? 'Err - unknown command';
     }
     if (command.startsWith('tempradio ')) {
       tempradioCommands.add(command);
@@ -1264,42 +1264,43 @@ void main() {
   });
 
   group('effective pacing duty', () {
-    const companionAf0 = TuningParams(rxDelayBaseMs: 0, airtimeFactorMs: 0);
+    const companionFullDuty =
+        TuningParams(rxDelayBaseMs: 0, airtimeFactorMs: 0);
 
     test('zero-hop, node at 10% duty', () {
       expect(
-        effectivePacingDutyCycle(companionAf0,
-            nodeAirtimeFactor: 9, zeroHop: true),
+        effectivePacingDutyCycle(companionFullDuty,
+            nodeDutyCycle: 0.1, zeroHop: true),
         closeTo(0.1, 1e-9),
       );
     });
 
     test('zero-hop, node duty unknown keeps the companion duty', () {
       expect(
-        effectivePacingDutyCycle(companionAf0, zeroHop: true),
+        effectivePacingDutyCycle(companionFullDuty, zeroHop: true),
         1.0,
       );
     });
 
     test('multi-hop, node duty unknown keeps the relay cap', () {
       expect(
-        effectivePacingDutyCycle(companionAf0, zeroHop: false),
+        effectivePacingDutyCycle(companionFullDuty, zeroHop: false),
         0.5,
       );
     });
 
     test('multi-hop, node at 10% duty wins over the relay cap', () {
       expect(
-        effectivePacingDutyCycle(companionAf0,
-            nodeAirtimeFactor: 9, zeroHop: false),
+        effectivePacingDutyCycle(companionFullDuty,
+            nodeDutyCycle: 0.1, zeroHop: false),
         closeTo(0.1, 1e-9),
       );
     });
 
     test('multi-hop, node at full duty keeps the relay cap', () {
       expect(
-        effectivePacingDutyCycle(companionAf0,
-            nodeAirtimeFactor: 0, zeroHop: false),
+        effectivePacingDutyCycle(companionFullDuty,
+            nodeDutyCycle: 1.0, zeroHop: false),
         0.5,
       );
     });
@@ -1324,13 +1325,16 @@ void main() {
         isTrue);
   });
 
-  test('parseNodeAirtimeFactor reads the get af reply', () {
-    expect(parseNodeAirtimeFactor('> 9'), 9);
-    expect(parseNodeAirtimeFactor('> 1.5'), 1.5);
-    expect(parseNodeAirtimeFactor('> 12'), 9);
-    expect(parseNodeAirtimeFactor('Err - unknown command'), isNull);
-    expect(parseNodeAirtimeFactor(null), isNull);
-    expect(parseNodeAirtimeFactor('>'), isNull);
+  test('parseNodeDutyCycle reads the get dutycycle reply', () {
+    expect(parseNodeDutyCycle('> 10.0%'), 0.1);
+    expect(parseNodeDutyCycle('> 40.0%'), 0.4);
+    expect(parseNodeDutyCycle('> 100.0%'), 1.0);
+    expect(parseNodeDutyCycle('> 1.0%'), 0.01);
+    expect(parseNodeDutyCycle('Err - unknown command'), isNull);
+    expect(parseNodeDutyCycle('> 0.0%'), isNull);
+    expect(parseNodeDutyCycle('> 101%'), isNull);
+    expect(parseNodeDutyCycle(null), isNull);
+    expect(parseNodeDutyCycle('>'), isNull);
   });
 
   test('a manual route transfer derives 1-hop timing', () async {
@@ -1865,9 +1869,8 @@ void main() {
     expect(app.radio2Preset!.codingRate, 5);
   });
 
-  test('probe reads the node airtime factor and disconnect clears it',
-      () async {
-    fake.airtimeFactorReply = '> 9';
+  test('probe reads the node duty cycle and disconnect clears it', () async {
+    fake.dutycycleReply = '> 10.0%';
     final app = AppState();
     final lib = FakeLibrary();
     app.library = lib;
@@ -1878,10 +1881,10 @@ void main() {
     await app.probe();
 
     expect(app.probeError, isNull);
-    expect(app.nodeAirtimeFactor, 9);
+    expect(app.nodeDutyCycle, 0.1);
 
     await app.disconnect();
-    expect(app.nodeAirtimeFactor, isNull);
+    expect(app.nodeDutyCycle, isNull);
   });
 
   test('a refused arm leaves the update failed, not stuck staging', () async {
@@ -1966,7 +1969,7 @@ void main() {
     fake.advertiseNewOps = true;
     // A stored zero-hop DIRECT route: no relay forwards this transfer, so
     // the 50% multi-hop cap must not apply when neither end limits duty
-    // (the fake companion tunes af 0 and answers no `get af`).
+    // (the fake companion tunes duty 100% and answers no `get dutycycle`).
     fake.target
       ..outPathLen = 0
       ..outPath = Uint8List(0);
@@ -2791,7 +2794,7 @@ void main() {
 
   test('a resumed transfer re-reads the node duty when the session lost it',
       () async {
-    fake.airtimeFactorReply = '> 9';
+    fake.dutycycleReply = '> 10.0%';
     final h = await _contactLossApp(fake);
     fake.dropLinkAfterAsks = 1;
 
@@ -2800,15 +2803,15 @@ void main() {
       throwsA(isA<UpdatePausedException>()),
     );
 
-    // The probe read the factor and the pause record kept it.
-    expect(h.app.resumePlan!.nodeAirtimeFactor, 9);
+    // The probe read the duty cycle and the pause record kept it.
+    expect(h.app.resumePlan!.nodeDutyCycle, 0.1);
     expect(h.app.log.join('\n'), contains('(node duty 10%)'));
 
-    // A reconnect clears the in-memory fact, and the node's factor has
-    // changed since. The resume must pace by the node's current duty,
-    // not fall back to the companion's alone.
-    h.app.nodeAirtimeFactor = null;
-    fake.airtimeFactorReply = '> 1.5';
+    // A reconnect clears the in-memory fact, and the node's duty cycle
+    // has changed since. The resume must pace by the node's current
+    // duty, not fall back to the companion's alone.
+    h.app.nodeDutyCycle = null;
+    fake.dutycycleReply = '> 40.0%';
     fake.link.rawTxError = null;
     await fake.link.connect();
     fake.dropLinkAfterAsks = null;
@@ -2818,7 +2821,7 @@ void main() {
     await h.app.resumeTransfer();
 
     expect(h.app.updatePhase, UpdatePhase.readyToApply);
-    expect(h.app.nodeAirtimeFactor, 1.5);
+    expect(h.app.nodeDutyCycle, 0.4);
     expect(h.app.log.join('\n'), contains('(node duty 40%)'));
     await h.dir.delete(recursive: true);
   });

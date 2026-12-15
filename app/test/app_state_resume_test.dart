@@ -23,7 +23,7 @@ ResumePlan _plan({
   bool onlineFetch = false,
   int imageSize = 1000,
   LoRaPreset? livePreset,
-  double? nodeAirtimeFactor,
+  double? nodeDutyCycle,
 }) =>
     ResumePlan(
       createdAt: 1,
@@ -46,7 +46,7 @@ ResumePlan _plan({
       bleDeviceId: null,
       onlineFetch: onlineFetch,
       livePreset: livePreset,
-      nodeAirtimeFactor: nodeAirtimeFactor,
+      nodeDutyCycle: nodeDutyCycle,
     );
 
 void main() {
@@ -291,11 +291,11 @@ void main() {
     final problem = await app.restoreResumeSelection(_plan(
       imageSha256: sha256.convert(image).toString(),
       livePreset: live,
-      nodeAirtimeFactor: 9,
+      nodeDutyCycle: 0.1,
     ));
 
     expect(problem, isNull);
-    expect(app.nodeAirtimeFactor, 9);
+    expect(app.nodeDutyCycle, 0.1);
     expect(app.nodePreset?.frequencyHz, live.frequencyHz);
     expect(app.nodePreset?.spreadingFactor, 8);
   });
@@ -314,7 +314,7 @@ void main() {
       codingRate: 5,
     );
     app.nodePreset = live;
-    app.nodeAirtimeFactor = 9;
+    app.nodeDutyCycle = 0.1;
     app.radioPlan = const RadioPlan(mode: RadioMode.tempRadio, preset: temp);
     app.tempRadioRenewal.arm();
 
@@ -328,7 +328,7 @@ void main() {
 
     final loaded = await app.resumeStore!.load();
     expect(loaded?.livePreset?.frequencyHz, live.frequencyHz);
-    expect(loaded?.nodeAirtimeFactor, 9);
+    expect(loaded?.nodeDutyCycle, 0.1);
     expect(loaded?.tempArmedAt, isNotNull);
   });
 

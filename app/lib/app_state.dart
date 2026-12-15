@@ -238,10 +238,10 @@ class AppState extends ChangeNotifier {
   /// it. Used to suggest and validate the off-mesh transfer settings.
   LoRaPreset? nodePreset;
 
-  /// The node's own airtime factor, read with `get af` while checking it
-  /// (0..9; its duty is 100/(af+1) percent). Null when the node did not
+  /// The node's duty-cycle limit as a fraction (0..1), read with
+  /// `get dutycycle` while checking it. Null when the node did not
   /// answer, so pacing falls back to the companion duty alone.
-  double? nodeAirtimeFactor;
+  double? nodeDutyCycle;
 
   /// Whether radio2 is enabled on the node, and its status line, read with
   /// `radio2 status`. `null` means the question was not answered.
@@ -1031,7 +1031,7 @@ class AppState extends ChangeNotifier {
     nodeStatus = null;
     nodeInfo = null;
     nodePreset = null;
-    nodeAirtimeFactor = null;
+    nodeDutyCycle = null;
     radio2Enabled = null;
     radio2Status = null;
     radio2Preset = null;
@@ -1123,7 +1123,7 @@ class AppState extends ChangeNotifier {
     nodeStatus = null;
     nodeInfo = null;
     nodePreset = null;
-    nodeAirtimeFactor = null;
+    nodeDutyCycle = null;
     radio2Enabled = null;
     radio2Status = null;
     radio2Preset = null;
@@ -1195,8 +1195,7 @@ class AppState extends ChangeNotifier {
           // old firmware answers neither, and neither query makes the probe fail.
           final radio = await _cliQuiet(t, 'get radio', timing: timing);
           nodePreset = radio == null ? null : LoRaPreset.parse(radio);
-          nodeAirtimeFactor = parseNodeAirtimeFactor(
-              await _cliQuiet(t, 'get af', timing: timing));
+          nodeDutyCycle = await _readNodeDutyCycle(t, timing: timing);
           radio2Status = await _cliQuiet(t, 'radio2 status', timing: timing);
           // The fork reports `preset=f,bw,sf,cr` on every status line, including
           // `off; paused`. Older firmware omits it — then the operator enters it.
@@ -1280,7 +1279,7 @@ class AppState extends ChangeNotifier {
       nodeStatus = null;
       nodeInfo = null;
       nodePreset = null;
-      nodeAirtimeFactor = null;
+      nodeDutyCycle = null;
       radio2Enabled = null;
       radio2Status = null;
       radio2Preset = null;
@@ -1374,7 +1373,14 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  /// Read the node's airtime factor when this session does not have it.
+  /// The node's duty-cycle limit as a fraction, from `get dutycycle`.
+  Future<double?> _readNodeDutyCycle(Contact t,
+      {RouteTimingPolicy? timing}) async {
+    return parseNodeDutyCycle(
+        await _cliQuiet(t, 'get dutycycle', timing: timing));
+  }
+
+  /// Read the node's duty cycle when this session does not have it.
   ///
   /// Sign-in (`probe`) is the only other reader, and its fact is in-memory
   /// only: a reconnect clears it, and a resume after an app restart never
@@ -1382,11 +1388,10 @@ class AppState extends ChangeNotifier {
   /// companion's duty alone (50% where the node allows 10%), so the read
   /// repeats here, once the node is reachable on the transfer channel.
   /// Allowed to fail: old firmware keeps companion-only pacing.
-  Future<void> _ensureNodeAirtimeFactor(Contact t) async {
-    if (nodeAirtimeFactor != null) return;
-    final reply = await _cliQuiet(t, 'get af', timing: await _timingFor(t));
-    final factor = parseNodeAirtimeFactor(reply);
-    if (factor != null) nodeAirtimeFactor = factor;
+  Future<void> _ensureNodeDutyCycle(Contact t) async {
+    if (nodeDutyCycle != null) return;
+    final duty = await _readNodeDutyCycle(t, timing: await _timingFor(t));
+    if (duty != null) nodeDutyCycle = duty;
   }
 
   /// Timing for the live-mesh path to [t]: companion preset (the same mesh
@@ -1405,14 +1410,14 @@ class AppState extends ChangeNotifier {
     // Duty-aware pacing: floor the op spacing at the sustained TX budget
     // the companion reports, so a low-duty (e.g. UK 10%) companion/relay
     // queue never builds into the retry snowball. The target node's own
-    // duty (when its airtime factor was read) limits it further.
+    // duty (when its duty cycle was read) limits it further.
     // Unreadable tuning (old firmware, fakes) keeps the legacy spacing.
     double? duty;
     if (link != null) {
       try {
         duty = effectivePacingDutyCycle(
           await link.tuningParams(),
-          nodeAirtimeFactor: nodeAirtimeFactor,
+          nodeDutyCycle: nodeDutyCycle,
           zeroHop: zero || policyIsZeroHop(t, null),
         );
       } catch (_) {}
@@ -1457,11 +1462,11 @@ class AppState extends ChangeNotifier {
             ? 'direct'
             : '${timing.hops} hop(s)';
     final duty = timing.dutyCycle;
-    final nodeAf = nodeAirtimeFactor;
+    final nodeDuty = nodeDutyCycle;
     final dutyText = duty == null
         ? ''
         : ', pacing duty ${(duty * 100).round()}%'
-            '${nodeAf == null ? '' : ' (node duty ${(nodeDutyCycle(nodeAf) * 100).round()}%)'}';
+            '${nodeDuty == null ? '' : ' (node duty ${(nodeDuty * 100).round()}%)'}';
     final info = nodeInfo;
     return 'channel: ${preset.label}, $route, '
         'spacing ${timing.opSpacing(payloadBytes: otaMaxPayload).inMilliseconds} ms, '
@@ -3052,7 +3057,7 @@ class AppState extends ChangeNotifier {
 
       TransferResult? transferResult;
       try {
-        await _ensureNodeAirtimeFactor(t);
+        await _ensureNodeDutyCycle(t);
         final transferTiming = await _timingFor(t);
         final channelLine = channelLogLine(transferTiming);
         if (channelLine != null) log_(channelLine);
@@ -3084,7 +3089,7 @@ class AppState extends ChangeNotifier {
           cumulativeFailedAsks: resume?.plan.cumulativeFailedAsks ?? 0,
           route: route,
           timing: transferTiming,
-          nodeAirtimeFactor: nodeAirtimeFactor,
+          nodeDutyCycle: nodeDutyCycle,
           selectiveAck: selectiveAck,
           onProgress: (p) {
             progress = p;
@@ -3313,7 +3318,7 @@ class AppState extends ChangeNotifier {
             ? (tempRadioRenewal.armedAt?.millisecondsSinceEpoch ??
                 resumePlan?.tempArmedAt)
             : resumePlan?.tempArmedAt,
-        nodeAirtimeFactor: nodeAirtimeFactor ?? resumePlan?.nodeAirtimeFactor,
+        nodeDutyCycle: nodeDutyCycle ?? resumePlan?.nodeDutyCycle,
       );
       await store.save(plan);
       resumePlan = plan;
@@ -3516,11 +3521,11 @@ class AppState extends ChangeNotifier {
     // Node facts the sign-in probe would have read, recovered from the
     // record when this session reconnected (which clears them) or the app
     // restarted. The saved values are the plan node's own; when neither
-    // the session nor the record has the factor, a live `get af` at
-    // transfer time fills it in.
+    // the session nor the record has the factor, a live duty-cycle read
+    // at transfer time fills it in.
     if (plan.livePreset != null) nodePreset = plan.livePreset;
-    if (plan.nodeAirtimeFactor != null) {
-      nodeAirtimeFactor = plan.nodeAirtimeFactor;
+    if (plan.nodeDutyCycle != null) {
+      nodeDutyCycle = plan.nodeDutyCycle;
     }
     return null;
   }

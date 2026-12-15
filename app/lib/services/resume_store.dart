@@ -40,7 +40,7 @@ class ResumePlan {
     this.cumulativeFailedAsks = 0,
     this.livePreset,
     this.tempArmedAt,
-    this.nodeAirtimeFactor,
+    this.nodeDutyCycle,
   });
 
   final int createdAt;
@@ -96,10 +96,10 @@ class ResumePlan {
   /// check reports when the repeater does not answer yet.
   final int? tempArmedAt;
 
-  /// The node's airtime factor as read at sign-in. A resumed transfer
-  /// paces by it exactly like the fresh run did; a refresh (`get af`) at
+  /// The node's duty cycle (fraction 0..1) as read at sign-in. A resumed
+  /// transfer paces by it exactly like the fresh run did; a refresh at
   /// resume time replaces it when the node answers.
-  final double? nodeAirtimeFactor;
+  final double? nodeDutyCycle;
 
   static const int format = 1;
 
@@ -152,7 +152,7 @@ class ResumePlan {
         'fask': cumulativeFailedAsks,
         'live': _presetToJson(livePreset),
         'tarm': tempArmedAt,
-        'af': nodeAirtimeFactor,
+        'duty': nodeDutyCycle,
       };
 
   static ResumePlan? fromJson(
@@ -176,11 +176,12 @@ class ResumePlan {
     } else if (live != null) {
       return null;
     }
-    // Old records predate the live preset, the arm time and the factor.
+    // Old records predate the live preset, the arm time and the duty cycle.
     final tarm = json['tarm'];
     final tempArmedAt = tarm is int ? tarm : null;
-    final af = json['af'];
-    final nodeAirtimeFactor = af is num ? af.toDouble() : null;
+    final duty = json['duty'];
+    final nodeDutyCycle =
+        duty is num && duty > 0 && duty <= 1 ? duty.toDouble() : null;
     final at = json['at'];
     final size = json['size'];
     final tid = json['tid'];
@@ -240,7 +241,7 @@ class ResumePlan {
       cumulativeFailedAsks: cumulativeFailedAsks,
       livePreset: livePreset,
       tempArmedAt: tempArmedAt,
-      nodeAirtimeFactor: nodeAirtimeFactor,
+      nodeDutyCycle: nodeDutyCycle,
     );
   }
 }

@@ -17,7 +17,7 @@ ResumePlan _plan({
   int cumulativeFailedAsks = 0,
   LoRaPreset? livePreset,
   int? tempArmedAt,
-  double? nodeAirtimeFactor,
+  double? nodeDutyCycle,
 }) =>
     ResumePlan(
       createdAt: 1732000000000,
@@ -55,7 +55,7 @@ ResumePlan _plan({
       cumulativeFailedAsks: cumulativeFailedAsks,
       livePreset: livePreset,
       tempArmedAt: tempArmedAt,
-      nodeAirtimeFactor: nodeAirtimeFactor,
+      nodeDutyCycle: nodeDutyCycle,
     );
 
 void main() {
@@ -156,7 +156,7 @@ void main() {
     expect(decoded.version, plan.version);
   });
 
-  test('live preset, temp arm time and airtime factor round trip', () {
+  test('live preset, temp arm time and duty cycle round trip', () {
     final plan = _plan(
       livePreset: const LoRaPreset(
           frequencyHz: 869618000,
@@ -164,7 +164,7 @@ void main() {
           spreadingFactor: 8,
           codingRate: 5),
       tempArmedAt: 1732000060000,
-      nodeAirtimeFactor: 9,
+      nodeDutyCycle: 0.1,
     );
     final decoded = ResumeStore.decode(ResumeStore.encode(plan));
 
@@ -174,7 +174,7 @@ void main() {
     expect(decoded.livePreset?.spreadingFactor, 8);
     expect(decoded.livePreset?.codingRate, 5);
     expect(decoded.tempArmedAt, 1732000060000);
-    expect(decoded.nodeAirtimeFactor, 9.0);
+    expect(decoded.nodeDutyCycle, 0.1);
   });
 
   test('records saved before the new fields decode with nulls', () {
@@ -185,16 +185,16 @@ void main() {
           spreadingFactor: 8,
           codingRate: 5),
       tempArmedAt: 1732000060000,
-      nodeAirtimeFactor: 9,
+      nodeDutyCycle: 0.1,
     ).toJson()
       ..remove('live')
       ..remove('tarm')
-      ..remove('af');
+      ..remove('duty');
     final decoded = ResumePlan.fromJson(legacy, const [])!;
 
     expect(decoded.livePreset, isNull);
     expect(decoded.tempArmedAt, isNull);
-    expect(decoded.nodeAirtimeFactor, isNull);
+    expect(decoded.nodeDutyCycle, isNull);
     // A malformed live preset is corrupt data, like the plan preset.
     final corrupt = _plan().toJson()..['live'] = {'f': 'x'};
     expect(ResumePlan.fromJson(corrupt, const []), isNull);
