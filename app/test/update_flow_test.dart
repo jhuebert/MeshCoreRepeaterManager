@@ -274,15 +274,21 @@ class _FakeCompanion {
   /// [tempradioCommands].
   final List<DateTime> tempradioCommandTimes = <DateTime>[];
 
+  /// Test seam: drop (never answer) this many leading `tempradio`
+  /// commands, as a node still on its temporary channel is unreachable
+  /// from the live preset. [tempradioDropped] counts them.
+  int tempradioMisses = 0;
+  int tempradioDropped = 0;
+
   /// Number of OP_STAGED_HASH requests answered, including refusals.
   int stagedHashQueries = 0;
 
   /// Reply to the read-only radio2 status query used during probe.
   String radio2StatusReply = 'off; preset=0,0,0,0';
 
-  /// Reply to the `get af` read used during probe; null answers like old
-  /// firmware (unknown command).
-  String? airtimeFactorReply;
+  /// Reply to the `get dutycycle` read used during probe; null answers
+  /// like old firmware (unknown command).
+  String? dutycycleReply;
 
   bool get isStaging => _staging != null;
 
@@ -424,6 +430,11 @@ class _FakeCompanion {
   String? _pendingReply;
 
   void _enqueueCliReply(String command) {
+    if (command.startsWith('tempradio ') && tempradioMisses > 0) {
+      tempradioMisses--;
+      tempradioDropped++;
+      return;
+    }
     if (statusCommandThrows && command == 'ota status') {
       // The companion answers the CLI request with an error frame; the
       // caller sees the failure exactly as a refused/timeout CLI would
@@ -490,8 +501,8 @@ class _FakeCompanion {
     }
     if (command == 'version') return '$_nodeVersion (Build: Nov 11 2026)';
     if (command == 'radio2 status') return radio2StatusReply;
-    if (command == 'get af') {
-      return airtimeFactorReply ?? 'Err - unknown command';
+    if (command == 'get dutycycle') {
+      return dutycycleReply ?? 'Err - unknown command';
     }
     if (command.startsWith('tempradio ')) {
       tempradioCommands.add(command);
@@ -1253,42 +1264,43 @@ void main() {
   });
 
   group('effective pacing duty', () {
-    const companionAf0 = TuningParams(rxDelayBaseMs: 0, airtimeFactorMs: 0);
+    const companionFullDuty =
+        TuningParams(rxDelayBaseMs: 0, airtimeFactorMs: 0);
 
     test('zero-hop, node at 10% duty', () {
       expect(
-        effectivePacingDutyCycle(companionAf0,
-            nodeAirtimeFactor: 9, zeroHop: true),
+        effectivePacingDutyCycle(companionFullDuty,
+            nodeDutyCycle: 0.1, zeroHop: true),
         closeTo(0.1, 1e-9),
       );
     });
 
     test('zero-hop, node duty unknown keeps the companion duty', () {
       expect(
-        effectivePacingDutyCycle(companionAf0, zeroHop: true),
+        effectivePacingDutyCycle(companionFullDuty, zeroHop: true),
         1.0,
       );
     });
 
     test('multi-hop, node duty unknown keeps the relay cap', () {
       expect(
-        effectivePacingDutyCycle(companionAf0, zeroHop: false),
+        effectivePacingDutyCycle(companionFullDuty, zeroHop: false),
         0.5,
       );
     });
 
     test('multi-hop, node at 10% duty wins over the relay cap', () {
       expect(
-        effectivePacingDutyCycle(companionAf0,
-            nodeAirtimeFactor: 9, zeroHop: false),
+        effectivePacingDutyCycle(companionFullDuty,
+            nodeDutyCycle: 0.1, zeroHop: false),
         closeTo(0.1, 1e-9),
       );
     });
 
     test('multi-hop, node at full duty keeps the relay cap', () {
       expect(
-        effectivePacingDutyCycle(companionAf0,
-            nodeAirtimeFactor: 0, zeroHop: false),
+        effectivePacingDutyCycle(companionFullDuty,
+            nodeDutyCycle: 1.0, zeroHop: false),
         0.5,
       );
     });
@@ -1313,13 +1325,16 @@ void main() {
         isTrue);
   });
 
-  test('parseNodeAirtimeFactor reads the get af reply', () {
-    expect(parseNodeAirtimeFactor('> 9'), 9);
-    expect(parseNodeAirtimeFactor('> 1.5'), 1.5);
-    expect(parseNodeAirtimeFactor('> 12'), 9);
-    expect(parseNodeAirtimeFactor('Err - unknown command'), isNull);
-    expect(parseNodeAirtimeFactor(null), isNull);
-    expect(parseNodeAirtimeFactor('>'), isNull);
+  test('parseNodeDutyCycle reads the get dutycycle reply', () {
+    expect(parseNodeDutyCycle('> 10.0%'), 0.1);
+    expect(parseNodeDutyCycle('> 40.0%'), 0.4);
+    expect(parseNodeDutyCycle('> 100.0%'), 1.0);
+    expect(parseNodeDutyCycle('> 1.0%'), 0.01);
+    expect(parseNodeDutyCycle('Err - unknown command'), isNull);
+    expect(parseNodeDutyCycle('> 0.0%'), isNull);
+    expect(parseNodeDutyCycle('> 101%'), isNull);
+    expect(parseNodeDutyCycle(null), isNull);
+    expect(parseNodeDutyCycle('>'), isNull);
   });
 
   test('a manual route transfer derives 1-hop timing', () async {
@@ -1854,9 +1869,8 @@ void main() {
     expect(app.radio2Preset!.codingRate, 5);
   });
 
-  test('probe reads the node airtime factor and disconnect clears it',
-      () async {
-    fake.airtimeFactorReply = '> 9';
+  test('probe reads the node duty cycle and disconnect clears it', () async {
+    fake.dutycycleReply = '> 10.0%';
     final app = AppState();
     final lib = FakeLibrary();
     app.library = lib;
@@ -1867,10 +1881,10 @@ void main() {
     await app.probe();
 
     expect(app.probeError, isNull);
-    expect(app.nodeAirtimeFactor, 9);
+    expect(app.nodeDutyCycle, 0.1);
 
     await app.disconnect();
-    expect(app.nodeAirtimeFactor, isNull);
+    expect(app.nodeDutyCycle, isNull);
   });
 
   test('a refused arm leaves the update failed, not stuck staging', () async {
@@ -1955,7 +1969,7 @@ void main() {
     fake.advertiseNewOps = true;
     // A stored zero-hop DIRECT route: no relay forwards this transfer, so
     // the 50% multi-hop cap must not apply when neither end limits duty
-    // (the fake companion tunes af 0 and answers no `get af`).
+    // (the fake companion tunes duty 100% and answers no `get dutycycle`).
     fake.target
       ..outPathLen = 0
       ..outPath = Uint8List(0);
@@ -2382,6 +2396,52 @@ void main() {
     expect(fake.link.calls.contains('setRadioParams'), isTrue);
   });
 
+  test('a temporary-channel arm unreachable on live retries on temp', () async {
+    // Regression: an interrupted earlier attempt left the node on its
+    // temporary channel while the companion is back on live. The arm
+    // command on live is never answered; the app must tune the companion
+    // to the temporary preset and ask there instead of failing.
+    const env = 'Xiao_S3_WIO_repeater';
+    final base = _FakeCompanion._pattern(0x66, 4096);
+    final image = Uint8List.fromList(base);
+    image[10] ^= 0xFF;
+    fake.setRunningForTest(base);
+    fake.advertiseNewOps = true;
+    fake.tempradioMisses = 1;
+
+    final app = AppState();
+    app.tempArmFirstTimeout = const Duration(milliseconds: 200);
+    final lib = FakeLibrary();
+    app.library = lib;
+    app.tcpLinkFactory = (_, __) => fake.link;
+    await app.connectTcp(host: 'unused', port: 0);
+    final entry = lib.addImage(image, env: env, version: 'v1.18.0-r4');
+    app.libraryEntries = await lib.list();
+    app.selectTarget(fake.target);
+    await app.probe();
+    await app.selectLibraryEntryForUpdate(entry);
+    app.comparisonFactory = (img) async {
+      expect(fake.tempradioCommands, hasLength(1));
+      return remoteDiff(ops: computeDelta(base, img).ops);
+    };
+    app.radioPlan = RadioPlan(
+      mode: RadioMode.tempRadio,
+      preset: RadioPlan.suggestTempRadio(app.livePreset!),
+    );
+
+    await app.runUpdate(version: entry.version);
+
+    expect(app.updatePhase, UpdatePhase.readyToApply);
+    expect(fake.tempradioDropped, 1);
+    expect(
+        app.log.any((l) => l.contains('trying the temporary channel')), isTrue);
+    // The successful retry arm plus the short restore.
+    expect(fake.tempradioCommands, hasLength(2));
+    expect(fake.tempradioCommands.first,
+        endsWith(',${RadioPlan.tempRadioChunkMinutes}'));
+    expect(fake.tempradioCommands.last, endsWith(',1'));
+  });
+
   test(
       'a temporary-channel arm tolerates the companion link dropping '
       'during the radio retune', () async {
@@ -2729,6 +2789,63 @@ void main() {
     expect(fake.stagedImage, h.image);
     expect(
         h.app.log.any((l) => l.contains('$savedDuplicates re-sends')), isTrue);
+    await h.dir.delete(recursive: true);
+  });
+
+  test('a resumed transfer re-reads the node duty when the session lost it',
+      () async {
+    fake.dutycycleReply = '> 10.0%';
+    final h = await _contactLossApp(fake);
+    fake.dropLinkAfterAsks = 1;
+
+    await expectLater(
+      h.app.runUpdate(version: h.entry.version),
+      throwsA(isA<UpdatePausedException>()),
+    );
+
+    // The probe read the duty cycle and the pause record kept it.
+    expect(h.app.resumePlan!.nodeDutyCycle, 0.1);
+    expect(h.app.log.join('\n'), contains('(node duty 10%)'));
+
+    // A reconnect clears the in-memory fact, and the node's duty cycle
+    // has changed since. The resume must pace by the node's current
+    // duty, not fall back to the companion's alone.
+    h.app.nodeDutyCycle = null;
+    fake.dutycycleReply = '> 40.0%';
+    fake.link.rawTxError = null;
+    await fake.link.connect();
+    fake.dropLinkAfterAsks = null;
+    h.app.log.clear();
+    h.app.resumeNextExpected = h.app.resumePlan!.nextExpected;
+
+    await h.app.resumeTransfer();
+
+    expect(h.app.updatePhase, UpdatePhase.readyToApply);
+    expect(h.app.nodeDutyCycle, 0.4);
+    expect(h.app.log.join('\n'), contains('(node duty 40%)'));
+    await h.dir.delete(recursive: true);
+  });
+
+  test('pausing a temporary-channel transfer warns the node may stay there',
+      () async {
+    final h = await _contactLossApp(fake);
+    h.app.radioPlan = RadioPlan(
+      mode: RadioMode.tempRadio,
+      preset: RadioPlan.suggestTempRadio(h.app.livePreset!),
+    );
+    h.app.companionReturnTimeout = const Duration(milliseconds: 100);
+    fake.dropLinkAfterAsks = 1;
+
+    await expectLater(
+      h.app.runUpdate(version: h.entry.version),
+      throwsA(isA<UpdatePausedException>()),
+    );
+
+    expect(h.app.resumePlan!.tempArmedAt, isNotNull);
+    expect(
+        h.app.log
+            .any((l) => l.contains('may still be on the temporary channel')),
+        isTrue);
     await h.dir.delete(recursive: true);
   });
 

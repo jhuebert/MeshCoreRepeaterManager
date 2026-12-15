@@ -239,10 +239,10 @@ class AppState extends ChangeNotifier {
   /// it. Used to suggest and validate the off-mesh transfer settings.
   LoRaPreset? nodePreset;
 
-  /// The node's own airtime factor, read with `get af` while checking it
-  /// (0..9; its duty is 100/(af+1) percent). Null when the node did not
+  /// The node's duty-cycle limit as a fraction (0..1), read with
+  /// `get dutycycle` while checking it. Null when the node did not
   /// answer, so pacing falls back to the companion duty alone.
-  double? nodeAirtimeFactor;
+  double? nodeDutyCycle;
 
   /// Whether radio2 is enabled on the node, and its status line, read with
   /// `radio2 status`. `null` means the question was not answered.
@@ -577,6 +577,17 @@ class AppState extends ChangeNotifier {
   ResumePlan? resumePlan;
   ResumeStore? resumeStore;
 
+  /// Literal bytes in the saved op stream, the resumed transfer's progress
+  /// total. Counted exactly like the transfer engine counts the prefix it
+  /// already sent, so "sent / total" stays coherent after a resume instead
+  /// of falling back to the full image size. Null with no saved stream.
+  int? get resumeLiteralBytes {
+    final plan = resumePlan;
+    if (plan == null || plan.frames.isEmpty) return null;
+    final total = WireOps(plan.frames).uniqueLiteralBytes;
+    return total > 0 ? total : null;
+  }
+
   /// What the last reconnect check found; drives the recovery screen's one
   /// main action. Never claims success: that still needs the node's hash.
   ResumeCheck resumeCheck = ResumeCheck.idle;
@@ -894,6 +905,12 @@ class AppState extends ChangeNotifier {
   @visibleForTesting
   Duration companionReturnTimeout = const Duration(seconds: 20);
 
+  /// Test seam: timeout for the first `tempradio` arm attempt on the live
+  /// channel, before the temporary-channel retry. Null derives it from
+  /// the live route's CLI timing.
+  @visibleForTesting
+  Duration? tempArmFirstTimeout;
+
   Future<void> _refreshAfterReconnect(RadioLink link) async {
     // While an update is actively driving the radio/transfer, do not run
     // extra exchanges on the link: they would race the recovery path that is
@@ -1015,7 +1032,7 @@ class AppState extends ChangeNotifier {
     nodeStatus = null;
     nodeInfo = null;
     nodePreset = null;
-    nodeAirtimeFactor = null;
+    nodeDutyCycle = null;
     radio2Enabled = null;
     radio2Status = null;
     radio2Preset = null;
@@ -1107,7 +1124,7 @@ class AppState extends ChangeNotifier {
     nodeStatus = null;
     nodeInfo = null;
     nodePreset = null;
-    nodeAirtimeFactor = null;
+    nodeDutyCycle = null;
     radio2Enabled = null;
     radio2Status = null;
     radio2Preset = null;
@@ -1179,8 +1196,7 @@ class AppState extends ChangeNotifier {
           // old firmware answers neither, and neither query makes the probe fail.
           final radio = await _cliQuiet(t, 'get radio', timing: timing);
           nodePreset = radio == null ? null : LoRaPreset.parse(radio);
-          nodeAirtimeFactor = parseNodeAirtimeFactor(
-              await _cliQuiet(t, 'get af', timing: timing));
+          nodeDutyCycle = await _readNodeDutyCycle(t, timing: timing);
           radio2Status = await _cliQuiet(t, 'radio2 status', timing: timing);
           // The fork reports `preset=f,bw,sf,cr` on every status line, including
           // `off; paused`. Older firmware omits it — then the operator enters it.
@@ -1264,7 +1280,7 @@ class AppState extends ChangeNotifier {
       nodeStatus = null;
       nodeInfo = null;
       nodePreset = null;
-      nodeAirtimeFactor = null;
+      nodeDutyCycle = null;
       radio2Enabled = null;
       radio2Status = null;
       radio2Preset = null;
@@ -1358,6 +1374,27 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  /// The node's duty-cycle limit as a fraction, from `get dutycycle`.
+  Future<double?> _readNodeDutyCycle(Contact t,
+      {RouteTimingPolicy? timing}) async {
+    return parseNodeDutyCycle(
+        await _cliQuiet(t, 'get dutycycle', timing: timing));
+  }
+
+  /// Read the node's duty cycle when this session does not have it.
+  ///
+  /// Sign-in (`probe`) is the only other reader, and its fact is in-memory
+  /// only: a reconnect clears it, and a resume after an app restart never
+  /// probed. Without it a resumed transfer silently paces by the
+  /// companion's duty alone (50% where the node allows 10%), so the read
+  /// repeats here, once the node is reachable on the transfer channel.
+  /// Allowed to fail: old firmware keeps companion-only pacing.
+  Future<void> _ensureNodeDutyCycle(Contact t) async {
+    if (nodeDutyCycle != null) return;
+    final duty = await _readNodeDutyCycle(t, timing: await _timingFor(t));
+    if (duty != null) nodeDutyCycle = duty;
+  }
+
   /// Timing for the live-mesh path to [t]: companion preset (the same mesh
   /// as the node for a live transfer) plus the stored DIRECT hop count.
   ///
@@ -1374,14 +1411,14 @@ class AppState extends ChangeNotifier {
     // Duty-aware pacing: floor the op spacing at the sustained TX budget
     // the companion reports, so a low-duty (e.g. UK 10%) companion/relay
     // queue never builds into the retry snowball. The target node's own
-    // duty (when its airtime factor was read) limits it further.
+    // duty (when its duty cycle was read) limits it further.
     // Unreadable tuning (old firmware, fakes) keeps the legacy spacing.
     double? duty;
     if (link != null) {
       try {
         duty = effectivePacingDutyCycle(
           await link.tuningParams(),
-          nodeAirtimeFactor: nodeAirtimeFactor,
+          nodeDutyCycle: nodeDutyCycle,
           zeroHop: zero || policyIsZeroHop(t, null),
         );
       } catch (_) {}
@@ -1426,11 +1463,11 @@ class AppState extends ChangeNotifier {
             ? 'direct'
             : '${timing.hops} hop(s)';
     final duty = timing.dutyCycle;
-    final nodeAf = nodeAirtimeFactor;
+    final nodeDuty = nodeDutyCycle;
     final dutyText = duty == null
         ? ''
         : ', pacing duty ${(duty * 100).round()}%'
-            '${nodeAf == null ? '' : ' (node duty ${(nodeDutyCycle(nodeAf) * 100).round()}%)'}';
+            '${nodeDuty == null ? '' : ' (node duty ${(nodeDuty * 100).round()}%)'}';
     final info = nodeInfo;
     return 'channel: ${preset.label}, $route, '
         'spacing ${timing.opSpacing(payloadBytes: otaMaxPayload).inMilliseconds} ms, '
@@ -3024,6 +3061,7 @@ class AppState extends ChangeNotifier {
 
       TransferResult? transferResult;
       try {
+        await _ensureNodeDutyCycle(t);
         final transferTiming = await _timingFor(t);
         final channelLine = channelLogLine(transferTiming);
         if (channelLine != null) log_(channelLine);
@@ -3055,7 +3093,7 @@ class AppState extends ChangeNotifier {
           cumulativeFailedAsks: resume?.plan.cumulativeFailedAsks ?? 0,
           route: route,
           timing: transferTiming,
-          nodeAirtimeFactor: nodeAirtimeFactor,
+          nodeDutyCycle: nodeDutyCycle,
           selectiveAck: selectiveAck,
           onProgress: (p) {
             progress = p;
@@ -3274,6 +3312,17 @@ class AppState extends ChangeNotifier {
             cumulativeDuplicateOps ?? resumePlan?.cumulativeDuplicateOps ?? 0,
         cumulativeFailedAsks:
             cumulativeFailedAsks ?? resumePlan?.cumulativeFailedAsks ?? 0,
+        // The live preset the arm captured (still set at pause time), so a
+        // later resume check can put the companion back on the mesh.
+        livePreset: _restorePreset ?? nodePreset ?? resumePlan?.livePreset,
+        // Last arm/renewal of the current temporary window, for the resume
+        // screen's "switches back" time. Renewals update the in-memory
+        // timer; the next save (pause, completion) persists it.
+        tempArmedAt: radioPlan.mode == RadioMode.tempRadio
+            ? (tempRadioRenewal.armedAt?.millisecondsSinceEpoch ??
+                resumePlan?.tempArmedAt)
+            : resumePlan?.tempArmedAt,
+        nodeDutyCycle: nodeDutyCycle ?? resumePlan?.nodeDutyCycle,
       );
       await store.save(plan);
       resumePlan = plan;
@@ -3311,6 +3360,19 @@ class AppState extends ChangeNotifier {
     );
     updatePhase = UpdatePhase.idle;
     log_('paused: staged image kept; continue from the Connect screen');
+    if (radioPlan.mode == RadioMode.tempRadio) {
+      // The restore that follows may still fail to reach the repeater
+      // (the companion link is often why we paused). Say the repeater can
+      // be on the temporary channel, and when it switches back alone, so
+      // a resume that cannot reach it yet does not look like a dead node.
+      final armed = resumePlan?.tempArmedAt;
+      log_(armed == null
+          ? 'the repeater may still be on the temporary channel; it '
+              'switches back by itself within 15 minutes'
+          : 'the repeater may still be on the temporary channel until '
+              'about ${RadioPlan.clockOf(RadioPlan.tempRevertsAt(armed))}; '
+              'a resume check also tries that channel');
+    }
     notifyListeners();
   }
 
@@ -3460,6 +3522,15 @@ class AppState extends ChangeNotifier {
     );
     _enabledRadio2ForUpdate = plan.enabledRadio2ForUpdate;
     manualRoutePath = plan.manualRoutePath;
+    // Node facts the sign-in probe would have read, recovered from the
+    // record when this session reconnected (which clears them) or the app
+    // restarted. The saved values are the plan node's own; when neither
+    // the session nor the record has the factor, a live duty-cycle read
+    // at transfer time fills it in.
+    if (plan.livePreset != null) nodePreset = plan.livePreset;
+    if (plan.nodeDutyCycle != null) {
+      nodeDutyCycle = plan.nodeDutyCycle;
+    }
     return null;
   }
 
@@ -3515,6 +3586,25 @@ class AppState extends ChangeNotifier {
               login: (t, pw) async {
                 final result = await _client!.login(t, pw);
                 return (ok: result.ok, admin: result.isAdmin);
+              },
+              // A sign-in timeout on the current preset makes the
+              // controller look for the repeater on the plan's saved
+              // channels. The companion's own records stay untouched:
+              // tuning here never overwrites the live preset facts.
+              tuneToPreset: (preset) async {
+                final link = _link;
+                if (link == null) throw StateError('no companion link');
+                log_('checking for the repeater on ${preset.label}');
+                await _tuneCompanionRadio(link, preset);
+              },
+              companionPresetNow: () async {
+                final link = _link;
+                if (link == null) return companionPreset;
+                try {
+                  return await _liveParams(link);
+                } catch (_) {
+                  return companionPreset;
+                }
               },
               restoreSelection: restoreResumeSelection,
               nodeInfo: (t) async {
@@ -3656,6 +3746,50 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  /// Arm the temporary channel on the node. Returns true when the
+  /// companion was already tuned to [preset] by the retry below.
+  ///
+  /// The first attempt goes out on the live channel. When an earlier
+  /// attempt was interrupted after the node moved but before it was told
+  /// to move back, the node is still on the temporary preset and cannot
+  /// hear the live channel: tune the companion to the temporary preset
+  /// and ask again there (the node accepts a fresh `tempradio` command
+  /// at any time, so this renews the stranded window instead of fighting
+  /// it). A definite refusal is an answer and is not retried elsewhere.
+  Future<bool> _armTempRadio(Contact t, LoRaPreset preset) async {
+    final link = _link!;
+    final command = radioPlan.tempRadioCommand;
+    final timeout = tempArmFirstTimeout ??
+        (await _timingFor(t))?.cliTimeout() ??
+        const Duration(seconds: 45);
+    try {
+      await _nodeCommand(t, command, timeout: timeout);
+      log_('node moved to ${preset.label} for '
+          '${RadioPlan.tempRadioChunkMinutes} min');
+      return false;
+    } catch (e) {
+      if (e is UpdateFlowException && e.deviceReply != null) rethrow;
+    }
+    log_('repeater did not answer on the live channel: trying the '
+        'temporary channel (${preset.label})');
+    await _tuneCompanionRadio(link, preset);
+    try {
+      await _nodeCommand(t, command);
+    } catch (_) {
+      final live = _restorePreset;
+      if (live != null) {
+        try {
+          await _tuneCompanionRadio(link, live);
+        } catch (_) {}
+      }
+      throw UpdateFlowException(
+          'the repeater did not answer on the live channel or the '
+          'temporary channel (${preset.label})');
+    }
+    log_('repeater answered on the temporary channel: window renewed');
+    return true;
+  }
+
   /// Move the repeater and/or the companion onto the transfer preset. Both
   /// firmware CLIs defer the retune for ~2 s so their reply leaves first.
   Future<void> _applyRadioPlan(Contact t) async {
@@ -3673,6 +3807,7 @@ class AppState extends ChangeNotifier {
     // overwrites it, so restore can put it back.
     _savedContactPathLen = t.outPathLen;
     _savedContactPath = Uint8List.fromList(t.outPath);
+    var companionTuned = false;
     if (radioPlan.mode == RadioMode.radio2) {
       if (radio2Enabled == true) {
         // Leave the node's own radio2 configuration alone; the app uses the
@@ -3685,17 +3820,18 @@ class AppState extends ChangeNotifier {
         log_('radio2 enabled on the node: ${preset.label}');
       }
     } else {
-      await _nodeCommand(t, radioPlan.tempRadioCommand);
+      companionTuned = await _armTempRadio(t, preset);
       _radioMoved = true;
-      log_('node moved to ${preset.label} for '
-          '${RadioPlan.tempRadioChunkMinutes} min');
     }
     // The companion is connected over BLE/TCP, so its preset can simply be
     // written — no tempradio timer, and stock companion firmware has no such
-    // CLI command. A refused write throws out of setRadioParams.
-    await _tuneCompanionRadio(link, preset);
+    // CLI command. A refused write throws out of setRadioParams. The
+    // temporary-channel retry already tuned it when it ran.
+    if (!companionTuned) {
+      await _tuneCompanionRadio(link, preset);
+      log_('companion tuned to ${preset.label}');
+    }
     _radioMoved = true;
-    log_('companion tuned to ${preset.label}');
     // Binary requests carry no per-packet path, so the companion would
     // otherwise keep routing on the saved live-mesh path, and the relays
     // on that path are not listening on this preset. Push zero-hop into
@@ -3708,6 +3844,19 @@ class AppState extends ChangeNotifier {
     log_('companion route to ${t.name} is zero-hop for the private channel');
     // The repeater retunes 2 s after queueing its CLI reply.
     await Future<void>.delayed(const Duration(seconds: 3));
+  }
+
+  /// Wait briefly for a dropped companion link to come back, so a
+  /// restore command can still be sent while both radios are on the
+  /// temporary preset. Best effort: on timeout the caller proceeds and
+  /// logs the outcome it actually got.
+  Future<void> _waitForCompanionLink(RadioLink? link) async {
+    if (link == null || link.currentState == LinkState.connected) return;
+    try {
+      await link.state
+          .firstWhere((s) => s == LinkState.connected)
+          .timeout(companionReturnTimeout);
+    } catch (_) {}
   }
 
   /// Undo [_applyRadioPlan]. Best effort: the transfer already succeeded or
@@ -3732,8 +3881,30 @@ class AppState extends ChangeNotifier {
             : 'radio2 restore not acknowledged: check the node');
       } else if (radioPlan.mode == RadioMode.tempRadio && live != null) {
         // Send the original preset back, short-lived, so the mesh recovers
-        // now instead of when the timer expires. The reply may be lost.
-        await _nodeCommandOrNull(t, 'tempradio ${live.cli},1');
+        // now instead of when the timer expires. Wait for the companion
+        // link first: a pause is often caused by that link dropping, and
+        // the companion (still on the temporary preset, like the node)
+        // returning mid-restore is the chance to reach the node at all.
+        // Sending into the dead link and then tuning the companion to
+        // live strands the repeater on the temporary channel silently.
+        await _waitForCompanionLink(link);
+        final reply = await _nodeCommandOrNull(t, 'tempradio ${live.cli},1');
+        final text = (reply ?? '').trim().toLowerCase();
+        final acknowledged =
+            text.isNotEmpty && text.contains('ok') && !text.contains('err');
+        if (acknowledged) {
+          log_('repeater switched back to the live channel');
+        } else {
+          final armedMs = tempRadioRenewal.armedAt?.millisecondsSinceEpoch ??
+              resumePlan?.tempArmedAt;
+          log_(armedMs == null
+              ? 'repeater did not acknowledge switching back: it stays '
+                  'on the temporary channel until its window expires '
+                  '(within 15 minutes)'
+              : 'repeater did not acknowledge switching back: it stays '
+                  'on the temporary channel until about '
+                  '${RadioPlan.clockOf(RadioPlan.tempRevertsAt(armedMs))}');
+        }
       }
     } finally {
       if (link != null && live != null) {
@@ -3812,8 +3983,10 @@ class AppState extends ChangeNotifier {
     });
   }
 
-  Future<void> _nodeCommand(Contact t, String command) async {
-    final reply = await _flow!.client.remoteCli(t, command);
+  Future<void> _nodeCommand(Contact t, String command,
+      {Duration? timeout}) async {
+    final reply = await _flow!.client
+        .remoteCli(t, command, timeout: timeout ?? const Duration(seconds: 45));
     if (reply.trim().toLowerCase().startsWith('err') ||
         reply.toLowerCase().contains('error')) {
       throw UpdateFlowException('the node refused "$command"',

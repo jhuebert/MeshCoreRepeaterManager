@@ -10,6 +10,7 @@ import 'package:ota_core/ota_core.dart';
 
 import 'package:meshcore_repeater_manager/app_state.dart';
 import 'package:meshcore_repeater_manager/screens/resume_screen.dart';
+import 'package:meshcore_repeater_manager/services/resume_store.dart';
 import 'package:meshcore_repeater_manager/screens/transfer_screen.dart';
 import 'package:meshcore_repeater_manager/services/foreground.dart';
 import 'package:meshcore_repeater_manager/widgets/common.dart';
@@ -170,6 +171,57 @@ void main() {
     // 10 ops in 10 s means 600 remaining ops at 1 op/s, not 15 s at 40 ops/s.
     expect(find.textContaining('10 min left'), findsOneWidget);
     expect(find.textContaining('ops/s'), findsNothing);
+  });
+
+  testWidgets('a resumed transfer totals the saved stream, not the image',
+      (tester) async {
+    // Regression: on resume there is no fresh comparison, and the total
+    // fell back to the full image length, so a delta showed as
+    // "112 KB / 562 KB sent" at 83%.
+    _bigView(tester);
+    final app = _app();
+    app.updatePhase = UpdatePhase.transferring;
+    final lib = FakeLibrary();
+    app.library = lib;
+    final entry = lib.addImage(Uint8List(575000),
+        env: 'Xiao_S3_WIO_repeater', version: 'v1.18.0-r4');
+    app.libraryEntries = await lib.list();
+    await app.selectLibraryEntryForUpdate(entry);
+    app.resumePlan = ResumePlan(
+      createdAt: 1,
+      targetPublicKeyHex: 'aabbccdd',
+      targetName: 'riley',
+      imageSha256: 'aa',
+      imageSize: 575000,
+      version: 'v1.18.0-r4',
+      targetId: 1,
+      runningSha256: '',
+      frames: wireOpsFor([LiteralOp(Uint8List(300000))]).frames,
+      radioMode: 1,
+      radioPreset: null,
+      radioDurationMinutes: 10,
+      enabledRadio2ForUpdate: false,
+      manualRoutePath: '',
+      transportKind: 'tcp',
+      tcpHost: '127.0.0.1',
+      tcpPort: 5000,
+      bleDeviceId: null,
+    );
+    app.progress = const TransferProgress(
+      phase: TransferPhase.sending,
+      opsApplied: 87,
+      opsTotal: 100,
+      packetsSent: 90,
+      literalBytesSent: 261000,
+      retries: 0,
+      elapsed: Duration(seconds: 30),
+    );
+
+    await tester.pumpWidget(wrap(app, const TransferScreen(resuming: true)));
+    await tester.pump();
+
+    expect(find.textContaining('255 KB / 293 KB sent'), findsOneWidget);
+    expect(find.textContaining('562 KB'), findsNothing);
   });
 
   testWidgets('the transfer screen shows comparison progress and a stop',

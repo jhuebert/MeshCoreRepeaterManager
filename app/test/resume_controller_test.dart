@@ -1,7 +1,9 @@
 import 'dart:typed_data';
 
+import 'package:companion_client/companion_client.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mesh_protocol/mesh_protocol.dart';
+import 'package:meshcore_repeater_manager/services/radio_plan.dart';
 import 'package:meshcore_repeater_manager/services/resume_controller.dart';
 import 'package:meshcore_repeater_manager/services/resume_store.dart';
 import 'package:ota_core/ota_core.dart';
@@ -24,12 +26,23 @@ class _Probe {
   bool stagedChecked = false;
   final Uint8List runningSha;
 
+  /// Channel-probe scripting: the companion starts on [companionNow], and
+  /// a sign-in times out while it is tuned to a frequency in
+  /// [loginTimeoutFreqs] (the repeater is on another channel).
+  LoRaPreset? companionNow;
+  final Set<int> loginTimeoutFreqs = <int>{};
+  final List<LoRaPreset> tuned = <LoRaPreset>[];
+
   ResumePlan plan(
           {String? runningShaHex,
           int frames = 10,
           int sessionId = 0,
           bool onlineFetch = false,
-          int imageSize = 1000}) =>
+          int imageSize = 1000,
+          int radioMode = 0,
+          LoRaPreset? radioPreset,
+          LoRaPreset? livePreset,
+          int? tempArmedAt}) =>
       ResumePlan(
         createdAt: 1,
         targetPublicKeyHex: contact('XiaoS3').publicKeyHex,
@@ -40,8 +53,8 @@ class _Probe {
         targetId: targetIdForEnvironment('Xiao_S3_WIO_repeater_observer'),
         runningSha256: runningShaHex ?? bytesToHex(runningSha),
         frames: List<Uint8List>.filled(frames, Uint8List(2)),
-        radioMode: 0,
-        radioPreset: null,
+        radioMode: radioMode,
+        radioPreset: radioPreset,
         radioDurationMinutes: 10,
         enabledRadio2ForUpdate: false,
         manualRoutePath: '',
@@ -51,6 +64,8 @@ class _Probe {
         bleDeviceId: null,
         sessionId: sessionId,
         onlineFetch: onlineFetch,
+        livePreset: livePreset,
+        tempArmedAt: tempArmedAt,
       );
 
   ResumeController controller(ResumePlan plan) {
@@ -58,7 +73,18 @@ class _Probe {
       plan: plan,
       connect: () async => connectionProblem,
       findContact: (_) => target,
-      login: (_, __) async => login,
+      login: (_, __) async {
+        final freq = companionNow?.frequencyHz;
+        if (freq != null && loginTimeoutFreqs.contains(freq)) {
+          throw CompanionTimeoutException('repeater login timed out');
+        }
+        return login;
+      },
+      tuneToPreset: (preset) async {
+        tuned.add(preset);
+        companionNow = preset;
+      },
+      companionPresetNow: () async => companionNow,
       restoreSelection: (_) async => selectionProblem,
       nodeInfo: (_) async => info,
       status: (_) async => status,
@@ -71,6 +97,20 @@ class _Probe {
     );
   }
 }
+
+const _livePreset = LoRaPreset(
+  frequencyHz: 869618000,
+  bandwidthHz: 62500,
+  spreadingFactor: 8,
+  codingRate: 5,
+);
+
+const _tempPreset = LoRaPreset(
+  frequencyHz: 869431000,
+  bandwidthHz: 125000,
+  spreadingFactor: 7,
+  codingRate: 5,
+);
 
 OtaNodeStatus liveStatus({
   int sessionId = 7,
@@ -327,5 +367,146 @@ void main() {
     expect(decision.check, ResumeCheck.ready);
     expect(decision.nextExpected, 7);
     expect(probe.stagedChecked, isFalse);
+  });
+
+  test('a sign-in timeout probes the saved temporary channel', () async {
+    // The paused transfer restored the companion to live, but the
+    // repeater is still on its temporary channel: the first sign-in
+    // times out, the companion is tuned to the saved preset, and the
+    // repeater answers there.
+    plan = probe.plan(
+      radioMode: RadioMode.tempRadio.index,
+      radioPreset: _tempPreset,
+      livePreset: _livePreset,
+    );
+    probe.companionNow = _livePreset;
+    probe.loginTimeoutFreqs.add(_livePreset.frequencyHz);
+
+    final decision = await check();
+
+    expect(decision.check, ResumeCheck.ready);
+    expect(probe.tuned.single.frequencyHz, _tempPreset.frequencyHz);
+    expect(probe.companionNow?.frequencyHz, _tempPreset.frequencyHz);
+  });
+
+  test('a sign-in timeout probes back to the live channel', () async {
+    // The companion was left on the temporary preset (its restore never
+    // ran) and the repeater's window has since reverted to live.
+    plan = probe.plan(
+      radioMode: RadioMode.tempRadio.index,
+      radioPreset: _tempPreset,
+      livePreset: _livePreset,
+    );
+    probe.companionNow = _tempPreset;
+    probe.loginTimeoutFreqs.add(_tempPreset.frequencyHz);
+
+    final decision = await check();
+
+    expect(decision.check, ResumeCheck.ready);
+    expect(probe.tuned.single.frequencyHz, _livePreset.frequencyHz);
+  });
+
+  test('no answer on either channel names the temporary wait', () async {
+    final armedAt = DateTime.now()
+        .subtract(const Duration(minutes: 5))
+        .millisecondsSinceEpoch;
+    plan = probe.plan(
+      radioMode: RadioMode.tempRadio.index,
+      radioPreset: _tempPreset,
+      livePreset: _livePreset,
+      tempArmedAt: armedAt,
+    );
+    probe.companionNow = _livePreset;
+    probe.loginTimeoutFreqs
+      ..add(_livePreset.frequencyHz)
+      ..add(_tempPreset.frequencyHz);
+
+    final decision = await check();
+
+    expect(decision.check, ResumeCheck.unavailable);
+    expect(decision.problem, contains('temporary channel'));
+    expect(decision.problem,
+        contains(RadioPlan.clockOf(RadioPlan.tempRevertsAt(armedAt))));
+    // Both channels were tried and the companion is back on live.
+    expect(probe.tuned.map((p) => p.frequencyHz),
+        [_tempPreset.frequencyHz, _livePreset.frequencyHz]);
+    expect(probe.companionNow?.frequencyHz, _livePreset.frequencyHz);
+  });
+
+  test('no answer and no saved arm time still names the wait', () async {
+    plan = probe.plan(
+      radioMode: RadioMode.tempRadio.index,
+      radioPreset: _tempPreset,
+      livePreset: _livePreset,
+    );
+    probe.companionNow = _livePreset;
+    probe.loginTimeoutFreqs
+      ..add(_livePreset.frequencyHz)
+      ..add(_tempPreset.frequencyHz);
+
+    final decision = await check();
+
+    expect(decision.problem, contains('within 15 minutes'));
+  });
+
+  test('a refused sign-in is an answer and never retunes', () async {
+    plan = probe.plan(
+      radioMode: RadioMode.tempRadio.index,
+      radioPreset: _tempPreset,
+      livePreset: _livePreset,
+    );
+    probe.companionNow = _livePreset;
+    probe.login = (ok: false, admin: false);
+
+    final decision = await check();
+
+    expect(decision.check, ResumeCheck.needsLogin);
+    expect(probe.tuned, isEmpty);
+  });
+
+  test('with no saved live preset the companion returns to its start',
+      () async {
+    // Old record: no live preset was saved. Probing the temporary
+    // channel fails, and the companion is put back where it started.
+    plan = probe.plan(
+      radioMode: RadioMode.tempRadio.index,
+      radioPreset: _tempPreset,
+    );
+    probe.companionNow = _livePreset;
+    probe.loginTimeoutFreqs
+      ..add(_livePreset.frequencyHz)
+      ..add(_tempPreset.frequencyHz);
+
+    final decision = await check();
+
+    expect(decision.check, ResumeCheck.unavailable);
+    expect(probe.tuned.map((p) => p.frequencyHz),
+        [_tempPreset.frequencyHz, _livePreset.frequencyHz]);
+    expect(probe.companionNow?.frequencyHz, _livePreset.frequencyHz);
+  });
+
+  test('no answer on a radio2 plan names the radio2 channel', () async {
+    plan = probe.plan(
+      radioMode: RadioMode.radio2.index,
+      radioPreset: _tempPreset,
+      livePreset: _livePreset,
+    );
+    probe.companionNow = _livePreset;
+    probe.loginTimeoutFreqs
+      ..add(_livePreset.frequencyHz)
+      ..add(_tempPreset.frequencyHz);
+
+    final decision = await check();
+
+    expect(decision.check, ResumeCheck.unavailable);
+    expect(decision.problem, contains('radio2 channel'));
+  });
+
+  test('a live-mesh plan has no saved channel to probe', () async {
+    probe.companionNow = _livePreset;
+    probe.loginTimeoutFreqs.add(_livePreset.frequencyHz);
+
+    await expectLater(check(), throwsA(isA<CompanionTimeoutException>()));
+    expect(probe.tuned, isEmpty);
   });
 }
