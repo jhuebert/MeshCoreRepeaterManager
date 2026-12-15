@@ -15,6 +15,9 @@ ResumePlan _plan({
   int cumulativeRetries = 0,
   int cumulativeDuplicateOps = 0,
   int cumulativeFailedAsks = 0,
+  LoRaPreset? livePreset,
+  int? tempArmedAt,
+  double? nodeAirtimeFactor,
 }) =>
     ResumePlan(
       createdAt: 1732000000000,
@@ -50,6 +53,9 @@ ResumePlan _plan({
       cumulativeRetries: cumulativeRetries,
       cumulativeDuplicateOps: cumulativeDuplicateOps,
       cumulativeFailedAsks: cumulativeFailedAsks,
+      livePreset: livePreset,
+      tempArmedAt: tempArmedAt,
+      nodeAirtimeFactor: nodeAirtimeFactor,
     );
 
 void main() {
@@ -148,6 +154,50 @@ void main() {
     expect(decoded.imageSha256, plan.imageSha256);
     expect(decoded.imageSize, plan.imageSize);
     expect(decoded.version, plan.version);
+  });
+
+  test('live preset, temp arm time and airtime factor round trip', () {
+    final plan = _plan(
+      livePreset: const LoRaPreset(
+          frequencyHz: 869618000,
+          bandwidthHz: 62500,
+          spreadingFactor: 8,
+          codingRate: 5),
+      tempArmedAt: 1732000060000,
+      nodeAirtimeFactor: 9,
+    );
+    final decoded = ResumeStore.decode(ResumeStore.encode(plan));
+
+    expect(decoded, isNotNull);
+    expect(decoded!.livePreset?.frequencyHz, 869618000);
+    expect(decoded.livePreset?.bandwidthHz, 62500);
+    expect(decoded.livePreset?.spreadingFactor, 8);
+    expect(decoded.livePreset?.codingRate, 5);
+    expect(decoded.tempArmedAt, 1732000060000);
+    expect(decoded.nodeAirtimeFactor, 9.0);
+  });
+
+  test('records saved before the new fields decode with nulls', () {
+    final legacy = _plan(
+      livePreset: const LoRaPreset(
+          frequencyHz: 869618000,
+          bandwidthHz: 62500,
+          spreadingFactor: 8,
+          codingRate: 5),
+      tempArmedAt: 1732000060000,
+      nodeAirtimeFactor: 9,
+    ).toJson()
+      ..remove('live')
+      ..remove('tarm')
+      ..remove('af');
+    final decoded = ResumePlan.fromJson(legacy, const [])!;
+
+    expect(decoded.livePreset, isNull);
+    expect(decoded.tempArmedAt, isNull);
+    expect(decoded.nodeAirtimeFactor, isNull);
+    // A malformed live preset is corrupt data, like the plan preset.
+    final corrupt = _plan().toJson()..['live'] = {'f': 'x'};
+    expect(ResumePlan.fromJson(corrupt, const []), isNull);
   });
 
   test('save writes atomically and load reads it back', () async {

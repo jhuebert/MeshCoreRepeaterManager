@@ -274,6 +274,12 @@ class _FakeCompanion {
   /// [tempradioCommands].
   final List<DateTime> tempradioCommandTimes = <DateTime>[];
 
+  /// Test seam: drop (never answer) this many leading `tempradio`
+  /// commands, as a node still on its temporary channel is unreachable
+  /// from the live preset. [tempradioDropped] counts them.
+  int tempradioMisses = 0;
+  int tempradioDropped = 0;
+
   /// Number of OP_STAGED_HASH requests answered, including refusals.
   int stagedHashQueries = 0;
 
@@ -424,6 +430,11 @@ class _FakeCompanion {
   String? _pendingReply;
 
   void _enqueueCliReply(String command) {
+    if (command.startsWith('tempradio ') && tempradioMisses > 0) {
+      tempradioMisses--;
+      tempradioDropped++;
+      return;
+    }
     if (statusCommandThrows && command == 'ota status') {
       // The companion answers the CLI request with an error frame; the
       // caller sees the failure exactly as a refused/timeout CLI would
@@ -2382,6 +2393,52 @@ void main() {
     expect(fake.link.calls.contains('setRadioParams'), isTrue);
   });
 
+  test('a temporary-channel arm unreachable on live retries on temp', () async {
+    // Regression: an interrupted earlier attempt left the node on its
+    // temporary channel while the companion is back on live. The arm
+    // command on live is never answered; the app must tune the companion
+    // to the temporary preset and ask there instead of failing.
+    const env = 'Xiao_S3_WIO_repeater';
+    final base = _FakeCompanion._pattern(0x66, 4096);
+    final image = Uint8List.fromList(base);
+    image[10] ^= 0xFF;
+    fake.setRunningForTest(base);
+    fake.advertiseNewOps = true;
+    fake.tempradioMisses = 1;
+
+    final app = AppState();
+    app.tempArmFirstTimeout = const Duration(milliseconds: 200);
+    final lib = FakeLibrary();
+    app.library = lib;
+    app.tcpLinkFactory = (_, __) => fake.link;
+    await app.connectTcp(host: 'unused', port: 0);
+    final entry = lib.addImage(image, env: env, version: 'v1.18.0-r4');
+    app.libraryEntries = await lib.list();
+    app.selectTarget(fake.target);
+    await app.probe();
+    await app.selectLibraryEntryForUpdate(entry);
+    app.comparisonFactory = (img) async {
+      expect(fake.tempradioCommands, hasLength(1));
+      return remoteDiff(ops: computeDelta(base, img).ops);
+    };
+    app.radioPlan = RadioPlan(
+      mode: RadioMode.tempRadio,
+      preset: RadioPlan.suggestTempRadio(app.livePreset!),
+    );
+
+    await app.runUpdate(version: entry.version);
+
+    expect(app.updatePhase, UpdatePhase.readyToApply);
+    expect(fake.tempradioDropped, 1);
+    expect(
+        app.log.any((l) => l.contains('trying the temporary channel')), isTrue);
+    // The successful retry arm plus the short restore.
+    expect(fake.tempradioCommands, hasLength(2));
+    expect(fake.tempradioCommands.first,
+        endsWith(',${RadioPlan.tempRadioChunkMinutes}'));
+    expect(fake.tempradioCommands.last, endsWith(',1'));
+  });
+
   test(
       'a temporary-channel arm tolerates the companion link dropping '
       'during the radio retune', () async {
@@ -2729,6 +2786,63 @@ void main() {
     expect(fake.stagedImage, h.image);
     expect(
         h.app.log.any((l) => l.contains('$savedDuplicates re-sends')), isTrue);
+    await h.dir.delete(recursive: true);
+  });
+
+  test('a resumed transfer re-reads the node duty when the session lost it',
+      () async {
+    fake.airtimeFactorReply = '> 9';
+    final h = await _contactLossApp(fake);
+    fake.dropLinkAfterAsks = 1;
+
+    await expectLater(
+      h.app.runUpdate(version: h.entry.version),
+      throwsA(isA<UpdatePausedException>()),
+    );
+
+    // The probe read the factor and the pause record kept it.
+    expect(h.app.resumePlan!.nodeAirtimeFactor, 9);
+    expect(h.app.log.join('\n'), contains('(node duty 10%)'));
+
+    // A reconnect clears the in-memory fact, and the node's factor has
+    // changed since. The resume must pace by the node's current duty,
+    // not fall back to the companion's alone.
+    h.app.nodeAirtimeFactor = null;
+    fake.airtimeFactorReply = '> 1.5';
+    fake.link.rawTxError = null;
+    await fake.link.connect();
+    fake.dropLinkAfterAsks = null;
+    h.app.log.clear();
+    h.app.resumeNextExpected = h.app.resumePlan!.nextExpected;
+
+    await h.app.resumeTransfer();
+
+    expect(h.app.updatePhase, UpdatePhase.readyToApply);
+    expect(h.app.nodeAirtimeFactor, 1.5);
+    expect(h.app.log.join('\n'), contains('(node duty 40%)'));
+    await h.dir.delete(recursive: true);
+  });
+
+  test('pausing a temporary-channel transfer warns the node may stay there',
+      () async {
+    final h = await _contactLossApp(fake);
+    h.app.radioPlan = RadioPlan(
+      mode: RadioMode.tempRadio,
+      preset: RadioPlan.suggestTempRadio(h.app.livePreset!),
+    );
+    h.app.companionReturnTimeout = const Duration(milliseconds: 100);
+    fake.dropLinkAfterAsks = 1;
+
+    await expectLater(
+      h.app.runUpdate(version: h.entry.version),
+      throwsA(isA<UpdatePausedException>()),
+    );
+
+    expect(h.app.resumePlan!.tempArmedAt, isNotNull);
+    expect(
+        h.app.log
+            .any((l) => l.contains('may still be on the temporary channel')),
+        isTrue);
     await h.dir.delete(recursive: true);
   });
 

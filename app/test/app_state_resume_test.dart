@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mesh_protocol/mesh_protocol.dart';
 import 'package:ota_core/ota_core.dart';
 import 'package:meshcore_repeater_manager/app_state.dart';
+import 'package:meshcore_repeater_manager/services/radio_plan.dart';
 import 'package:meshcore_repeater_manager/services/resume_controller.dart';
 import 'package:meshcore_repeater_manager/services/resume_store.dart';
 
@@ -21,6 +22,8 @@ ResumePlan _plan({
   String runningSha256 = '22',
   bool onlineFetch = false,
   int imageSize = 1000,
+  LoRaPreset? livePreset,
+  double? nodeAirtimeFactor,
 }) =>
     ResumePlan(
       createdAt: 1,
@@ -42,6 +45,8 @@ ResumePlan _plan({
       tcpPort: 5000,
       bleDeviceId: null,
       onlineFetch: onlineFetch,
+      livePreset: livePreset,
+      nodeAirtimeFactor: nodeAirtimeFactor,
     );
 
 void main() {
@@ -268,6 +273,63 @@ void main() {
     app.libraryEntries = const [];
     final problem = await app.restoreResumeSelection(_plan());
     expect(problem, contains('no longer on this device'));
+  });
+
+  test('restoring a plan recovers the node duty and live preset', () async {
+    final image = Uint8List.fromList(List.filled(64, 3));
+    final lib = FakeLibrary();
+    lib.addImage(image, env: 'Xiao_S3_WIO_repeater', version: 'v1.18.0-r4');
+    app.library = lib;
+    app.libraryEntries = await lib.list();
+    const live = LoRaPreset(
+      frequencyHz: 869618000,
+      bandwidthHz: 62500,
+      spreadingFactor: 8,
+      codingRate: 5,
+    );
+
+    final problem = await app.restoreResumeSelection(_plan(
+      imageSha256: sha256.convert(image).toString(),
+      livePreset: live,
+      nodeAirtimeFactor: 9,
+    ));
+
+    expect(problem, isNull);
+    expect(app.nodeAirtimeFactor, 9);
+    expect(app.nodePreset?.frequencyHz, live.frequencyHz);
+    expect(app.nodePreset?.spreadingFactor, 8);
+  });
+
+  test('saving a resume record keeps duty, live preset and arm time', () async {
+    const live = LoRaPreset(
+      frequencyHz: 869618000,
+      bandwidthHz: 62500,
+      spreadingFactor: 8,
+      codingRate: 5,
+    );
+    const temp = LoRaPreset(
+      frequencyHz: 869431000,
+      bandwidthHz: 125000,
+      spreadingFactor: 7,
+      codingRate: 5,
+    );
+    app.nodePreset = live;
+    app.nodeAirtimeFactor = 9;
+    app.radioPlan = const RadioPlan(mode: RadioMode.tempRadio, preset: temp);
+    app.tempRadioRenewal.arm();
+
+    await app.saveResumePlan(
+      t: contact('XiaoS3'),
+      image: Uint8List(64),
+      targetId: 1,
+      frames: <Uint8List>[Uint8List(2)],
+      version: 'v1.18.0-r4',
+    );
+
+    final loaded = await app.resumeStore!.load();
+    expect(loaded?.livePreset?.frequencyHz, live.frequencyHz);
+    expect(loaded?.nodeAirtimeFactor, 9);
+    expect(loaded?.tempArmedAt, isNotNull);
   });
 
   test('saving a resume record writes the op frames', () async {

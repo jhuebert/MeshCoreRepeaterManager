@@ -6,6 +6,12 @@ All notable changes to MeshCoreRepeaterManager are documented here. The format f
 
 ## [Unreleased]
 
+### Fixed
+
+- **A repeater left on its temporary channel can be reached again on resume.** When a transfer paused because the companion link dropped, the app tried to send the repeater back to its live channel once, into the dead link, and never mentioned it: the repeater stayed on the temporary channel until its window expired and looked broken. The restore now waits for the companion to return before asking, and logs plainly when the repeater did not acknowledge switching back. Checking a saved update first tunes the companion to the saved temporary preset when the repeater does not answer on the live channel (and back to the live preset when the repeater has already reverted), and when neither answers it says the repeater may still be on the temporary channel and names the time it switches back. Arming a temporary channel likewise retries on that channel when the repeater does not answer on live.
+- **Resumed transfers keep the node's duty-cycle pacing.** The node's airtime factor was only read at sign-in and kept in memory, so after a reconnect or an app restart a resumed transfer paced by the companion's duty alone (for example 50% where the node allows 10%), with wider windows and stalls to match. It is now saved with the update record, restored on resume, and re-read when the session does not have it.
+- **A resumed transfer shows the size of the update being sent.** The progress total fell back to the full image size on resume, so a delta showed hundreds of KB remaining at a high percentage. It now totals the saved op stream, the same basis as the bytes already sent.
+
 ## [1.5.2] - 2026-12-15
 
 ## MeshCoreRepeaterManager 1.5.2

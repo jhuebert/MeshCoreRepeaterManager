@@ -73,6 +73,14 @@ class LoRaPreset {
         codingRate: codingRate ?? this.codingRate,
       );
 
+  /// Whether [other] tunes exactly the same channel. Presets have no
+  /// value equality, so channel comparisons go through here.
+  bool samePreset(LoRaPreset other) =>
+      frequencyHz == other.frequencyHz &&
+      bandwidthHz == other.bandwidthHz &&
+      spreadingFactor == other.spreadingFactor &&
+      codingRate == other.codingRate;
+
   /// Whether [other] tunes a band that overlaps this one. The firmware's
   /// radio2 rule: half of each bandwidth plus a 6 kHz guard.
   bool overlaps(LoRaPreset other) {
@@ -170,6 +178,16 @@ class RadioPlan {
   /// another. Kept out of the transfer engine so it is testable without time.
   static bool shouldRenewTempRadio(Duration elapsed) =>
       elapsed >= const Duration(minutes: tempRadioRenewAfterMinutes);
+
+  /// When a temporary window armed at [armedAtMs] (epoch milliseconds)
+  /// switches itself back: one chunk after the arm.
+  static DateTime tempRevertsAt(int armedAtMs) =>
+      DateTime.fromMillisecondsSinceEpoch(armedAtMs)
+          .add(const Duration(minutes: tempRadioChunkMinutes));
+
+  /// `HH:MM` local clock form for user-facing revert times.
+  static String clockOf(DateTime t) =>
+      '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
 
   /// `tempradio <freq>,<bw>,<sf>,<cr>,<mins>` — one automatic chunk.
   String get tempRadioCommand =>

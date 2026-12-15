@@ -171,7 +171,12 @@ class _TransferScreenState extends State<TransferScreen> {
             : method == OtaMethod.onlineFetch && net != null && net.size > 0
                 ? (net.received / net.size).clamp(0.0, 1.0)
                 : (progress?.fraction ?? 0.0);
+    // A resume has no fresh comparison, so its total comes from the saved
+    // op stream (counted on the same basis as the sent prefix). Falling
+    // back to the image length there showed a resumed delta against the
+    // full image size.
     final totalBytes = app.remoteDiff?.literalBytes ??
+        app.resumeLiteralBytes ??
         app.selectedImage?.length ??
         progress?.literalBytesSent ??
         0;

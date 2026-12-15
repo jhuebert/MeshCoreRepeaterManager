@@ -38,6 +38,9 @@ class ResumePlan {
     this.cumulativeRetries = 0,
     this.cumulativeDuplicateOps = 0,
     this.cumulativeFailedAsks = 0,
+    this.livePreset,
+    this.tempArmedAt,
+    this.nodeAirtimeFactor,
   });
 
   final int createdAt;
@@ -82,7 +85,45 @@ class ResumePlan {
   final int cumulativeDuplicateOps;
   final int cumulativeFailedAsks;
 
+  /// The repeater's live preset when the radio plan was armed. A resume
+  /// check that tunes the companion to the saved private preset needs this
+  /// to put the companion (and the repeater) back on the mesh channel.
+  /// Null in records saved before it existed.
+  final LoRaPreset? livePreset;
+
+  /// Epoch milliseconds of the last successful `tempradio` arm or renewal.
+  /// The window switches back one chunk after this, which is what a resume
+  /// check reports when the repeater does not answer yet.
+  final int? tempArmedAt;
+
+  /// The node's airtime factor as read at sign-in. A resumed transfer
+  /// paces by it exactly like the fresh run did; a refresh (`get af`) at
+  /// resume time replaces it when the node answers.
+  final double? nodeAirtimeFactor;
+
   static const int format = 1;
+
+  static Map<String, dynamic>? _presetToJson(LoRaPreset? preset) =>
+      preset == null
+          ? null
+          : {
+              'f': preset.frequencyHz,
+              'b': preset.bandwidthHz,
+              's': preset.spreadingFactor,
+              'c': preset.codingRate,
+            };
+
+  /// Null when [value] is absent or malformed.
+  static LoRaPreset? _presetFromJson(dynamic value) {
+    if (value is! Map<String, dynamic>) return null;
+    final f = value['f'];
+    final b = value['b'];
+    final s = value['s'];
+    final c = value['c'];
+    if (f is! int || b is! int || s is! int || c is! int) return null;
+    return LoRaPreset(
+        frequencyHz: f, bandwidthHz: b, spreadingFactor: s, codingRate: c);
+  }
 
   Map<String, dynamic> toJson() => {
         'v': format,
@@ -95,14 +136,7 @@ class ResumePlan {
         'tid': targetId,
         'run': runningSha256,
         'mode': radioMode,
-        'preset': radioPreset == null
-            ? null
-            : {
-                'f': radioPreset!.frequencyHz,
-                'b': radioPreset!.bandwidthHz,
-                's': radioPreset!.spreadingFactor,
-                'c': radioPreset!.codingRate,
-              },
+        'preset': _presetToJson(radioPreset),
         'dur': radioDurationMinutes,
         'r2': enabledRadio2ForUpdate,
         'path': manualRoutePath,
@@ -116,6 +150,9 @@ class ResumePlan {
         'ret': cumulativeRetries,
         'dup': cumulativeDuplicateOps,
         'fask': cumulativeFailedAsks,
+        'live': _presetToJson(livePreset),
+        'tarm': tempArmedAt,
+        'af': nodeAirtimeFactor,
       };
 
   static ResumePlan? fromJson(
@@ -124,16 +161,26 @@ class ResumePlan {
     final preset = json['preset'];
     LoRaPreset? radioPreset;
     if (preset is Map<String, dynamic>) {
-      final f = preset['f'];
-      final b = preset['b'];
-      final s = preset['s'];
-      final c = preset['c'];
-      if (f is! int || b is! int || s is! int || c is! int) return null;
-      radioPreset = LoRaPreset(
-          frequencyHz: f, bandwidthHz: b, spreadingFactor: s, codingRate: c);
+      radioPreset = _presetFromJson(preset);
+      if (radioPreset == null) return null;
     } else if (preset != null) {
       return null;
     }
+    // The live preset follows the same rule as the plan preset: present
+    // but malformed means the record is corrupt.
+    final live = json['live'];
+    LoRaPreset? livePreset;
+    if (live is Map<String, dynamic>) {
+      livePreset = _presetFromJson(live);
+      if (livePreset == null) return null;
+    } else if (live != null) {
+      return null;
+    }
+    // Old records predate the live preset, the arm time and the factor.
+    final tarm = json['tarm'];
+    final tempArmedAt = tarm is int ? tarm : null;
+    final af = json['af'];
+    final nodeAirtimeFactor = af is num ? af.toDouble() : null;
     final at = json['at'];
     final size = json['size'];
     final tid = json['tid'];
@@ -191,6 +238,9 @@ class ResumePlan {
       cumulativeRetries: cumulativeRetries,
       cumulativeDuplicateOps: cumulativeDuplicateOps,
       cumulativeFailedAsks: cumulativeFailedAsks,
+      livePreset: livePreset,
+      tempArmedAt: tempArmedAt,
+      nodeAirtimeFactor: nodeAirtimeFactor,
     );
   }
 }
