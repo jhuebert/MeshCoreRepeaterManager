@@ -805,6 +805,18 @@ class AppState extends ChangeNotifier {
   void _onLinkState(RadioLink link, LinkState state) {
     if (!identical(_link, link)) return;
     if (state == LinkState.disconnected) {
+      if (!_linkWasDown) {
+        log_('companion link lost');
+        // TCP redials by itself; BLE does not. Arm the OS-level passive
+        // reconnect so a companion that dropped or rebooted (a radio
+        // retune can do that) restores the same link object when it
+        // comes back, instead of leaving every later request to fail
+        // with "BLE not connected". An operator disconnect never reaches
+        // here: _disposeLink cancels this subscription first.
+        if (link is PassiveConnectLink) {
+          unawaited(_armPassiveReconnect(link as PassiveConnectLink));
+        }
+      }
       _linkWasDown = true;
       return;
     }
@@ -812,6 +824,19 @@ class AppState extends ChangeNotifier {
     _linkWasDown = false;
     unawaited(_refreshAfterReconnect(link));
   }
+
+  Future<void> _armPassiveReconnect(PassiveConnectLink link) async {
+    try {
+      await link.startPassiveConnect();
+    } catch (e) {
+      log_('could not arm companion reconnect: $e');
+    }
+  }
+
+  /// How long a companion radio change waits for a dropped companion to
+  /// come back before the change is reported failed.
+  @visibleForTesting
+  Duration companionReturnTimeout = const Duration(seconds: 20);
 
   Future<void> _refreshAfterReconnect(RadioLink link) async {
     final ParsedSelfInfo info;
@@ -2953,6 +2978,9 @@ class AppState extends ChangeNotifier {
       if (updatePhase != UpdatePhase.failed &&
           updatePhase != UpdatePhase.idle) {
         updatePhase = UpdatePhase.failed;
+        // Arm/compare/stage failures otherwise reach only the screen's
+        // error line, never the copied log an operator pastes for triage.
+        log_('update failed: $e');
         notifyListeners();
       }
       rethrow;
@@ -3326,6 +3354,47 @@ class AppState extends ChangeNotifier {
     log_('resume cancelled: staged image discarded');
   }
 
+  /// Tune the companion to [preset]. A retune can drop the companion link
+  /// (the device reboots, or a BLE reply times out and the link tears
+  /// itself down): the passive reconnect armed in [_onLinkState] then
+  /// brings the same link back, and the change is verified against the
+  /// companion's own report before it is written again. Stock firmware
+  /// saves the preset before touching the radio, so a rebooted companion
+  /// usually already reports [preset] and no second write is needed.
+  Future<void> _tuneCompanionRadio(RadioLink link, LoRaPreset preset) async {
+    final params = _paramsFor(preset);
+    try {
+      await link.setRadioParams(params);
+      return;
+    } on DeviceCommandError catch (e) {
+      if (!e.mayHaveApplied) rethrow;
+      log_('companion radio change interrupted ($e): '
+          'waiting for the companion to return');
+      if (!await _waitForCompanionReturn(link)) rethrow;
+      final now = await link.radioParams();
+      if (now.frequencyHz == params.frequencyHz &&
+          now.bandwidthHz == params.bandwidthHz &&
+          now.spreadingFactor == params.spreadingFactor &&
+          now.codingRate == params.codingRate) {
+        log_('companion already on ${preset.label}');
+        return;
+      }
+      await link.setRadioParams(params);
+    }
+  }
+
+  Future<bool> _waitForCompanionReturn(RadioLink link) async {
+    if (link.currentState == LinkState.connected) return true;
+    try {
+      await link.state
+          .firstWhere((s) => s == LinkState.connected)
+          .timeout(companionReturnTimeout);
+      return true;
+    } on TimeoutException {
+      return false;
+    }
+  }
+
   /// Move the repeater and/or the companion onto the transfer preset. Both
   /// firmware CLIs defer the retune for ~2 s so their reply leaves first.
   Future<void> _applyRadioPlan(Contact t) async {
@@ -3361,7 +3430,7 @@ class AppState extends ChangeNotifier {
     // The companion is connected over BLE/TCP, so its preset can simply be
     // written — no tempradio timer, and stock companion firmware has no such
     // CLI command. A refused write throws out of setRadioParams.
-    await link.setRadioParams(_paramsFor(preset));
+    await _tuneCompanionRadio(link, preset);
     _radioMoved = true;
     log_('companion tuned to ${preset.label}');
     // Binary requests carry no per-packet path, so the companion would
@@ -3406,7 +3475,7 @@ class AppState extends ChangeNotifier {
     } finally {
       if (link != null && live != null) {
         try {
-          await link.setRadioParams(_paramsFor(live));
+          await _tuneCompanionRadio(link, live);
           log_('companion back on ${live.label}');
         } catch (e) {
           log_('companion radio restore failed: $e');

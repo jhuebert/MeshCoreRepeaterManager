@@ -44,6 +44,35 @@ void main() {
     expect(app.connectionPhase, ConnectionPhase.connected);
   });
 
+  test('an unexpected drop arms passive reconnect on the link', () async {
+    // Regression (Mall Cop, BLE companion): a drop during a radio retune
+    // left the adopted link dead forever, because TCP redials itself but
+    // BLE never does and nothing armed the OS-level passive reconnect.
+    final app = AppState();
+    late FakeDeviceLink fake;
+    app.tcpLinkFactory = (_, __) => fake = _companion();
+
+    await app.connectTcp(host: '127.0.0.1', port: 5000);
+    expect(fake.passiveStarts, 0);
+
+    fake.simulateDrop();
+    for (var i = 0; i < 100 && fake.passiveStarts == 0; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    expect(fake.passiveStarts, 1);
+    expect(fake.passiveRequested, isTrue);
+    expect(app.log.any((l) => l.contains('companion link lost')), isTrue);
+
+    // The companion returns through the armed passive request, then drops
+    // again: each unexpected drop arms once.
+    await fake.simulatePassiveConnect();
+    fake.simulateDrop();
+    for (var i = 0; i < 100 && fake.passiveStarts < 2; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    expect(fake.passiveStarts, 2);
+  });
+
   test('a transport reconnect refreshes the companion facts', () async {
     final app = AppState();
     late FakeDeviceLink fake;

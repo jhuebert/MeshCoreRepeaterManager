@@ -8,6 +8,16 @@ All notable changes to MeshCoreRepeaterManager are documented here. The format f
 
 ### Fixed
 
+- **A companion link that drops during a radio retune no longer strands
+  the update.** Arming a private channel retunes the companion, and that
+  could drop the BLE link (a reboot, or a reply that timed out and tore
+  the link down). TCP redials by itself, but BLE never reconnected, so
+  every later request failed with "BLE not connected". An unexpected drop
+  now arms the OS-level passive reconnect for the same link, and the
+  radio change waits for the companion to return, verifies its preset,
+  and only then continues.
+- Arm and compare failures are now written to the update log, not only
+  shown as an on-screen error, so a copied log carries the exact failure.
 - **The transfer window settles instead of sawtoothing back to the policy
   ceiling.** After a stall the window probed gently back toward the size
   that stalled, but one clean window above that size forgot the ceiling
