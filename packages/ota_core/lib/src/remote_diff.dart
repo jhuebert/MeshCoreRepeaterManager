@@ -149,138 +149,144 @@ Future<RemoteDiffResult> computeRemoteDiff({
     await onBoundary();
   }
 
-  final node = await client.metadata();
-  queries++;
-  await boundary();
-  if (cancel()) throw const RemoteDiffException('cancelled');
-  if (node.canHash &&
-      node.size == image.length &&
-      _sameHash(node.sha256, sha256.convert(image).bytes)) {
-    progress();
-    return RemoteDiffResult(
-      ops: const [],
-      literalBytes: 0,
-      copyBytes: 0,
-      node: node,
-      queries: queries,
-      rangesHashed: 0,
-      shiftProbeBatches: 0,
-      upToDate: true,
-    );
-  }
-  if (!node.canHash) {
-    progress();
-    return RemoteDiffResult(
-      ops: [LiteralOp(image)],
-      literalBytes: image.length,
-      copyBytes: 0,
-      node: node,
-      queries: queries,
-      rangesHashed: 0,
-      shiftProbeBatches: 0,
-      upToDate: false,
-    );
-  }
-
-  final ops = <DeltaOp>[];
-
-  /// Resolve one block's hit list into a COPY or a literal.
-  void emit(int offset, int length, List<int> hits) {
-    var best = -1;
-    for (final hit in hits) {
-      if (hit < 0 || hit + length > node.size) continue;
-      if (best < 0 || (hit - offset).abs() < (best - offset).abs()) best = hit;
-    }
-    if (best >= 0) {
-      ops.add(CopyOp(best, length));
-      reused += length;
-    } else {
-      ops.add(LiteralOp(Uint8List.sublistView(image, offset, offset + length)));
-      toSend += length;
-    }
-  }
-
-  var offset = 0;
-  while (offset < image.length) {
+  try {
+    final node = await client.metadata();
+    queries++;
+    await boundary();
     if (cancel()) throw const RemoteDiffException('cancelled');
-    final remaining = image.length - offset;
-    if (remaining < blockSize) {
-      // The node only hashes aligned blocks of at least four bytes, so a
-      // shorter tail cannot be looked up: send it as-is.
-      if (remaining < 4) {
-        ops.add(LiteralOp(Uint8List.sublistView(image, offset)));
-        toSend += remaining;
+    if (node.canHash &&
+        node.size == image.length &&
+        _sameHash(node.sha256, sha256.convert(image).bytes)) {
+      progress();
+      return RemoteDiffResult(
+        ops: const [],
+        literalBytes: 0,
+        copyBytes: 0,
+        node: node,
+        queries: queries,
+        rangesHashed: 0,
+        shiftProbeBatches: 0,
+        upToDate: true,
+      );
+    }
+    if (!node.canHash) {
+      progress();
+      return RemoteDiffResult(
+        ops: [LiteralOp(image)],
+        literalBytes: image.length,
+        copyBytes: 0,
+        node: node,
+        queries: queries,
+        rangesHashed: 0,
+        shiftProbeBatches: 0,
+        upToDate: false,
+      );
+    }
+
+    final ops = <DeltaOp>[];
+
+    /// Resolve one block's hit list into a COPY or a literal.
+    void emit(int offset, int length, List<int> hits) {
+      var best = -1;
+      for (final hit in hits) {
+        if (hit < 0 || hit + length > node.size) continue;
+        if (best < 0 || (hit - offset).abs() < (best - offset).abs())
+          best = hit;
+      }
+      if (best >= 0) {
+        ops.add(CopyOp(best, length));
+        reused += length;
+      } else {
+        ops.add(
+            LiteralOp(Uint8List.sublistView(image, offset, offset + length)));
+        toSend += length;
+      }
+    }
+
+    var offset = 0;
+    while (offset < image.length) {
+      if (cancel()) throw const RemoteDiffException('cancelled');
+      final remaining = image.length - offset;
+      if (remaining < blockSize) {
+        // The node only hashes aligned blocks of at least four bytes, so a
+        // shorter tail cannot be looked up: send it as-is.
+        if (remaining < 4) {
+          ops.add(LiteralOp(Uint8List.sublistView(image, offset)));
+          toSend += remaining;
+          offset = image.length;
+          progress();
+          break;
+        }
+        // Tail block: a single query with the exact remaining length.
+        var length = remaining;
+        if (length > 4) length = (length ~/ 4) * 4;
+        final fingerprint = rolling64(image, offset, length);
+        final wantedStart = offset > searchWindow ? offset - searchWindow : 0;
+        final end = offset + length + searchWindow < node.size
+            ? offset + length + searchWindow
+            : node.size;
+        // Once the new image is longer than the running image plus the search
+        // window, the window starts past the end of the running image. The node
+        // rejects start > end; clamp it so the query just finds nothing.
+        final start = wantedStart > end ? end : wantedStart;
+        final hits = await client.find(
+            length: length,
+            start: (start ~/ 4) * 4,
+            end: (end ~/ 4) * 4,
+            fingerprints: [fingerprint]);
+        queries++;
+        await boundary();
+        emit(offset, length, hits.isEmpty ? const [] : hits.first);
+        if (length < remaining) {
+          ops.add(LiteralOp(
+              Uint8List.sublistView(image, offset + length, image.length)));
+          toSend += remaining - length;
+        }
         offset = image.length;
         progress();
         break;
       }
-      // Tail block: a single query with the exact remaining length.
-      var length = remaining;
-      if (length > 4) length = (length ~/ 4) * 4;
-      final fingerprint = rolling64(image, offset, length);
+
+      // A batch of equally sized full blocks, all hashed in one flash scan.
+      var count = remaining ~/ blockSize;
+      if (count > blockFindMaxBlocks) count = blockFindMaxBlocks;
+      final fingerprints = <int>[];
+      final offsets = <int>[];
+      for (var i = 0; i < count; i++) {
+        final at = offset + i * blockSize;
+        offsets.add(at);
+        fingerprints.add(rolling64(image, at, blockSize));
+      }
       final wantedStart = offset > searchWindow ? offset - searchWindow : 0;
-      final end = offset + length + searchWindow < node.size
-          ? offset + length + searchWindow
-          : node.size;
-      // Once the new image is longer than the running image plus the search
-      // window, the window starts past the end of the running image. The node
-      // rejects start > end; clamp it so the query just finds nothing.
+      final last = offset + count * blockSize + searchWindow;
+      final end = last < node.size ? last : node.size;
       final start = wantedStart > end ? end : wantedStart;
-      final hits = await client.find(
-          length: length,
+      final hitLists = await client.find(
+          length: blockSize,
           start: (start ~/ 4) * 4,
           end: (end ~/ 4) * 4,
-          fingerprints: [fingerprint]);
+          fingerprints: fingerprints);
       queries++;
       await boundary();
-      emit(offset, length, hits.isEmpty ? const [] : hits.first);
-      if (length < remaining) {
-        ops.add(LiteralOp(
-            Uint8List.sublistView(image, offset + length, image.length)));
-        toSend += remaining - length;
+      for (var i = 0; i < fingerprints.length; i++) {
+        emit(offsets[i], blockSize,
+            i < hitLists.length ? hitLists[i] : const []);
       }
-      offset = image.length;
+      offset += count * blockSize;
       progress();
-      break;
     }
 
-    // A batch of equally sized full blocks, all hashed in one flash scan.
-    var count = remaining ~/ blockSize;
-    if (count > blockFindMaxBlocks) count = blockFindMaxBlocks;
-    final fingerprints = <int>[];
-    final offsets = <int>[];
-    for (var i = 0; i < count; i++) {
-      final at = offset + i * blockSize;
-      offsets.add(at);
-      fingerprints.add(rolling64(image, at, blockSize));
-    }
-    final wantedStart = offset > searchWindow ? offset - searchWindow : 0;
-    final last = offset + count * blockSize + searchWindow;
-    final end = last < node.size ? last : node.size;
-    final start = wantedStart > end ? end : wantedStart;
-    final hitLists = await client.find(
-        length: blockSize,
-        start: (start ~/ 4) * 4,
-        end: (end ~/ 4) * 4,
-        fingerprints: fingerprints);
-    queries++;
-    await boundary();
-    for (var i = 0; i < fingerprints.length; i++) {
-      emit(offsets[i], blockSize, i < hitLists.length ? hitLists[i] : const []);
-    }
-    offset += count * blockSize;
-    progress();
+    return RemoteDiffResult(
+      ops: ops,
+      literalBytes: toSend,
+      copyBytes: reused,
+      node: node,
+      queries: queries,
+      rangesHashed: queries,
+      shiftProbeBatches: 0,
+      upToDate: false,
+    );
+  } finally {
+    await client.close();
   }
-
-  await client.close();
-  return RemoteDiffResult(
-    ops: ops,
-    literalBytes: toSend,
-    copyBytes: reused,
-    node: node,
-    queries: queries,
-    rangesHashed: queries,
-    shiftProbeBatches: 0,
-    upToDate: false,
-  );
 }

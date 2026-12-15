@@ -63,6 +63,19 @@ Uint8List _rangeReport(List<BlockHashRange> ranges, Uint8List running,
   return buildOp(op, body: body);
 }
 
+class _FlakySendLink extends FakeDeviceLink {
+  _FlakySendLink() : super(snr: 6.0, rssi: -70);
+
+  List<Object> failures = [];
+
+  @override
+  Future<BinaryRequestSent> sendBinaryRequest(
+      Contact contact, List<int> reqData) async {
+    if (failures.isNotEmpty) throw failures.removeAt(0);
+    return super.sendBinaryRequest(contact, reqData);
+  }
+}
+
 void main() {
   test('query frame is compact and batches four ranges', () {
     final query = buildBlockHashQuery(const [
@@ -209,6 +222,105 @@ void main() {
     expect(calls, 2);
     expect(results.results.single.ok, isTrue);
     await client.close();
+  });
+
+  test('metadata query retries a dropped reply', () async {
+    final running =
+        Uint8List.fromList(List<int>.generate(128, (i) => i & 0xFF));
+    final link = FakeDeviceLink(snr: 6.0, rssi: -70);
+    var calls = 0;
+    link.binaryRequestHandler = (contact, reqData, tag) async {
+      calls++;
+      if (calls == 1) return; // first metadata exchange is lost
+      link.simulatePush(_push(
+          tag,
+          _metaReport(running.length, const [ImageSegment(32, 64)],
+              Uint8List.fromList(sha256.convert(running).bytes))));
+    };
+    final client = BlockHashClient(
+      link: link,
+      contact: testContact,
+      timeout: const Duration(milliseconds: 100),
+      retries: 2,
+    );
+    final info = await client.metadata();
+    expect(calls, 2);
+    expect(info.size, running.length);
+    await client.close();
+  });
+
+  test('a transient device error is retried; a definite one is not', () async {
+    final running = Uint8List.fromList(List<int>.generate(64, (i) => i));
+    final link = _FlakySendLink();
+    link.binaryRequestHandler = (contact, reqData, tag) async {
+      link.simulatePush(_push(
+          tag,
+          _metaReport(running.length, const [],
+              Uint8List.fromList(sha256.convert(running).bytes))));
+    };
+    link.failures = [
+      const DeviceCommandError.timeout(message: 'lost'),
+    ];
+    final client = BlockHashClient(
+      link: link,
+      contact: testContact,
+      timeout: const Duration(milliseconds: 100),
+      retries: 2,
+    );
+    final info = await client.metadata();
+    expect(info.size, running.length);
+    await client.close();
+
+    link.failures = [
+      const DeviceCommandError.disabled(message: 'off'),
+    ];
+    final refusing = BlockHashClient(
+      link: link,
+      contact: testContact,
+      timeout: const Duration(milliseconds: 100),
+      retries: 2,
+    );
+    await expectLater(refusing.metadata(), throwsA(isA<DeviceCommandError>()));
+    await refusing.close();
+  });
+
+  test('find retries transient device errors and rethrows definite ones',
+      () async {
+    final link = _FlakySendLink();
+    final report = buildOp(otaOpBlockFindReport, body: const [1, 0]);
+    link.binaryRequestHandler = (contact, reqData, tag) async {
+      link.simulatePush(_push(tag, report));
+    };
+    link.failures = [
+      const DeviceCommandError.timeout(message: 'lost'),
+    ];
+    final client = BlockHashClient(
+      link: link,
+      contact: testContact,
+      timeout: const Duration(milliseconds: 100),
+      retries: 2,
+    );
+    expect(
+      await client
+          .find(length: 4, start: 0, end: 4, fingerprints: const [0x11]),
+      hasLength(1),
+    );
+    await client.close();
+
+    link.failures = [
+      const DeviceCommandError.disabled(message: 'off'),
+    ];
+    final refusing = BlockHashClient(
+      link: link,
+      contact: testContact,
+      timeout: const Duration(milliseconds: 100),
+      retries: 2,
+    );
+    await expectLater(
+      refusing.find(length: 4, start: 0, end: 4, fingerprints: const [0x11]),
+      throwsA(isA<DeviceCommandError>()),
+    );
+    await refusing.close();
   });
 
   test('staged hash query uses its own op but the same compact body', () {

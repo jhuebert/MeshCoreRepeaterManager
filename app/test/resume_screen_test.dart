@@ -191,7 +191,9 @@ void main() {
     final app = AppState()
       ..resumePlan = _plan()
       ..resumeCheck = ResumeCheck.ready
-      ..offlineMode = true;
+      ..offlineMode = true
+      ..connectionPhase = ConnectionPhase.connected;
+    app.selectTarget(contact('XiaoS3'));
     await tester.pumpWidget(wrap(app, const ResumeScreen()));
 
     await tester.tap(find.text('Start a different update'));
@@ -200,6 +202,28 @@ void main() {
 
     expect(app.resumePlan, isNull);
     expect(find.byType(FirmwareScreen), findsOneWidget);
+  });
+
+  testWidgets(
+      'Cancel with no connection returns to Connect instead of opening the '
+      'firmware picker', (tester) async {
+    // Regression: after an unavailable check the companion link is gone and
+    // target is null; pushing FirmwareScreen skipped Connect/Target/Sign-in
+    // and crashed Review on its target! assertion.
+    final app = AppState()
+      ..resumePlan = _plan()
+      ..resumeCheck = ResumeCheck.unavailable
+      ..resumeProblem = 'The companion link was lost.'
+      ..offlineMode = true;
+    await tester.pumpWidget(wrap(app, const ResumeScreen()));
+
+    await tester.tap(find.text('Start a different update'));
+    await tester.pump();
+    await tester.pump();
+
+    expect(app.resumePlan, isNull);
+    expect(find.byType(FirmwareScreen), findsNothing);
+    expect(find.byType(ResumeScreen), findsOneWidget);
   });
 
   testWidgets('a stale record with no plan shows a clear message',

@@ -7,6 +7,7 @@ import 'package:device_link/device_link.dart';
 import 'package:meshcore_repeater_manager/app_state.dart';
 import 'package:meshcore_repeater_manager/screens/review_screen.dart';
 import 'package:meshcore_repeater_manager/services/radio_plan.dart';
+import 'package:meshcore_repeater_manager/widgets/wizard.dart';
 import 'package:ota_core/ota_core.dart';
 
 import 'support.dart';
@@ -32,6 +33,22 @@ AppState _app({RadioMode mode = RadioMode.liveMesh}) {
     mode: mode,
     preset: mode == RadioMode.liveMesh ? null : _preset,
   );
+  app.remoteDiff = remoteDiff();
+  return app;
+}
+
+class _RunningApp extends AppState {
+  @override
+  bool get updateRunning => true;
+}
+
+AppState _appWithRunningUpdate() {
+  final app = _RunningApp();
+  app.selectTarget(Contact(
+    publicKey: Uint8List(32),
+    name: 'target repeater',
+    advType: advTypeRepeater,
+  ));
   app.remoteDiff = remoteDiff();
   return app;
 }
@@ -113,6 +130,32 @@ void reviewSummaryTests() {
     expect(find.text('Change image'), findsNothing);
     expect(find.text('What happens'), findsNothing);
     expect(find.text('SHA-256'), findsNothing);
+  });
+
+  testWidgets('a missing target shows a safe message instead of crashing',
+      (tester) async {
+    _bigView(tester);
+    final app = AppState();
+    await tester.pumpWidget(wrap(app, const ReviewScreen()));
+    await tester.pump();
+
+    expect(find.textContaining('No repeater is selected'), findsOneWidget);
+    final start = tester.widget<WizardFooter>(
+      find.byType(WizardFooter),
+    );
+    expect(start.onPressed, isNull);
+  });
+
+  testWidgets('Start is disabled while an update is already running',
+      (tester) async {
+    _bigView(tester);
+    final app = _appWithRunningUpdate();
+    await tester.pumpWidget(wrap(app, const ReviewScreen()));
+    await tester.pump();
+
+    final start = tester.widget<WizardFooter>(find.byType(WizardFooter));
+    expect(start.onPressed, isNull);
+    expect(find.textContaining('already running'), findsOneWidget);
   });
 
   testWidgets('no comparison guess is shown before the transfer',

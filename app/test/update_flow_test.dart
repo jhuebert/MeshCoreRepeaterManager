@@ -35,6 +35,37 @@ class _RebootReplyLostClient extends CompanionClient {
   }
 }
 
+/// Fails the first `ota status` CLI call as a lost reply, then delegates.
+class _ThrowFirstStatusClient extends CompanionClient {
+  _ThrowFirstStatusClient(super.link);
+
+  int statusCalls = 0;
+  bool alwaysThrow = false;
+
+  @override
+  Future<String> remoteCli(Contact target, String command,
+      {Duration timeout = const Duration(seconds: 45)}) async {
+    if (command == 'ota status' && (alwaysThrow || statusCalls++ == 0)) {
+      throw CompanionTimeoutException('status reply lost');
+    }
+    return super.remoteCli(target, command, timeout: timeout);
+  }
+}
+
+/// Requests a pause while the `ota stage` command is running.
+class _CancelOnStageClient extends CompanionClient {
+  _CancelOnStageClient(super.link, this.app);
+
+  final AppState app;
+
+  @override
+  Future<String> remoteCli(Contact target, String command,
+      {Duration timeout = const Duration(seconds: 45)}) async {
+    if (command.startsWith('ota stage')) app.requestCancel();
+    return super.remoteCli(target, command, timeout: timeout);
+  }
+}
+
 /// Drops the link on the first radio retune (as a companion rebooting
 /// during `CMD_SET_RADIO_PARAMS` would), then comes back through the
 /// passive reconnect the app arms on an unexpected drop.
@@ -911,7 +942,9 @@ class _FakeCompanion {
 /// is put on a wide preset first, so the derived pacing stays in
 /// milliseconds instead of about a second per op.
 Future<({AppState app, Directory dir, Uint8List image, LibraryEntry entry})>
-    _contactLossApp(_FakeCompanion fake) async {
+    _contactLossApp(_FakeCompanion fake,
+        {CompanionClient Function(RadioLink link, AppState app)?
+            clientFactory}) async {
   const env = 'Xiao_S3_WIO_repeater';
   await fake.link.setRadioParams(const RadioParams(
     frequencyHz: 910525000,
@@ -927,6 +960,9 @@ Future<({AppState app, Directory dir, Uint8List image, LibraryEntry entry})>
   final lib = FakeLibrary();
   app.library = lib;
   app.tcpLinkFactory = (_, __) => fake.link;
+  if (clientFactory != null) {
+    app.clientFactory = (link) => clientFactory(link, app);
+  }
   await app.connectTcp(host: 'unused', port: 0);
   final entry = lib.addImage(image, env: env, version: 'v1.18.0-r4');
   app.libraryEntries = await lib.list();
@@ -2826,6 +2862,124 @@ void main() {
     expect(fake.abortCount, 0);
     expect(h.app.log.any((l) => l.contains('companion radio restore failed')),
         isTrue);
+    await h.dir.delete(recursive: true);
+  });
+
+  test('awaitVersion accepts any version answer after a rollback', () async {
+    // Rollback has no expected version (it cannot know the previous stamp);
+    // the old empty-stamp comparison never matched and reported failure
+    // after the full two-minute timeout even when the node answered.
+    final ok = await flow.awaitVersion(
+      fake.target,
+      'hunter2',
+      '',
+      timeout: const Duration(seconds: 2),
+      interval: const Duration(milliseconds: 10),
+    );
+    expect(ok, isTrue);
+  });
+
+  test('awaitReady retries after a lost status reply', () async {
+    fake.forceReady();
+    final client = _ThrowFirstStatusClient(fake.link);
+    final retryFlow = UpdateFlow(client: client, link: fake.link);
+    final ready = await retryFlow.awaitReady(
+      fake.target,
+      timeout: const Duration(seconds: 1),
+      interval: const Duration(milliseconds: 10),
+    );
+    expect(ready.state, OtaPhase.ready);
+    expect(client.statusCalls, greaterThanOrEqualTo(2));
+  });
+
+  test('awaitReady reports a lost status reply only after the deadline',
+      () async {
+    final client = _ThrowFirstStatusClient(fake.link)..alwaysThrow = true;
+    final retryFlow = UpdateFlow(client: client, link: fake.link);
+    await expectLater(
+      retryFlow.awaitReady(
+        fake.target,
+        timeout: const Duration(milliseconds: 30),
+        interval: const Duration(milliseconds: 5),
+      ),
+      throwsA(isA<UpdateFlowException>()
+          .having((e) => e.message, 'message', contains('did not answer'))),
+    );
+  });
+
+  test('a second runUpdate is refused while one is in flight', () async {
+    final h = await _contactLossApp(fake);
+    final gate = Completer<RemoteDiffResult>();
+    h.app.comparisonFactory = (_) => gate.future;
+
+    final first = h.app.runUpdate(version: h.entry.version);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(h.app.updateRunning, isTrue);
+    await expectLater(
+      h.app.runUpdate(version: h.entry.version),
+      throwsA(isA<StateError>()),
+    );
+
+    gate.completeError(StateError('stop'));
+    await expectLater(first, throwsA(isA<StateError>()));
+    expect(h.app.updateRunning, isFalse);
+    await h.dir.delete(recursive: true);
+  });
+
+  test('a pause during staging is honored before the transfer starts',
+      () async {
+    final h = await _contactLossApp(fake,
+        clientFactory: (link, app) => _CancelOnStageClient(link, app));
+
+    await expectLater(
+      h.app.runUpdate(version: h.entry.version),
+      throwsA(isA<UpdatePausedException>()),
+    );
+
+    expect(h.app.updatePhase, UpdatePhase.idle);
+    expect(h.app.resumePlan, isNotNull);
+    expect(h.app.log.any((l) => l.contains('paused')), isTrue);
+    await h.dir.delete(recursive: true);
+  });
+
+  test('a second apply is refused while one is already running', () async {
+    final app = AppState();
+    final first = expectLater(
+        app.applyAndVerify(expectedVersion: 'v'), throwsA(isA<StateError>()));
+    final second = expectLater(
+        app.applyAndVerify(expectedVersion: 'v'), throwsA(isA<StateError>()));
+    await Future.wait([first, second]);
+    expect(app.applyRunning, isFalse);
+  });
+
+  test('rollback reports success once the node answers version', () async {
+    final h = await _contactLossApp(fake);
+    await h.app.rollback();
+    expect(h.app.rolledBack, isTrue);
+    expect(h.app.verifyMatched, isTrue);
+    expect(h.app.updatePhase, UpdatePhase.done);
+    await h.dir.delete(recursive: true);
+  });
+
+  test('a manual route override reaches the companion before comparison',
+      () async {
+    final h = await _contactLossApp(fake);
+    h.app.manualRoutePath = 'c0ff';
+    List<int>? pathAtCompare;
+    final compare = h.app.comparisonFactory;
+    h.app.comparisonFactory = (img) async {
+      final writes = fake.link.contactPathWrites;
+      if (writes.isNotEmpty) {
+        pathAtCompare = Uint8List.fromList(writes.last.path);
+      }
+      return compare!(img);
+    };
+
+    await h.app.runUpdate(version: h.entry.version);
+
+    expect(h.app.updatePhase, UpdatePhase.readyToApply);
+    expect(pathAtCompare, [0xc0, 0xff],
+        reason: 'the override must be applied before comparison queries');
     await h.dir.delete(recursive: true);
   });
 }

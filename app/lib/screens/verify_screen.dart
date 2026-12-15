@@ -99,166 +99,180 @@ class _VerifyScreenState extends State<VerifyScreen> {
     final wifiUpload = app.otaMethod == OtaMethod.wifi && !app.wifiOpsActive;
     final stagedNotApplied =
         app.applyOutcome == ApplyOutcome.stagedNotApplied && !matched;
+    final running = phase == UpdatePhase.applying ||
+        phase == UpdatePhase.verifying ||
+        app.applyRunning;
 
-    return Scaffold(
-      appBar: AppBar(title: const Text('Verify')),
-      body: ListView(
-        padding: const EdgeInsets.only(bottom: 24),
-        children: [
-          const WizardBar(step: 8, label: 'Verify'),
-          const SizedBox(height: 18),
-          if (phase == UpdatePhase.applying || phase == UpdatePhase.verifying)
-            const Column(
-              children: [
-                SizedBox(height: 8),
-                Padding(
-                  padding: EdgeInsets.all(24),
-                  child: CircularProgressIndicator(strokeWidth: 3),
-                ),
-                Text(
-                  'Node is rebooting into the new firmware…\n'
-                  'Waiting for it to answer admin CLI again. On nRF52 this can '
-                  'take a few minutes if the new image fails its boot checks.',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                      color: OtaTheme.textMuted, fontSize: 13, height: 1.5),
-                ),
-              ],
-            ),
-          if (_error != null) ErrorBanner(_error!),
-          if (app.linkDown &&
-              (phase == UpdatePhase.applying ||
-                  phase == UpdatePhase.verifying ||
-                  phase == UpdatePhase.failed)) ...[
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
+    return PopScope(
+      canPop: !running,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+              content:
+                  Text('Verification in progress. Wait for it to finish.')),
+        );
+      },
+      child: Scaffold(
+        appBar: AppBar(title: const Text('Verify')),
+        body: ListView(
+          padding: const EdgeInsets.only(bottom: 24),
+          children: [
+            const WizardBar(step: 8, label: 'Verify'),
+            const SizedBox(height: 18),
+            if (phase == UpdatePhase.applying || phase == UpdatePhase.verifying)
+              const Column(
                 children: [
-                  const Text(
-                    'The companion link dropped. Reconnect to keep checking '
-                    'the repeater.',
-                    style: TextStyle(color: OtaTheme.warn, fontSize: 12),
+                  SizedBox(height: 8),
+                  Padding(
+                    padding: EdgeInsets.all(24),
+                    child: CircularProgressIndicator(strokeWidth: 3),
                   ),
-                  const SizedBox(height: 8),
-                  FilledButton.icon(
-                    onPressed: _reconnecting ? null : _reconnectCompanion,
-                    icon: _reconnecting
-                        ? const SizedBox(
-                            width: 18,
-                            height: 18,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              color: Color(0xFF1A1203),
-                            ),
-                          )
-                        : const Icon(reconnectIcon),
-                    label: Text(_reconnecting
-                        ? 'Reconnecting…'
-                        : 'Reconnect companion'),
+                  Text(
+                    'Node is rebooting into the new firmware…\n'
+                    'Waiting for it to answer admin CLI again. On nRF52 this can '
+                    'take a few minutes if the new image fails its boot checks.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                        color: OtaTheme.textMuted, fontSize: 13, height: 1.5),
                   ),
                 ],
               ),
-            ),
-          ],
-          if (phase == UpdatePhase.done || phase == UpdatePhase.failed) ...[
-            Center(
-              child: Icon(
-                app.rolledBack
-                    ? Icons.undo
-                    : matched
-                        ? Icons.check_circle
-                        : Icons.warning_amber_rounded,
-                size: 84,
-                color: app.rolledBack
-                    ? OtaTheme.warn
-                    : matched
-                        ? OtaTheme.ok
-                        : OtaTheme.warn,
-              ),
-            ),
-            const SizedBox(height: 12),
-            Center(
-              child: Text(
-                app.rolledBack
-                    ? 'Rolled back to the previous firmware'
-                    : matched
-                        ? (partial ? 'Firmware updated' : 'Update verified')
-                        : stagedNotApplied
-                            ? 'Update not committed'
-                            : 'New firmware did not come up',
-                style:
-                    const TextStyle(fontSize: 20, fontWeight: FontWeight.w800),
-              ),
-            ),
-            const SizedBox(height: 6),
-            Center(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 32),
-                child: Text(
-                  app.rolledBack
-                      ? 'The repeater rebooted into the firmware it ran before '
-                          'this update. Nothing was re-flashed.'
-                      : matched
-                          ? (partial
-                              ? 'The repeater came back on the new version. '
-                                  'This firmware cannot report an image hash, '
-                                  'so this is a version match only.'
-                              : 'The repeater came back on the new firmware. Its '
-                                  'image matches the one that was sent. The update is '
-                                  'complete.')
-                          : stagedNotApplied
-                              ? 'The repeater is still holding the verified image '
-                                  'in its spare slot. The apply command did not get '
-                                  'through. Nothing needs to be sent again.'
-                              : 'The node is not running the expected image. Either it '
-                                  'switched itself back to the previous firmware (the '
-                                  'safe outcome), or the new image is broken. Check the '
-                                  'node. You can roll back below.',
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(
-                      color: OtaTheme.textMuted, fontSize: 12, height: 1.5),
+            if (_error != null) ErrorBanner(_error!),
+            if (app.linkDown &&
+                (phase == UpdatePhase.applying ||
+                    phase == UpdatePhase.verifying ||
+                    phase == UpdatePhase.failed)) ...[
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const Text(
+                      'The companion link dropped. Reconnect to keep checking '
+                      'the repeater.',
+                      style: TextStyle(color: OtaTheme.warn, fontSize: 12),
+                    ),
+                    const SizedBox(height: 8),
+                    FilledButton.icon(
+                      onPressed: _reconnecting ? null : _reconnectCompanion,
+                      icon: _reconnecting
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Color(0xFF1A1203),
+                              ),
+                            )
+                          : const Icon(reconnectIcon),
+                      label: Text(_reconnecting
+                          ? 'Reconnecting…'
+                          : 'Reconnect companion'),
+                    ),
+                  ],
                 ),
               ),
-            ),
-          ],
-          if (stagedNotApplied && phase == UpdatePhase.failed) ...[
+            ],
+            if (phase == UpdatePhase.done || phase == UpdatePhase.failed) ...[
+              Center(
+                child: Icon(
+                  app.rolledBack
+                      ? Icons.undo
+                      : matched
+                          ? Icons.check_circle
+                          : Icons.warning_amber_rounded,
+                  size: 84,
+                  color: app.rolledBack
+                      ? OtaTheme.warn
+                      : matched
+                          ? OtaTheme.ok
+                          : OtaTheme.warn,
+                ),
+              ),
+              const SizedBox(height: 12),
+              Center(
+                child: Text(
+                  app.rolledBack
+                      ? 'Rolled back to the previous firmware'
+                      : matched
+                          ? (partial ? 'Firmware updated' : 'Update verified')
+                          : stagedNotApplied
+                              ? 'Update not committed'
+                              : 'New firmware did not come up',
+                  style: const TextStyle(
+                      fontSize: 20, fontWeight: FontWeight.w800),
+                ),
+              ),
+              const SizedBox(height: 6),
+              Center(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 32),
+                  child: Text(
+                    app.rolledBack
+                        ? 'The repeater rebooted into the firmware it ran before '
+                            'this update. Nothing was re-flashed.'
+                        : matched
+                            ? (partial
+                                ? 'The repeater came back on the new version. '
+                                    'This firmware cannot report an image hash, '
+                                    'so this is a version match only.'
+                                : 'The repeater came back on the new firmware. Its '
+                                    'image matches the one that was sent. The update is '
+                                    'complete.')
+                            : stagedNotApplied
+                                ? 'The repeater is still holding the verified image '
+                                    'in its spare slot. The apply command did not get '
+                                    'through. Nothing needs to be sent again.'
+                                : 'The node is not running the expected image. Either it '
+                                    'switched itself back to the previous firmware (the '
+                                    'safe outcome), or the new image is broken. Check the '
+                                    'node. You can roll back below.',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                        color: OtaTheme.textMuted, fontSize: 12, height: 1.5),
+                  ),
+                ),
+              ),
+            ],
+            if (stagedNotApplied && phase == UpdatePhase.failed) ...[
+              const SizedBox(height: 10),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                child: FilledButton.icon(
+                  onPressed: _retryApply,
+                  icon: const Icon(playIcon),
+                  label: const Text('Try again'),
+                ),
+              ),
+            ],
             const SizedBox(height: 10),
+            if (!wifiUpload)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                child: OutlinedButton.icon(
+                  // A rollback while apply/verify is still deciding would race the
+                  // in-flight reboot: the outcome is not known yet.
+                  onPressed: phase == UpdatePhase.applying ||
+                          phase == UpdatePhase.verifying
+                      ? null
+                      : () => _rollback(app),
+                  icon: const Icon(backIcon),
+                  label: const Text('Roll back'),
+                ),
+              ),
+            const SizedBox(height: 6),
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 12),
               child: FilledButton.icon(
-                onPressed: _retryApply,
-                icon: const Icon(playIcon),
-                label: const Text('Try again'),
+                onPressed: () =>
+                    Navigator.of(context).popUntil((route) => route.isFirst),
+                icon: const Icon(nextIcon),
+                label: const Text('Done'),
               ),
             ),
           ],
-          const SizedBox(height: 10),
-          if (!wifiUpload)
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              child: OutlinedButton.icon(
-                // A rollback while apply/verify is still deciding would race the
-                // in-flight reboot: the outcome is not known yet.
-                onPressed: phase == UpdatePhase.applying ||
-                        phase == UpdatePhase.verifying
-                    ? null
-                    : () => _rollback(app),
-                icon: const Icon(backIcon),
-                label: const Text('Roll back'),
-              ),
-            ),
-          const SizedBox(height: 6),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            child: FilledButton.icon(
-              onPressed: () =>
-                  Navigator.of(context).popUntil((route) => route.isFirst),
-              icon: const Icon(nextIcon),
-              label: const Text('Done'),
-            ),
-          ),
-        ],
+        ),
       ),
     );
   }

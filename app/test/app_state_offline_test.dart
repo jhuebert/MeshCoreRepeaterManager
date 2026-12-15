@@ -6,6 +6,7 @@ import 'package:ota_core/ota_core.dart';
 
 import 'package:meshcore_repeater_manager/app_state.dart';
 import 'package:meshcore_repeater_manager/services/firmware_library.dart';
+import 'package:meshcore_repeater_manager/services/github_source.dart';
 import 'package:meshcore_repeater_manager/services/radio_plan.dart';
 
 import 'support.dart';
@@ -115,6 +116,44 @@ void main() {
       release('v1.1.0-rc5', images: [asset(_board, 'v1.1.0-rc5')]),
     );
     expect(saved, 0);
+    expect(app.releaseDownloadProblem, contains('Offline'));
+  });
+
+  test('a release download reports why nothing was saved', () async {
+    final app = AppState();
+    // Busy with another release.
+    app.downloadingReleaseTag = 'other';
+    expect(
+      await app.downloadReleaseToLibrary(
+          release('v1.1.0-rc5', images: [asset(_board, 'v1.1.0-rc5')])),
+      0,
+    );
+    expect(app.releaseDownloadProblem, contains('still downloading'));
+    app.downloadingReleaseTag = null;
+
+    // No images in the release.
+    expect(
+      await app.downloadReleaseToLibrary(release('empty', images: const [])),
+      0,
+    );
+    expect(app.releaseDownloadProblem, contains('no images'));
+
+    // A failed asset fetch reports a failure instead of "already saved".
+    final lib = FakeLibrary();
+    app.library = lib;
+    app.libraryEntries = await lib.list();
+    app.sourceFactory = () => GitHubSource(
+          fetchJson: (_) async => const [],
+          fetchBytes: (_) async => throw StateError('network down'),
+          cacheFile: null,
+        );
+    expect(
+      await app.downloadReleaseToLibrary(
+          release('v1.1.0-rc5', images: [asset(_board, 'v1.1.0-rc5')])),
+      0,
+    );
+    expect(app.releaseDownloadProblem, contains('Saving v1.1.0-rc5 failed'));
+    expect(app.downloadingReleaseTag, isNull);
   });
 
   test('offline versions group by version and note completeness', () async {
