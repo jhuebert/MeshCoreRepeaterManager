@@ -627,11 +627,40 @@ class UpdateFlow {
             expectedShaPrefix: expectedPrefix,
             expectedSize: expectedSize,
           );
-          if (verdict != ApplyOutcome.unknown) return verdict;
-          // Old firmware may not parse `ota status`; a version match is a
-          // weaker but still explicit answer.
-          final v = (await client.remoteCli(target, 'version')).trim();
-          if (v.contains(expectedVersion)) return ApplyOutcome.verified;
+          if (verdict == ApplyOutcome.verified) return verdict;
+          if (verdict != ApplyOutcome.unknown) {
+            // A single non-verified verdict can be a stale reply: a status
+            // answer generated before the reboot (still `ready`, or still
+            // the old image idle) that arrived late and was consumed by
+            // this poll. Acting on it is how the recovery retry re-applies
+            // a node that already booted the new image (and reports a
+            // successful update as a failure) or gives up on a staged image
+            // that is fine. Confirm with a fresh read; only two agreeing
+            // verdicts settle the outcome. A hash match needs no
+            // confirmation: a stale reply cannot carry the new image's
+            // hash unless the node really booted it.
+            final confirmed = classifyApplyOutcome(
+              await status(target),
+              expectedShaPrefix: expectedPrefix,
+              expectedSize: expectedSize,
+            );
+            if (confirmed == ApplyOutcome.verified) return confirmed;
+            if (confirmed == verdict) return verdict;
+            // The two status reads disagree: one was stale or the node
+            // changed state between them. Neither verdict is safe to act on,
+            // and the node clearly speaks `ota status`, so do not fall
+            // through to the weaker version fallback. Poll again.
+          } else {
+            // Old firmware may not parse `ota status`; a version match is a
+            // weaker but still explicit answer. Compare whole tokens, as
+            // awaitVersion does, so an old `v1.18.0-r4` cannot satisfy
+            // `v1.18.0`, and never match the empty version stamp.
+            final v = (await client.remoteCli(target, 'version')).trim();
+            final token = v.split(RegExp(r'\s+')).first;
+            if (expectedVersion.isNotEmpty && token == expectedVersion) {
+              return ApplyOutcome.verified;
+            }
+          }
         }
       } catch (_) {
         // Still booting — keep polling.

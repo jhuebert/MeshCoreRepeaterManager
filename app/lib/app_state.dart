@@ -544,6 +544,10 @@ class AppState extends ChangeNotifier {
   bool _applyRunning = false;
   bool get applyRunning => _applyRunning;
 
+  /// How often an observer download polls the repeater. Tests shorten it.
+  @visibleForTesting
+  Duration onlineFetchPollInterval = const Duration(seconds: 5);
+
   /// Whether the node answered with the newly sent image's hash (the only
   /// proof an update worked — see AGENTS.md).
   bool verifyMatched = false;
@@ -803,6 +807,7 @@ class AppState extends ChangeNotifier {
     } catch (_) {
       companionPathHashMode = null;
     }
+    await _drainQueuedMessages();
     await _refreshContacts();
     connectionPhase = ConnectionPhase.connected;
     notifyListeners();
@@ -816,6 +821,26 @@ class AppState extends ChangeNotifier {
       spreadingFactor: info.radioParams.spreadingFactor,
       codingRate: info.radioParams.codingRate,
     );
+  }
+
+  /// Drain messages queued on the companion while no client was syncing.
+  /// A virtual companion on a busy mesh can hold dozens of stale messages;
+  /// left in place they bury the first CLI replies behind them and late
+  /// replies can be consumed by later exchanges. Best effort and time
+  /// bounded: a companion that does not answer syncs must not block the
+  /// connection, and an exchange must never be robbed of its reply.
+  Future<void> _drainQueuedMessages() async {
+    final client = _client;
+    if (client == null || client.busy) return;
+    try {
+      final drained = await client.drainMessages(
+        perMessageTimeout: const Duration(milliseconds: 500),
+        timeout: const Duration(seconds: 5),
+      );
+      if (drained > 0) {
+        log_('discarded $drained queued companion message(s)');
+      }
+    } catch (_) {}
   }
 
   /// A transport-level drop silently redialed the companion. Refresh the
@@ -845,7 +870,14 @@ class AppState extends ChangeNotifier {
     final midTransfer = updatePhase == UpdatePhase.staging ||
         updatePhase == UpdatePhase.transferring ||
         updatePhase == UpdatePhase.verifying;
-    if (!midTransfer) await _refreshContacts();
+    final activeFlow = updatePhase == UpdatePhase.probing ||
+        updatePhase == UpdatePhase.comparing ||
+        updatePhase == UpdatePhase.applying ||
+        midTransfer;
+    if (!midTransfer) {
+      if (!activeFlow) await _drainQueuedMessages();
+      await _refreshContacts();
+    }
     if (identical(_link, link)) notifyListeners();
   }
 
@@ -2189,6 +2221,20 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Sleep for [duration] in short slices so a stop tap lands promptly
+  /// instead of waiting out the poll interval.
+  Future<void> _waitUnlessCancelled(Duration duration) async {
+    final end = DateTime.now().add(duration);
+    while (!cancelRequested) {
+      final remaining = end.difference(DateTime.now());
+      if (remaining <= Duration.zero) return;
+      final step = remaining < const Duration(milliseconds: 100)
+          ? remaining
+          : const Duration(milliseconds: 100);
+      await Future<void>.delayed(step);
+    }
+  }
+
   /// Upload the selected image through the repeater's built-in update page.
   /// The WiFi path was chosen on the Radio step, so `start ota` is the first
   /// command sent here and is never used for detection.
@@ -2614,25 +2660,49 @@ class AppState extends ChangeNotifier {
       updatePhase = UpdatePhase.transferring;
       notifyListeners();
 
+      // Poll `ota net` every few seconds: the download runs over the
+      // repeater's WiFi, and LoRa exchanges with it are pure overhead
+      // (every poll is an encrypted round trip across the mesh, and a busy
+      // node answers them slowly while it is writing flash). One command
+      // per cycle also removes a whole class of reply cross-talk: a
+      // timed-out poll's late reply can no longer be consumed as the answer
+      // to a different command. `net=ready` implies the staged image passed
+      // verification; `awaitReady` below confirms it with `ota status`.
+      // If `ota net` yields nothing twice in a row (lost replies or an
+      // older CLI), alternate in an `ota status` cycle so readiness/errors
+      // are still noticed; still one command per cycle.
+      var nullNetPolls = 0;
+      var statusPollNext = false;
       while (DateTime.now().isBefore(deadline) && !cancelRequested) {
-        final net = await flow.netStatus(t);
-        if (net != null) {
-          onlineNetStatus = net;
-          notifyListeners();
-          if (net.phase == WifiNetPhase.error) {
-            final status = await flow.status(t);
-            final detail =
-                status == null ? 'error ${net.err}' : otaErrLabel(status.err);
-            throw UpdateFlowException('the download failed: $detail');
+        if (statusPollNext) {
+          statusPollNext = false;
+          final status = await flow.status(t);
+          if (cancelRequested) break;
+          if (status?.state == OtaPhase.error) {
+            throw UpdateFlowException(
+                'the download failed: ${otaErrLabel(status!.err)}');
+          }
+          if (status?.state == OtaPhase.ready) break;
+        } else {
+          final net = await flow.netStatus(t);
+          if (cancelRequested) break;
+          if (net != null) {
+            nullNetPolls = 0;
+            onlineNetStatus = net;
+            notifyListeners();
+            if (net.phase == WifiNetPhase.error) {
+              final status = await flow.status(t);
+              final detail =
+                  status == null ? 'error ${net.err}' : otaErrLabel(status.err);
+              throw UpdateFlowException('the download failed: $detail');
+            }
+            if (net.phase == WifiNetPhase.ready) break;
+          } else if (++nullNetPolls >= 2) {
+            nullNetPolls = 0;
+            statusPollNext = true;
           }
         }
-        final status = await flow.status(t);
-        if (status?.state == OtaPhase.error) {
-          throw UpdateFlowException(
-              'the download failed: ${otaErrLabel(status!.err)}');
-        }
-        if (status?.state == OtaPhase.ready) break;
-        await Future<void>.delayed(const Duration(seconds: 2));
+        await _waitUnlessCancelled(onlineFetchPollInterval);
       }
       if (cancelRequested) {
         await flow.abortQuietly(t);

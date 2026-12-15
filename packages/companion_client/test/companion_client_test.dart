@@ -329,6 +329,203 @@ void main() {
       expect(await cliFuture, 'running=x state=ready');
     });
 
+    test('a reply buried behind many queued messages is still found', () async {
+      // Regression: the pump used to stop after 8 syncs per MSG_WAITING
+      // push. A companion that accumulated a backlog while disconnected
+      // (66 messages were observed on a MeshChameleon virtual companion)
+      // then left the reply queued with nothing to restart the pump, so
+      // the call timed out and the late reply poisoned the next exchange.
+      final target = _repeater();
+      final stranger = _stranger();
+      Uint8List strangerFrame(String text, int ts) {
+        final w = BufferWriter();
+        w.writeByte(respCodeContactMsgRecvV3);
+        w.writeByte(0);
+        w.writeByte(0);
+        w.writeByte(0);
+        w.writeBytes(stranger.publicKey.sublist(0, 6));
+        w.writeByte(0xFF);
+        w.writeByte(0);
+        w.writeUInt32Le(ts);
+        w.writeBytes(utf8.encode(text));
+        w.writeByte(0);
+        return w.toBytes();
+      }
+
+      Uint8List cliReplyFrame(Contact from, String text) {
+        final w = BufferWriter();
+        w.writeByte(respCodeContactMsgRecvV3);
+        w.writeByte(0);
+        w.writeByte(0);
+        w.writeByte(0);
+        w.writeBytes(from.publicKey.sublist(0, 6));
+        w.writeByte(0);
+        w.writeByte(txtTypeCliData);
+        w.writeUInt32Le(100);
+        w.writeBytes(utf8.encode(text));
+        w.writeByte(0);
+        return w.toBytes();
+      }
+
+      final queued = <Uint8List>[
+        for (var i = 0; i < 20; i++) strangerFrame('queued $i', 50 + i),
+        cliReplyFrame(target, 'running=x state=ready'),
+      ];
+      link.frameHandler = (frame) {
+        if (frame[0] != cmdSyncNextMessage) return;
+        if (queued.isNotEmpty) {
+          link.simulatePush(queued.removeAt(0));
+        } else {
+          link.simulatePush(Uint8List.fromList([respCodeNoMoreMessages]));
+        }
+      };
+      final cliFuture = client.remoteCli(target, 'ota status');
+      await _pump();
+      // One push for the whole backlog: the reply sits 20 messages deep.
+      link.simulatePush(Uint8List.fromList([pushCodeMsgWaiting]));
+      expect(await cliFuture, 'running=x state=ready');
+      expect(queued, isEmpty);
+    });
+
+    test('a reply behind channel data and a large backlog is still found',
+        () async {
+      // Channel data frames are queued by stock firmware too; the sync
+      // response filter must accept them or a single one swallows the
+      // reply and leaves the rest of the queue buried. There is also no
+      // fixed message cap: a backlog larger than any guessed constant must
+      // still reach the reply.
+      final target = _repeater();
+      final stranger = _stranger();
+      Uint8List strangerFrame(String text, int ts) {
+        final w = BufferWriter();
+        w.writeByte(respCodeContactMsgRecvV3);
+        w.writeByte(0);
+        w.writeByte(0);
+        w.writeByte(0);
+        w.writeBytes(stranger.publicKey.sublist(0, 6));
+        w.writeByte(0xFF);
+        w.writeByte(0);
+        w.writeUInt32Le(ts);
+        w.writeBytes(utf8.encode(text));
+        w.writeByte(0);
+        return w.toBytes();
+      }
+
+      Uint8List cliReplyFrame(String text) {
+        final w = BufferWriter();
+        w.writeByte(respCodeContactMsgRecvV3);
+        w.writeByte(0);
+        w.writeByte(0);
+        w.writeByte(0);
+        w.writeBytes(target.publicKey.sublist(0, 6));
+        w.writeByte(0);
+        w.writeByte(txtTypeCliData);
+        w.writeUInt32Le(100);
+        w.writeBytes(utf8.encode(text));
+        w.writeByte(0);
+        return w.toBytes();
+      }
+
+      final queued = <Uint8List>[
+        for (var i = 0; i < 260; i++) strangerFrame('queued $i', 50 + i),
+        Uint8List.fromList([respCodeChannelDataRecv, 1, 2, 3]),
+        cliReplyFrame('running=x state=ready'),
+      ];
+      link.frameHandler = (frame) {
+        if (frame[0] != cmdSyncNextMessage) return;
+        if (queued.isNotEmpty) {
+          link.simulatePush(queued.removeAt(0));
+        } else {
+          link.simulatePush(Uint8List.fromList([respCodeNoMoreMessages]));
+        }
+      };
+      final cliFuture = client.remoteCli(target, 'ota status',
+          timeout: const Duration(milliseconds: 500));
+      await _pump();
+      link.simulatePush(Uint8List.fromList([pushCodeMsgWaiting]));
+      expect(await cliFuture, 'running=x state=ready');
+      expect(queued, isEmpty);
+    });
+
+    test('a MSG_WAITING push during a pump wakes it for a second pass',
+        () async {
+      final target = _repeater();
+      var syncCalls = 0;
+      link.frameHandler = (frame) {
+        if (frame[0] == cmdSyncNextMessage) syncCalls++;
+      };
+      expect(client.busy, isFalse);
+      final cliFuture = client.remoteCli(target, 'ota status');
+      await _pump();
+      expect(client.busy, isTrue);
+      link.simulatePush(Uint8List.fromList([pushCodeMsgWaiting]));
+      await _pump();
+      expect(syncCalls, 1);
+      expect(client.busy, isTrue);
+
+      // A second push arrives while the first sync is still awaiting its
+      // response: remember the wake-up instead of dropping it.
+      link.simulatePush(Uint8List.fromList([pushCodeMsgWaiting]));
+      await _pump();
+      link.simulatePush(Uint8List.fromList([respCodeNoMoreMessages]));
+      await _pump();
+      await _pump();
+      expect(syncCalls, 2);
+
+      final w = BufferWriter();
+      w.writeByte(respCodeContactMsgRecvV3);
+      w.writeByte(0);
+      w.writeByte(0);
+      w.writeByte(0);
+      w.writeBytes(target.publicKey.sublist(0, 6));
+      w.writeByte(0);
+      w.writeByte(txtTypeCliData);
+      w.writeUInt32Le(100);
+      w.writeBytes(utf8.encode('woke'));
+      w.writeByte(0);
+      link.simulatePush(w.toBytes());
+      expect(await cliFuture, 'woke');
+      expect(client.busy, isFalse);
+    });
+
+    test('a timed-out CLI call releases the pump for the next call', () async {
+      // A timed-out exchange used to leave _syncInFlight true while its
+      // sync request waited out a 10 s timeout. The next CLI call's
+      // MSG_WAITING was coalesced into that dead pump and timed out too.
+      final target = _repeater();
+      var syncCalls = 0;
+      link.frameHandler = (frame) {
+        if (frame[0] != cmdSyncNextMessage) return;
+        syncCalls++;
+        if (syncCalls == 1) return; // first sync never gets an answer
+        final w = BufferWriter();
+        w.writeByte(respCodeContactMsgRecvV3);
+        w.writeByte(0);
+        w.writeByte(0);
+        w.writeByte(0);
+        w.writeBytes(target.publicKey.sublist(0, 6));
+        w.writeByte(0);
+        w.writeByte(txtTypeCliData);
+        w.writeUInt32Le(100);
+        w.writeBytes(utf8.encode('fresh'));
+        w.writeByte(0);
+        link.simulatePush(w.toBytes());
+      };
+
+      final first = client.remoteCli(target, 'one',
+          timeout: const Duration(milliseconds: 50));
+      await _pump();
+      link.simulatePush(Uint8List.fromList([pushCodeMsgWaiting]));
+      await expectLater(first, throwsA(isA<CompanionTimeoutException>()));
+
+      final second =
+          client.remoteCli(target, 'two', timeout: const Duration(seconds: 2));
+      await _pump();
+      link.simulatePush(Uint8List.fromList([pushCodeMsgWaiting]));
+      expect(await second, 'fresh');
+      expect(syncCalls, 2);
+    });
+
     test('a device error fails the CLI call fast', () {
       final target = _repeater();
       expect(
@@ -407,6 +604,75 @@ void main() {
         link.simulatePush(Uint8List.fromList([respCodeNoMoreMessages]));
       };
       expect(await client.drainMessages(), 0);
+    });
+
+    test('drains past channel data frames and reports contact messages',
+        () async {
+      // Regression: a queued channel-data frame was dequeued by the
+      // companion but ignored by the sync listener, so the drain timed out
+      // on the next sync and left the rest of the queue (including stale
+      // CLI replies) behind.
+      final target = _repeater();
+      UnexpectedMessage? unexpected;
+      client = CompanionClient(link, onUnexpectedMessage: (m) {
+        unexpected = m;
+      });
+      var queued = <Uint8List>[
+        Uint8List.fromList([respCodeChannelDataRecv, 1, 2, 3]),
+        cliMessageFrame(target, 'stale'),
+      ];
+      link.frameHandler = (frame) {
+        if (frame[0] != cmdSyncNextMessage) return;
+        if (queued.isNotEmpty) {
+          link.simulatePush(queued.removeAt(0));
+        } else {
+          link.simulatePush(Uint8List.fromList([respCodeNoMoreMessages]));
+        }
+      };
+      expect(
+        await client.drainMessages(
+            perMessageTimeout: const Duration(milliseconds: 100)),
+        2,
+      );
+      expect(queued, isEmpty);
+      expect(unexpected?.text, 'stale');
+    });
+
+    test('a silent sync times out and ends the drain', () async {
+      link.frameHandler = (frame) {};
+      expect(
+        await client.drainMessages(
+          perMessageTimeout: const Duration(milliseconds: 30),
+          timeout: const Duration(milliseconds: 100),
+        ),
+        0,
+      );
+    });
+
+    test('drain is bounded by wall-clock timeout, not a message cap', () async {
+      // A companion that answers syncs until the budget expires must not
+      // hold up the connect, and a long backlog must not stop short while
+      // the budget remains.
+      var queued = 0;
+      link.frameHandler = (frame) {
+        if (frame[0] != cmdSyncNextMessage) return;
+        if (queued > 0) {
+          queued--;
+          link.simulatePush(Uint8List.fromList([respCodeChannelMsgRecvV3, 0]));
+        } else {
+          link.simulatePush(Uint8List.fromList([respCodeNoMoreMessages]));
+        }
+      };
+      expect(await client.drainMessages(), 0);
+
+      queued = 1 << 30;
+      final sw = Stopwatch()..start();
+      final drained = await client.drainMessages(
+        timeout: const Duration(milliseconds: 100),
+      );
+      sw.stop();
+      expect(drained, greaterThan(0));
+      expect(sw.elapsedMilliseconds, lessThan(1000));
     });
 
     test('remoteCli answers a fresh reply after a drain', () async {
