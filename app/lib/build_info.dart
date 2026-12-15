@@ -10,7 +10,7 @@ abstract final class BuildInfo {
   /// App version name without the build number, e.g. `1.5.2`.
   static const version = String.fromEnvironment(
     'MESHCORE_REPEATER_MANAGER_VERSION',
-    defaultValue: '1.5.2',
+    defaultValue: '1.5.3',
   );
 
   /// Short git commit the build was made from, empty when unknown.

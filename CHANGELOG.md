@@ -6,6 +6,27 @@ All notable changes to MeshCoreRepeaterManager are documented here. The format f
 
 ## [Unreleased]
 
+## [1.5.3] - 2026-12-15
+
+## MeshCoreRepeaterManager 1.5.3
+
+Patch release: an update paused by a dropped companion link now resumes coherently. The repeater can be found again if it stayed on its temporary channel, resumed transfers keep the node's own duty-cycle pacing, and the progress total shows the size of the update actually being sent. The app version is also visible on the Connect step and at the top of every update log, so a pasted log names the exact build that ran it.
+
+### Added
+
+- **The app version is visible for support reports.** The Connect step now shows the app version at the bottom of the screen, and every update's log starts with the app version and build commit when there is one, so a pasted log identifies the exact build that ran it.
+
+### Fixed
+
+- **A repeater left on its temporary channel can be reached again on resume.** When a transfer paused because the companion link dropped, the app tried to send the repeater back to its live channel once, into the dead link, and never mentioned it: the repeater stayed on the temporary channel until its window expired and looked broken. The restore now waits for the companion to return before asking, and logs plainly when the repeater did not acknowledge switching back. Checking a saved update first tunes the companion to the saved temporary preset when the repeater does not answer on the live channel (and back to the live preset when the repeater has already reverted), and when neither answers it says the repeater may still be on the temporary channel and names the time it switches back. Arming a temporary channel likewise retries on that channel when the repeater does not answer on live.
+- **Resumed transfers keep the node's duty-cycle pacing.** The node's duty cycle was only read at sign-in and kept in memory, so after a reconnect or an app restart a resumed transfer paced by the companion's duty alone (for example 50% where the node allows 10%), with wider windows and stalls to match. It is now saved with the update record, restored on resume, and re-read when the session does not have it.
+- **A resumed transfer shows the size of the update being sent.** The progress total fell back to the full image size on resume, so a delta showed hundreds of KB remaining at a high percentage. It now totals the saved op stream, the same basis as the bytes already sent.
+
+### Install and compatibility
+
+- Signed APKs install in place over 1.5.2. Check `SHA256SUMS.txt` after downloading.
+- No new repeater firmware is required. The companion stays stock. Desktop bundles (Linux, macOS and Windows) are unsigned: confirm the first launch past SmartScreen/Gatekeeper.
+
 ### Added
 
 - **The app version is visible for support reports.** The Connect step now shows `MeshCoreRepeaterManager <version>` at the bottom of the screen, and every update's log starts with the app version and build commit when there is one, so a pasted log names the exact build that ran it.
