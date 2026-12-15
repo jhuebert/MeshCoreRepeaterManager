@@ -89,9 +89,12 @@ Future<AppState> _appWithFlow(Map<String, String> replies) async {
   app.tcpLinkFactory = (_, __) {
     final link = FakeDeviceLink();
     link.frameHandler = (frame) {
-      if (frame.isNotEmpty && frame[0] == cmdGetContacts) {
+      if (frame.isEmpty) return;
+      if (frame[0] == cmdGetContacts) {
         link.simulatePush(
             Uint8List.fromList([respCodeEndOfContacts, 0, 0, 0, 0]));
+      } else if (frame[0] == cmdSyncNextMessage) {
+        link.simulatePush(Uint8List.fromList([respCodeNoMoreMessages]));
       }
     };
     return link;
@@ -626,7 +629,8 @@ void main() {
       'ota fetch ver': 'OK - online version set ver=$version',
       'ota fetch sha': 'OK - online sha set sha=$sha',
       'ota fetch start': 'OK - online fetch armed ver=$version',
-      'ota net': 'net=ready ver=$version sha=$sha got=16 size=16 err=0',
+      'ota net':
+          'net=ready ver=$version sha=${sha.substring(0, 8)} got=16 size=16 err=0',
       'ota apply': 'OK - applied, rebooting',
     });
     app.nodeInfo = nodeInfo(
@@ -673,7 +677,8 @@ void main() {
       'ota fetch ver': 'OK - online version set ver=$version',
       'ota fetch sha': 'OK - online sha set sha=$sha',
       'ota fetch start': 'OK - online fetch armed ver=$version',
-      'ota net': 'net=ready ver=$version sha=$sha got=16 size=16 err=0',
+      'ota net':
+          'net=ready ver=$version sha=${sha.substring(0, 8)} got=16 size=16 err=0',
     });
     first.nodeInfo = nodeInfo(
         targetId: targetIdForEnvironment(env),
@@ -755,15 +760,18 @@ void main() {
       'ota fetch ver': 'OK - online version set ver=$version',
       'ota fetch sha': 'OK - online sha set sha=$sha',
       'ota fetch start': 'OK - online fetch armed ver=$version',
-      'ota net': 'net=ready ver=$version sha=$sha got=16 size=16 err=0',
+      'ota net':
+          'net=ready ver=$version sha=${sha.substring(0, 8)} got=16 size=16 err=0',
     });
     app.nodeInfo = nodeInfo(
         targetId: targetIdForEnvironment(env),
         features: otaFeatDelta | otaFeatApply | otaFeatOnlineFetch);
     await _selectImage(app, env, version, github: true);
     app.setOtaMethod(OtaMethod.onlineFetch);
-    // The ready poll in awaitReady is the third ota status read.
-    (app.client as _ScriptedClient).throwOnStatusCall = 3;
+    // The ready poll in awaitReady is the second ota status read (the
+    // first is the existing-staging check; the download loop polls only
+    // `ota net` now).
+    (app.client as _ScriptedClient).throwOnStatusCall = 2;
 
     await expectLater(
       app.runUpdate(version: version),
@@ -789,7 +797,8 @@ void main() {
       'ota fetch ver': 'OK - online version set ver=$version',
       'ota fetch sha': 'OK - online sha set sha=$sha',
       'ota fetch start': 'OK - online fetch armed ver=$version',
-      'ota net': 'net=asset ver=$version sha=$sha got=0 size=16 err=0',
+      'ota net':
+          'net=asset ver=$version sha=${sha.substring(0, 8)} got=0 size=16 err=0',
     });
     app.nodeInfo = nodeInfo(
         targetId: targetIdForEnvironment(env),
@@ -810,6 +819,74 @@ void main() {
     expect(client.commands, contains('ota abort'));
     expect(app.resumePlan, isNull);
     expect(await app.resumeStore!.load(), isNull);
+  });
+
+  test('an online download falls back to status when ota net is unavailable',
+      () async {
+    const env = 'xiao_s3_wio_repeater_observer';
+    const version = 'v1.18.0-r4';
+    final app = await _appWithFlow({
+      'ota status':
+          'running=v1.18.0 sha=2979666babcfc001 state=idle size=0 off=0 err=0',
+      'ota status:ready': 'true',
+      'ota status:readyLine':
+          'running=$version sha=2979666babcfc001 state=ready size=16 off=16 err=0',
+      'ota fetch ver': 'OK - online version set ver=$version',
+      'ota fetch sha': 'OK - online sha set sha=12345678',
+      'ota fetch start': 'OK - online fetch armed ver=$version',
+      'ota net': '__timeout__',
+    });
+    app.onlineFetchPollInterval = const Duration(milliseconds: 5);
+    app.nodeInfo = nodeInfo(
+        targetId: targetIdForEnvironment(env),
+        features: otaFeatDelta | otaFeatApply | otaFeatOnlineFetch);
+    await _selectImage(app, env, version, github: true);
+    app.setOtaMethod(OtaMethod.onlineFetch);
+
+    await app.runUpdate(version: version);
+
+    expect(app.updatePhase, UpdatePhase.readyToApply);
+    final client = app.client as _ScriptedClient;
+    expect(client.commands.where((c) => c == 'ota net'), isNotEmpty);
+    expect(client.statusCalls, greaterThanOrEqualTo(3));
+  });
+
+  test('stopping an online download during the poll wait aborts promptly',
+      () async {
+    const env = 'xiao_s3_wio_repeater_observer';
+    const version = 'v1.18.0-r4';
+    final app = await _appWithFlow({
+      'ota status':
+          'running=v1.18.0 sha=2979666babcfc001 state=idle size=0 off=0 err=0',
+      'ota fetch ver': 'OK - online version set ver=$version',
+      'ota fetch sha': 'OK - online sha set sha=12345678',
+      'ota fetch start': 'OK - online fetch armed ver=$version',
+      'ota net': 'net=asset ver=$version sha=12345678 got=0 size=16 err=0',
+    });
+    app.nodeInfo = nodeInfo(
+        targetId: targetIdForEnvironment(env),
+        features: otaFeatDelta | otaFeatApply | otaFeatOnlineFetch);
+    await _selectImage(app, env, version, github: true);
+    app.setOtaMethod(OtaMethod.onlineFetch);
+    Timer? cancel;
+    (app.client as _ScriptedClient).onCommand = (command) {
+      if (command == 'ota net') {
+        cancel ??= Timer(const Duration(milliseconds: 30), app.requestCancel);
+      }
+    };
+
+    final sw = Stopwatch()..start();
+    await expectLater(
+      app.runUpdate(version: version),
+      throwsA(isA<UpdateFlowException>()
+          .having((e) => e.message, 'message', contains('was stopped'))),
+    );
+    sw.stop();
+    cancel?.cancel();
+
+    expect(sw.elapsedMilliseconds, lessThan(1000));
+    expect((app.client as _ScriptedClient).commands, contains('ota abort'));
+    expect(app.resumePlan, isNull);
   });
 
   test('a fresh sign-in finds a verified staged image ready to apply',
@@ -1004,7 +1081,8 @@ void main() {
       'ota fetch ver': 'OK - online version set ver=$version',
       'ota fetch sha': 'OK - online sha set sha=$sha',
       'ota fetch start': 'OK - online fetch armed ver=$version',
-      'ota net': 'net=ready ver=$version sha=$sha got=16 size=16 err=0',
+      'ota net':
+          'net=ready ver=$version sha=${sha.substring(0, 8)} got=16 size=16 err=0',
     });
     app.nodeInfo = nodeInfo(
         targetId: targetIdForEnvironment(env),
@@ -1036,7 +1114,8 @@ void main() {
       'ota fetch ver': 'OK - online version set ver=$version',
       'ota fetch sha': 'OK - online sha set sha=$sha',
       'ota fetch start': 'OK - online fetch armed ver=$version',
-      'ota net': 'net=ready ver=$version sha=$sha got=16 size=16 err=0',
+      'ota net':
+          'net=ready ver=$version sha=${sha.substring(0, 8)} got=16 size=16 err=0',
     });
     app.nodeInfo = nodeInfo(
         targetId: targetIdForEnvironment(env),
@@ -1071,7 +1150,8 @@ void main() {
       'ota fetch ver': 'OK - online version set ver=$version',
       'ota fetch sha': 'OK - online sha set sha=$sha',
       'ota fetch start': 'OK - online fetch armed ver=$version',
-      'ota net': 'net=ready ver=$version sha=$sha got=16 size=16 err=0',
+      'ota net':
+          'net=ready ver=$version sha=${sha.substring(0, 8)} got=16 size=16 err=0',
     });
     app.nodeInfo = nodeInfo(
         targetId: targetIdForEnvironment(env),
@@ -1142,7 +1222,7 @@ void main() {
       'ota fetch ver': 'OK - online version set ver=$version',
       'ota fetch sha': 'OK - online sha set sha=12345678',
       'ota fetch start': 'OK - online fetch armed ver=$version',
-      'ota net': 'net=asset ver=$version sha=12345678 got=0 size=0 err=0',
+      'ota net': 'net=error ver=$version sha=12345678 got=0 size=0 err=14',
     });
     app.nodeInfo = nodeInfo(
         targetId: targetIdForEnvironment(env),

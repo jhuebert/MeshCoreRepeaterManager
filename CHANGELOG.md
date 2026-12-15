@@ -6,6 +6,25 @@ All notable changes to MeshCoreRepeaterManager are documented here. The format f
 
 ## [Unreleased]
 
+### Fixed
+
+- **Updates through a companion with a queued message backlog no longer
+  stall or misreport.** A companion that queued messages while no client
+  was syncing (66 were found queued on a MeshChameleon virtual companion)
+  buried CLI replies behind them: the sync pump stopped after a handful of
+  messages and left the reply queued, so calls timed out and late replies
+  were consumed by later exchanges. The pump now reads through any queued
+  backlog (including channel-data frames) until the reply arrives or the
+  queue empties, a timed-out CLI call releases the pump immediately, and
+  connecting or an automatic reconnect drains the stale queue within a
+  bounded time. An observer download polls only `ota net` every 5 seconds
+  (falling back to `ota status` if `ota net` is unavailable) instead of
+  two commands every 2 seconds, and stopping during the wait lands
+  promptly. The post-reboot verdict is confirmed with a second status
+  read before any retry, so one stale pre-reboot reply can no longer make
+  a successful update report as failed or a rolled-back node look
+  verified.
+
 ## [1.5.1] - 2026-12-14
 
 later

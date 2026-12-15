@@ -30,6 +30,10 @@ void main() {
         if (frame[0] == cmdGetContacts) {
           link.simulatePush(
               Uint8List.fromList([respCodeEndOfContacts, 0, 0, 0, 0]));
+        } else if (frame[0] == cmdSyncNextMessage) {
+          // A real companion answers every sync with a message or NoMore;
+          // connecting drains the pre-session queue first.
+          link.simulatePush(Uint8List.fromList([respCodeNoMoreMessages]));
         }
       };
       return link;
