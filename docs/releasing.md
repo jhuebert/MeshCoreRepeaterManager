@@ -64,7 +64,8 @@ Actions → **Release** → Run workflow from `main`:
   commit, tag, push, or publish. Use this for the first run of a new pipeline.
 
 The workflow: reserves the build number → bumps `app/pubspec.yaml` +
-`CHANGELOG.md` on a `release/vX.Y.Z` branch → runs the full check suite →
+`CHANGELOG.md` (and the version fallback in `app/lib/build_info.dart`) on a
+`release/vX.Y.Z` branch → runs the full check suite →
 builds universal + per-ABI release APKs → re-signs all four with the app
 signing key → verifies signatures, zip alignment, and version codes →
 fast-forwards `main`, tags `vX.Y.Z` → creates the GitHub Release with the

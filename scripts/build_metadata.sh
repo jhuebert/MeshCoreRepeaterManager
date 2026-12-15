@@ -4,7 +4,8 @@
 # Sourced by the wrapper scripts. Sets `metadata_args` for Flutter's
 # --dart-define flags. Environment overrides keep CI and reproducible builds
 # deterministic:
-#   MESHCORE_REPEATER_MANAGER_GIT_COMMIT, MESHCORE_REPEATER_MANAGER_GIT_DIRTY, MESHCORE_REPEATER_MANAGER_BUILD_TIME
+#   MESHCORE_REPEATER_MANAGER_VERSION, MESHCORE_REPEATER_MANAGER_GIT_COMMIT,
+#   MESHCORE_REPEATER_MANAGER_GIT_DIRTY, MESHCORE_REPEATER_MANAGER_BUILD_TIME
 # SOURCE_DATE_EPOCH is honoured for the build timestamp when set.
 set -euo pipefail
 
@@ -39,11 +40,19 @@ if [[ -z "$build_time" ]]; then
   fi
 fi
 
+version="${MESHCORE_REPEATER_MANAGER_VERSION:-}"
+if [[ -z "$version" ]]; then
+  # The version name from app/pubspec.yaml, without its `+build` suffix.
+  version="$(sed -n 's/^version:[[:space:]]*\([0-9][0-9.]*\).*/\1/p' \
+    "${_repo_root}/app/pubspec.yaml" | head -n 1)"
+fi
+
 metadata_args=(
+  "--dart-define=MESHCORE_REPEATER_MANAGER_VERSION=${version}"
   "--dart-define=MESHCORE_REPEATER_MANAGER_GIT_COMMIT=${commit}"
   "--dart-define=MESHCORE_REPEATER_MANAGER_GIT_DIRTY=${dirty}"
   "--dart-define=MESHCORE_REPEATER_MANAGER_BUILD_TIME=${build_time}"
 )
 
-printf 'Build metadata: commit=%s dirty=%s built=%s\n' \
-  "${commit:-unknown}" "$dirty" "$build_time" >&2
+printf 'Build metadata: version=%s commit=%s dirty=%s built=%s\n' \
+  "${version:-unknown}" "${commit:-unknown}" "$dirty" "$build_time" >&2
