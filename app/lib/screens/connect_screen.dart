@@ -6,6 +6,7 @@ import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:provider/provider.dart';
 
 import '../app_state.dart';
+import '../build_info.dart';
 import '../services/ble_device_link.dart';
 import '../theme.dart';
 import '../widgets/common.dart';
@@ -253,6 +254,14 @@ class _ConnectScreenState extends State<ConnectScreen> {
                   );
                 },
               ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 20, 16, 0),
+            child: Text(
+              BuildInfo.label,
+              textAlign: TextAlign.center,
+              style: const TextStyle(color: OtaTheme.textMuted, fontSize: 11),
             ),
           ),
         ],

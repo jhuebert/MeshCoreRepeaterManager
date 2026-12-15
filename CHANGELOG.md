@@ -6,6 +6,10 @@ All notable changes to MeshCoreRepeaterManager are documented here. The format f
 
 ## [Unreleased]
 
+### Added
+
+- **The app version is visible for support reports.** The Connect step now shows `MeshCoreRepeaterManager <version>` at the bottom of the screen, and every update's log starts with the app version and build commit when there is one, so a pasted log names the exact build that ran it.
+
 ## [1.5.2] - 2026-12-15
 
 ## MeshCoreRepeaterManager 1.5.2

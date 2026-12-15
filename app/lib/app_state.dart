@@ -12,6 +12,7 @@ import 'package:ota_core/ota_core.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:wifi_ota_core/wifi_ota_core.dart';
 
+import 'build_info.dart';
 import 'services/ble_device_link.dart';
 import 'services/firmware_library.dart';
 import 'services/github_source.dart';
@@ -2812,6 +2813,9 @@ class AppState extends ChangeNotifier {
       throw StateError('an update is already running');
     }
     _updateRunning = true;
+    // Name this build at the top of every run, beside the channel facts
+    // logged below, so a pasted log identifies the app version (#53).
+    log_(BuildInfo.logLabel);
     notifyListeners();
     try {
       await _runUpdate(version: version, resume: resume);

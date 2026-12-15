@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mesh_protocol/mesh_protocol.dart';
 
 import 'package:meshcore_repeater_manager/app_state.dart';
+import 'package:meshcore_repeater_manager/build_info.dart';
 import 'package:meshcore_repeater_manager/screens/connect_screen.dart';
 
 import 'support.dart';
@@ -166,6 +167,17 @@ void main() {
     await tester.tap(find.textContaining('Continue'));
     await tester.pumpAndSettle();
     expect(find.text('Pick a repeater'), findsOneWidget);
+  });
+
+  testWidgets('the app version is shown at the foot of the Connect step',
+      (tester) async {
+    _bigView(tester);
+    final app = AppState();
+
+    await tester.pumpWidget(wrap(app, const ConnectScreen()));
+    await tester.pump();
+
+    expect(find.text(BuildInfo.label), findsOneWidget);
   });
 
   testWidgets(
