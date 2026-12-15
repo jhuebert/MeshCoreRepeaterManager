@@ -6,6 +6,31 @@ All notable changes to MeshCoreRepeaterManager are documented here. The format f
 
 ## [Unreleased]
 
+## [1.5.2] - 2026-12-15
+
+## MeshCoreRepeaterManager 1.5.2
+
+Reliability release: companion message queues can no longer bury command replies, a dropped BLE companion link is recovered in place without losing your place in the wizard, transfers settle below a stalled window instead of sawtoothing, and a sweep of recovery-path fixes (rollback reporting, back-navigation guards, pause handling, WiFi cleanup, download feedback).
+
+### Fixed
+
+- **Companion message backlogs no longer stall updates or scramble replies.** A companion that queued messages while no client was syncing could bury CLI replies behind them, so calls timed out and late replies were consumed by later commands. The sync pump now reads through any queued backlog (including channel-data frames), a timed-out call releases the pump immediately, and connecting or reconnecting drains the stale queue within a bounded time. Observer downloads poll less often (`ota net` every 5 seconds, falling back to `ota status`), and the post-reboot verdict is confirmed with a second status read before any retry, so one stale reply can no longer make a successful update report as failed.
+- **A dropped companion link is recovered in place.** If the BLE link drops around a radio retune, the app arms the OS-level passive reconnect, waits for the companion to return, and verifies its preset before continuing. After a failed update, "Reconnect companion" on the Transfer, Verify and Connect screens reconnects and retries with your target, firmware selection and radio plan intact, instead of only offering Back and Disconnect. The old link is released before its replacement connects, so a BLE reconnect cannot tear down its own fresh connection.
+- **Transfers settle below a stalled window.** After a stall, the window no longer sprints back to the policy size in consecutive clean windows only to stall there again; growth above the fast recovery zone stays gentle, and the ceiling relaxes after twelve clean windows above it.
+- **Roll back reports success when the repeater answers.** The post-rollback check compared against an empty expected version and always reported failure after two minutes.
+- **Back navigation is blocked during an active transfer or apply** (with a short notice), Start is disabled while an update runs, and a second concurrent update cannot be started.
+- **Starting a different update from recovery with no connection returns to Connect** instead of stranding the wizard with no repeater selected.
+- **Pause tapped during staging is honored**, and a manual direct-path override is now applied before comparison, ping and staging rather than only at transfer time.
+- **Switching from Live mesh to a private channel seeds a preset clear of the live band**, instead of leaving the live frequency in the fields.
+- **Lost status replies after a completed transfer are retried** instead of failing the update; WiFi verification polling retries transient failures and honors Pause, and a failed WiFi preflight releases the joined hotspot binding so online lookups work without restarting the app.
+- **Startup cleanup leaves user imports alone**: the retired-name check now matches only actual `filter-v*` / `-filter-<hash>` GitHub releases, so a custom image with "filter" in its name is kept.
+- **Saving a firmware version reports offline/busy/failure truthfully** (instead of "already saved"), shows progress on the downloading row, and blocks concurrent saves. Block-hash lookups retry lost replies and always close their subscription.
+
+### Install and compatibility
+
+- Signed APKs install in place over 1.5.1. Check `SHA256SUMS.txt` after downloading.
+- No new repeater firmware is required. The companion stays stock. Desktop bundles (Linux, macOS and Windows) are unsigned: confirm the first launch past SmartScreen/Gatekeeper.
+
 ### Fixed
 
 - **Roll back now reports success when the repeater answers.** The
