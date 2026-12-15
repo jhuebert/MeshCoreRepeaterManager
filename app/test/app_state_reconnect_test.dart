@@ -21,6 +21,41 @@ FakeDeviceLink _companion() {
 }
 
 void main() {
+  test('connect drains messages queued before the session', () async {
+    // Regression: a companion that queued messages while no client was
+    // syncing (a MeshChameleon virtual companion held 66) buried the first
+    // CLI replies behind them. Adopting a link must drain the backlog
+    // before the first exchange, or replies pair with the wrong commands.
+    final app = AppState();
+    var syncFrames = 0;
+    var queued = 3;
+    app.tcpLinkFactory = (_, __) {
+      final link = FakeDeviceLink();
+      link.frameHandler = (frame) {
+        if (frame.isEmpty) return;
+        if (frame[0] == cmdGetContacts) {
+          link.simulatePush(
+              Uint8List.fromList([respCodeEndOfContacts, 0, 0, 0, 0]));
+        } else if (frame[0] == cmdSyncNextMessage) {
+          syncFrames++;
+          if (queued > 0) {
+            queued--;
+            link.simulatePush(
+                Uint8List.fromList([respCodeChannelMsgRecvV3, 0]));
+          } else {
+            link.simulatePush(Uint8List.fromList([respCodeNoMoreMessages]));
+          }
+        }
+      };
+      return link;
+    };
+
+    await app.connectTcp(host: '127.0.0.1', port: 5000);
+
+    expect(syncFrames, 4); // 3 queued messages + the terminating NoMore
+    expect(app.connectionPhase, ConnectionPhase.connected);
+  });
+
   test('reconnect disconnects the superseded link', () async {
     final app = AppState();
     final created = <FakeDeviceLink>[];

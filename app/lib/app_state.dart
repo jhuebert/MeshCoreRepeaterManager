@@ -783,6 +783,23 @@ class AppState extends ChangeNotifier {
     } catch (_) {
       companionPathHashMode = null;
     }
+    // Discard whatever the companion queued while no client was syncing.
+    // A virtual companion on a busy mesh can hold dozens of stale messages;
+    // left in place they bury the first CLI replies behind them (the sync
+    // pump only advances on new MSG_WAITING pushes) and late replies are
+    // then consumed by later exchanges. Draining here keeps the session's
+    // first command/reply pairing honest. Best effort: a companion that
+    // does not answer syncs must not block the connection.
+    try {
+      final drained = await _client!.drainMessages(
+        maxMessages: 512,
+        perMessageTimeout: const Duration(milliseconds: 500),
+      );
+      if (drained > 0) {
+        log_('discarded $drained stale companion message(s) '
+            'queued before this session');
+      }
+    } catch (_) {}
     await _refreshContacts();
     connectionPhase = ConnectionPhase.connected;
     notifyListeners();
@@ -2553,6 +2570,14 @@ class AppState extends ChangeNotifier {
       updatePhase = UpdatePhase.transferring;
       notifyListeners();
 
+      // Poll only `ota net`, and only every few seconds. The download runs
+      // over the repeater's WiFi; LoRa exchanges with it are pure overhead
+      // (every poll is an encrypted round trip across the mesh, and a busy
+      // node answers them slowly while it is writing flash). One command
+      // per cycle also removes a whole class of reply cross-talk: a
+      // timed-out poll's late reply can no longer be consumed as the answer
+      // to a different command. `net=ready` implies the staged image passed
+      // verification; `awaitReady` below confirms it with `ota status`.
       while (DateTime.now().isBefore(deadline) && !cancelRequested) {
         final net = await flow.netStatus(t);
         if (net != null) {
@@ -2564,14 +2589,9 @@ class AppState extends ChangeNotifier {
                 status == null ? 'error ${net.err}' : otaErrLabel(status.err);
             throw UpdateFlowException('the download failed: $detail');
           }
+          if (net.phase == WifiNetPhase.ready) break;
         }
-        final status = await flow.status(t);
-        if (status?.state == OtaPhase.error) {
-          throw UpdateFlowException(
-              'the download failed: ${otaErrLabel(status!.err)}');
-        }
-        if (status?.state == OtaPhase.ready) break;
-        await Future<void>.delayed(const Duration(seconds: 2));
+        await Future<void>.delayed(const Duration(seconds: 5));
       }
       if (cancelRequested) {
         await flow.abortQuietly(t);

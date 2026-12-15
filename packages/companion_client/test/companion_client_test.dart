@@ -329,6 +329,64 @@ void main() {
       expect(await cliFuture, 'running=x state=ready');
     });
 
+    test('a reply buried behind many queued messages is still found', () async {
+      // Regression: the pump used to stop after 8 syncs per MSG_WAITING
+      // push. A companion that accumulated a backlog while disconnected
+      // (66 messages were observed on a MeshChameleon virtual companion)
+      // then left the reply queued with nothing to restart the pump, so
+      // the call timed out and the late reply poisoned the next exchange.
+      final target = _repeater();
+      final stranger = _stranger();
+      Uint8List strangerFrame(String text, int ts) {
+        final w = BufferWriter();
+        w.writeByte(respCodeContactMsgRecvV3);
+        w.writeByte(0);
+        w.writeByte(0);
+        w.writeByte(0);
+        w.writeBytes(stranger.publicKey.sublist(0, 6));
+        w.writeByte(0xFF);
+        w.writeByte(0);
+        w.writeUInt32Le(ts);
+        w.writeBytes(utf8.encode(text));
+        w.writeByte(0);
+        return w.toBytes();
+      }
+
+      Uint8List cliReplyFrame(Contact from, String text) {
+        final w = BufferWriter();
+        w.writeByte(respCodeContactMsgRecvV3);
+        w.writeByte(0);
+        w.writeByte(0);
+        w.writeByte(0);
+        w.writeBytes(from.publicKey.sublist(0, 6));
+        w.writeByte(0);
+        w.writeByte(txtTypeCliData);
+        w.writeUInt32Le(100);
+        w.writeBytes(utf8.encode(text));
+        w.writeByte(0);
+        return w.toBytes();
+      }
+
+      final queued = <Uint8List>[
+        for (var i = 0; i < 20; i++) strangerFrame('queued $i', 50 + i),
+        cliReplyFrame(target, 'running=x state=ready'),
+      ];
+      link.frameHandler = (frame) {
+        if (frame[0] != cmdSyncNextMessage) return;
+        if (queued.isNotEmpty) {
+          link.simulatePush(queued.removeAt(0));
+        } else {
+          link.simulatePush(Uint8List.fromList([respCodeNoMoreMessages]));
+        }
+      };
+      final cliFuture = client.remoteCli(target, 'ota status');
+      await _pump();
+      // One push for the whole backlog: the reply sits 20 messages deep.
+      link.simulatePush(Uint8List.fromList([pushCodeMsgWaiting]));
+      expect(await cliFuture, 'running=x state=ready');
+      expect(queued, isEmpty);
+    });
+
     test('a device error fails the CLI call fast', () {
       final target = _repeater();
       expect(

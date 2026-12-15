@@ -626,7 +626,8 @@ void main() {
       'ota fetch ver': 'OK - online version set ver=$version',
       'ota fetch sha': 'OK - online sha set sha=$sha',
       'ota fetch start': 'OK - online fetch armed ver=$version',
-      'ota net': 'net=ready ver=$version sha=$sha got=16 size=16 err=0',
+      'ota net':
+          'net=ready ver=$version sha=${sha.substring(0, 8)} got=16 size=16 err=0',
       'ota apply': 'OK - applied, rebooting',
     });
     app.nodeInfo = nodeInfo(
@@ -673,7 +674,8 @@ void main() {
       'ota fetch ver': 'OK - online version set ver=$version',
       'ota fetch sha': 'OK - online sha set sha=$sha',
       'ota fetch start': 'OK - online fetch armed ver=$version',
-      'ota net': 'net=ready ver=$version sha=$sha got=16 size=16 err=0',
+      'ota net':
+          'net=ready ver=$version sha=${sha.substring(0, 8)} got=16 size=16 err=0',
     });
     first.nodeInfo = nodeInfo(
         targetId: targetIdForEnvironment(env),
@@ -755,15 +757,18 @@ void main() {
       'ota fetch ver': 'OK - online version set ver=$version',
       'ota fetch sha': 'OK - online sha set sha=$sha',
       'ota fetch start': 'OK - online fetch armed ver=$version',
-      'ota net': 'net=ready ver=$version sha=$sha got=16 size=16 err=0',
+      'ota net':
+          'net=ready ver=$version sha=${sha.substring(0, 8)} got=16 size=16 err=0',
     });
     app.nodeInfo = nodeInfo(
         targetId: targetIdForEnvironment(env),
         features: otaFeatDelta | otaFeatApply | otaFeatOnlineFetch);
     await _selectImage(app, env, version, github: true);
     app.setOtaMethod(OtaMethod.onlineFetch);
-    // The ready poll in awaitReady is the third ota status read.
-    (app.client as _ScriptedClient).throwOnStatusCall = 3;
+    // The ready poll in awaitReady is the second ota status read (the
+    // first is the existing-staging check; the download loop polls only
+    // `ota net` now).
+    (app.client as _ScriptedClient).throwOnStatusCall = 2;
 
     await expectLater(
       app.runUpdate(version: version),
@@ -789,7 +794,8 @@ void main() {
       'ota fetch ver': 'OK - online version set ver=$version',
       'ota fetch sha': 'OK - online sha set sha=$sha',
       'ota fetch start': 'OK - online fetch armed ver=$version',
-      'ota net': 'net=asset ver=$version sha=$sha got=0 size=16 err=0',
+      'ota net':
+          'net=asset ver=$version sha=${sha.substring(0, 8)} got=0 size=16 err=0',
     });
     app.nodeInfo = nodeInfo(
         targetId: targetIdForEnvironment(env),
@@ -1004,7 +1010,8 @@ void main() {
       'ota fetch ver': 'OK - online version set ver=$version',
       'ota fetch sha': 'OK - online sha set sha=$sha',
       'ota fetch start': 'OK - online fetch armed ver=$version',
-      'ota net': 'net=ready ver=$version sha=$sha got=16 size=16 err=0',
+      'ota net':
+          'net=ready ver=$version sha=${sha.substring(0, 8)} got=16 size=16 err=0',
     });
     app.nodeInfo = nodeInfo(
         targetId: targetIdForEnvironment(env),
@@ -1036,7 +1043,8 @@ void main() {
       'ota fetch ver': 'OK - online version set ver=$version',
       'ota fetch sha': 'OK - online sha set sha=$sha',
       'ota fetch start': 'OK - online fetch armed ver=$version',
-      'ota net': 'net=ready ver=$version sha=$sha got=16 size=16 err=0',
+      'ota net':
+          'net=ready ver=$version sha=${sha.substring(0, 8)} got=16 size=16 err=0',
     });
     app.nodeInfo = nodeInfo(
         targetId: targetIdForEnvironment(env),
@@ -1071,7 +1079,8 @@ void main() {
       'ota fetch ver': 'OK - online version set ver=$version',
       'ota fetch sha': 'OK - online sha set sha=$sha',
       'ota fetch start': 'OK - online fetch armed ver=$version',
-      'ota net': 'net=ready ver=$version sha=$sha got=16 size=16 err=0',
+      'ota net':
+          'net=ready ver=$version sha=${sha.substring(0, 8)} got=16 size=16 err=0',
     });
     app.nodeInfo = nodeInfo(
         targetId: targetIdForEnvironment(env),
@@ -1142,7 +1151,7 @@ void main() {
       'ota fetch ver': 'OK - online version set ver=$version',
       'ota fetch sha': 'OK - online sha set sha=12345678',
       'ota fetch start': 'OK - online fetch armed ver=$version',
-      'ota net': 'net=asset ver=$version sha=12345678 got=0 size=0 err=0',
+      'ota net': 'net=error ver=$version sha=12345678 got=0 size=0 err=14',
     });
     app.nodeInfo = nodeInfo(
         targetId: targetIdForEnvironment(env),

@@ -270,8 +270,14 @@ class CompanionClient {
     _syncInFlight = true;
     try {
       // One sync call dequeues one message. Drain until the queue empties or
-      // the reply lands.
-      for (int attempt = 0; attempt < 8 && !reply.isCompleted; attempt++) {
+      // the reply lands. The cap must stay well above a companion's offline
+      // backlog (a MeshChameleon virtual companion accumulated 66 queued
+      // messages while no client was syncing): stopping after a handful
+      // leaves the reply queued with no further MSG_WAITING push to restart
+      // the pump, so the call hangs until it times out and the late reply is
+      // then consumed by the next exchange. 256 bounds the work a single
+      // push can trigger on a busy mesh.
+      for (int attempt = 0; attempt < 256 && !reply.isCompleted; attempt++) {
         final response = await _syncNext();
         if (response.isEmpty || response[0] == respCodeNoMoreMessages) return;
         final message = parseContactMessage(response);

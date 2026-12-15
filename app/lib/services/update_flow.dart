@@ -608,7 +608,25 @@ class UpdateFlow {
             expectedShaPrefix: expectedPrefix,
             expectedSize: expectedSize,
           );
-          if (verdict != ApplyOutcome.unknown) return verdict;
+          if (verdict == ApplyOutcome.verified) return verdict;
+          if (verdict != ApplyOutcome.unknown) {
+            // A single non-verified verdict can be a stale reply: a status
+            // answer generated before the reboot (still `ready`, or still
+            // the old image idle) that arrived late and was consumed by
+            // this poll. Acting on it is how the recovery retry re-applies
+            // a node that already booted the new image (and reports a
+            // successful update as a failure) or gives up on a staged image
+            // that is fine. Confirm with a fresh read; only two agreeing
+            // verdicts settle the outcome. A hash match needs no
+            // confirmation: a stale reply cannot carry the new image's
+            // hash unless the node really booted it.
+            final confirmed = classifyApplyOutcome(
+              await status(target),
+              expectedShaPrefix: expectedPrefix,
+              expectedSize: expectedSize,
+            );
+            if (confirmed == verdict) return verdict;
+          }
           // Old firmware may not parse `ota status`; a version match is a
           // weaker but still explicit answer.
           final v = (await client.remoteCli(target, 'version')).trim();

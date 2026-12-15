@@ -112,6 +112,10 @@ class _FakeCompanion {
   /// times, then answer normally.
   int garbageStatusReads = 0;
 
+  /// Test seam: canned `ota status` replies served before the real state,
+  /// modelling a stale reply generated before a reboot arriving late.
+  final List<String> statusReplyQueue = [];
+
   /// Test seam: make the `ota status` CLI throw (link failure), ignoring
   /// [garbageStatusReads].
   bool statusCommandThrows = false;
@@ -381,6 +385,7 @@ class _FakeCompanion {
 
   String _cliReply(String command) {
     if (command == 'ota status') {
+      if (statusReplyQueue.isNotEmpty) return statusReplyQueue.removeAt(0);
       if (garbageStatusReads > 0) {
         garbageStatusReads--;
         return 'Err - unknown command';
@@ -940,6 +945,32 @@ void main() {
         await flow.awaitApplyOutcome(fake.target, 'password', 'v',
             expectedImageSha256: expected, expectedSize: size),
         ApplyOutcome.verified);
+  });
+
+  test('awaitApplyOutcome does not act on a single stale ready reply',
+      () async {
+    // Regression: a status reply generated before the apply reboot (state
+    // ready, old running hash) can arrive late and be consumed by the
+    // post-reboot poll. Acting on that one reply made the recovery retry
+    // re-apply a node that had already booted the new image, and reported
+    // the update as failed. The verdict must be confirmed by a fresh read.
+    const size = 100;
+    final image = _FakeCompanion._pattern(0x88, size);
+    final expected = Uint8List.fromList(sha256.convert(image).bytes);
+    final oldRunning = Uint8List.fromList(List<int>.filled(size, 7));
+    fake.setRunningForTest(oldRunning);
+    final oldSha16 = sha256
+        .convert(oldRunning)
+        .bytes
+        .sublist(0, 8)
+        .map((b) => b.toRadixString(16).padLeft(2, '0'))
+        .join();
+    fake.statusReplyQueue.add(
+        'running=v1.17.0 sha=$oldSha16 state=ready size=$size off=$size err=0');
+    expect(
+        await flow.awaitApplyOutcome(fake.target, 'password', 'v9.9.9-nope',
+            expectedImageSha256: expected, expectedSize: size),
+        ApplyOutcome.rolledBack);
   });
 
   test('probe logs in and parses ota status', () async {
