@@ -544,6 +544,22 @@ class OtaTransfer {
   /// recovery zone (3/4 of [_stallCeiling]).
   int _probeCleans = 0;
 
+  /// Consecutive clean windows completed above the current [_stallCeiling].
+  /// Sustained success means the link has genuinely recovered, so the
+  /// ceiling is eventually relaxed instead of pinning growth for the whole
+  /// run (a single stall early at a small window must not slow every later
+  /// update forever).
+  int _cleanAboveCeiling = 0;
+
+  /// Clean windows above the ceiling before it is relaxed.
+  static const int _ceilingRelaxCleans = 12;
+
+  /// True once a ceiling has been relaxed after sustained clean windows.
+  /// Growth stays slightly paced (two clean windows per step) rather than
+  /// sprinting back to one per window, so a genuinely improved link recovers
+  /// without forgetting the anti-sawtooth lesson entirely.
+  bool _ceilingRelaxed = false;
+
   /// Spacing floor for decay: the policy spacing, raised by stalls
   /// (see [_shrinkWindow]) until the window proves itself above the
   /// stall ceiling.
@@ -971,6 +987,8 @@ class OtaTransfer {
       // _growAfterCleanWindow instead of re-stalling at full speed.
       _stallCeiling = before;
       _probeCleans = 0;
+      _cleanAboveCeiling = 0;
+      _ceilingRelaxed = false;
     }
     // Halve a large window; step down by one from a small one, where
     // halving would throw away most of a rate that is already minimal
@@ -1009,6 +1027,19 @@ class OtaTransfer {
       _decaySpacing();
       return;
     }
+    if (_stallCeiling != null && _effectiveWindowSize > _stallCeiling!) {
+      // Every clean window carried above the ceiling counts toward relaxing
+      // it. The ceiling survives a lucky window or two (the anti-sprint
+      // rule), but sustained success for a dozen windows means the link has
+      // recovered: drop it and let growth resume at the normal rate.
+      if (++_cleanAboveCeiling >= _ceilingRelaxCleans) {
+        _stallCeiling = null;
+        _probeCleans = 0;
+        _cleanAboveCeiling = 0;
+        _ceilingRelaxed = true;
+        onLog?.call('transfer ceiling relaxed after sustained clean windows');
+      }
+    }
     if (_effectiveWindowSize >= windowSize) {
       _decaySpacing();
       return;
@@ -1019,14 +1050,23 @@ class OtaTransfer {
       final cap = fastCap < 1 ? 1 : fastCap;
       if (_effectiveWindowSize >= cap && ++_probeCleans < 3) return;
       _probeCleans = 0;
+    } else if (_ceilingRelaxed) {
+      if (++_probeCleans < 2) return;
+      _probeCleans = 0;
     }
     _decaySpacing();
     final before = _effectiveWindowSize;
     _effectiveWindowSize = before + 1;
     if (ceiling != null && _effectiveWindowSize > ceiling) {
-      // The link just carried a window larger than the one that
-      // stalled: forget the ceiling and the sticky spacing floor.
-      _stallCeiling = null;
+      // The link just carried a window larger than the one that stalled,
+      // so the sticky spacing floor has done its job. The ceiling itself
+      // stays until sustained clean windows above it prove the link has
+      // recovered: one clean window above it (easy on a link with scattered
+      // random loss, where a larger window gets lucky) is weak evidence,
+      // and forgetting it sent the window sprinting back to the policy
+      // ceiling to stall there all over again. Growth above the fast
+      // recovery zone stays one step per three clean windows; the next
+      // stall re-records the ceiling.
       _spacingFloor = opSpacing;
     }
     onLog?.call('transfer window $before -> $_effectiveWindowSize '

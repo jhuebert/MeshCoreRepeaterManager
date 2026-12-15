@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ota_core/ota_core.dart' show ApplyOutcome;
@@ -12,6 +14,22 @@ class _VerifyingApp extends AppState {
   @override
   Future<void> applyAndVerify({required String expectedVersion}) async {
     // Keep the phase under test stable: no flow is wired to apply against.
+  }
+}
+
+class _ReconnectAppState extends AppState {
+  int reconnectCalls = 0;
+  bool throwOnReconnect = false;
+  Completer<void>? reconnectGate;
+
+  @override
+  Future<void> reconnect() async {
+    reconnectCalls++;
+    final gate = reconnectGate;
+    if (gate != null) await gate.future;
+    if (throwOnReconnect) throw StateError('no companion');
+    linkDown = false;
+    notifyListeners();
   }
 }
 
@@ -85,6 +103,64 @@ void main() {
 
     expect(find.byType(VerifyScreen), findsOneWidget);
     expect(find.textContaining('Verification in progress'), findsOneWidget);
+  });
+
+  testWidgets('a dropped companion link can be reconnected on Verify',
+      (tester) async {
+    // Regression: link drops during apply/verification were swallowed as
+    // "still booting" for up to five minutes with no way to recover.
+    final app = _ReconnectAppState()
+      ..updatePhase = UpdatePhase.verifying
+      ..linkDown = true;
+    await pumpVerify(tester, app);
+
+    expect(find.textContaining('The companion link dropped'), findsOneWidget);
+    expect(find.text('Reconnect companion'), findsOneWidget);
+
+    await tester.tap(find.text('Reconnect companion'));
+    await tester.pump();
+    await tester.pump();
+
+    expect(app.reconnectCalls, 1);
+    expect(find.text('Reconnect companion'), findsNothing);
+  });
+
+  testWidgets('a failed reconnect on Verify explains itself and stays put',
+      (tester) async {
+    final app = _ReconnectAppState()
+      ..updatePhase = UpdatePhase.verifying
+      ..linkDown = true
+      ..throwOnReconnect = true;
+    await pumpVerify(tester, app);
+
+    await tester.tap(find.text('Reconnect companion'));
+    await tester.pump();
+    await tester.pump();
+
+    expect(app.reconnectCalls, 1);
+    expect(find.textContaining('Could not reconnect to the companion'),
+        findsOneWidget);
+    expect(find.text('Reconnect companion'), findsOneWidget);
+  });
+
+  testWidgets('the Verify reconnect button shows progress while waiting',
+      (tester) async {
+    final gate = Completer<void>();
+    final app = _ReconnectAppState()
+      ..updatePhase = UpdatePhase.verifying
+      ..linkDown = true
+      ..reconnectGate = gate;
+    await pumpVerify(tester, app);
+
+    await tester.tap(find.text('Reconnect companion'));
+    await tester.pump();
+    expect(find.text('Reconnecting…'), findsOneWidget);
+
+    gate.complete();
+    await tester.pump();
+    await tester.pump();
+    expect(app.reconnectCalls, 1);
+    expect(find.text('Reconnecting…'), findsNothing);
   });
 
   testWidgets('a WiFi upload does not run a second apply', (tester) async {

@@ -32,6 +32,8 @@ class _ConnectScreenState extends State<ConnectScreen> {
       Platform.isLinux;
 
   bool _scanning = false;
+  bool _reconnecting = false;
+  String? _reconnectError;
   String? _scanError;
   List<ScanResult> _results = const [];
   StreamSubscription<List<ScanResult>>? _scanSub;
@@ -112,6 +114,28 @@ class _ConnectScreenState extends State<ConnectScreen> {
       return 'Could not reach the companion by Bluetooth. Try again or use TCP.';
     }
     return raw;
+  }
+
+  /// Reconnect the dropped companion without disposing AppState: the
+  /// target, selection and radio plan survive, unlike the Disconnect
+  /// button below, which is a deliberate fresh start.
+  Future<void> _reconnectCompanion() async {
+    if (_reconnecting) return;
+    setState(() {
+      _reconnecting = true;
+      _reconnectError = null;
+    });
+    try {
+      await context.read<AppState>().reconnect();
+    } catch (_) {
+      if (mounted) {
+        setState(() => _reconnectError =
+            'Could not reconnect to the companion. Check it is powered '
+                'and nearby, then try again.');
+      }
+    } finally {
+      if (mounted) setState(() => _reconnecting = false);
+    }
   }
 
   /// Connect, then land the user on repeater selection without a second
@@ -407,8 +431,14 @@ class _ConnectScreenState extends State<ConnectScreen> {
   }
 
   List<Widget> _buildConnectedCard(BuildContext context, AppState app) {
+    final down = app.linkDown;
+    // A background passive reconnect cleared the drop: a stale failed
+    // reconnect message must not linger until the next drop shows it again.
+    if (!down) _reconnectError = null;
+    final downIcon =
+        app.transportKind == 'tcp' ? Icons.wifi_off : Icons.bluetooth_disabled;
     return [
-      const SectionHeader('Connected'),
+      SectionHeader(down ? 'Companion link' : 'Connected'),
       Padding(
         padding: const EdgeInsets.symmetric(horizontal: 12),
         child: Card(
@@ -419,7 +449,8 @@ class _ConnectScreenState extends State<ConnectScreen> {
               children: [
                 Row(
                   children: [
-                    const Icon(Icons.check_circle, color: OtaTheme.ok),
+                    Icon(down ? downIcon : Icons.check_circle,
+                        color: down ? OtaTheme.warn : OtaTheme.ok),
                     const SizedBox(width: 10),
                     Expanded(
                       child: Text(
@@ -436,6 +467,15 @@ class _ConnectScreenState extends State<ConnectScreen> {
                   ],
                 ),
                 const SizedBox(height: 10),
+                if (down) ...[
+                  const Text(
+                    'The companion link dropped. Reconnecting should '
+                    'resume automatically; if it does not, reconnect '
+                    'from here. Your target and settings are kept.',
+                    style: TextStyle(color: OtaTheme.warn, fontSize: 12),
+                  ),
+                  const SizedBox(height: 10),
+                ],
                 Text(
                   app.contactsLoading
                       ? 'Loading contacts from the companion…'
@@ -448,14 +488,40 @@ class _ConnectScreenState extends State<ConnectScreen> {
                 const SizedBox(height: 14),
                 // Normally never shown: connecting lands on the repeater step
                 // by itself. It is the way forward when the user comes back
-                // here from the wizard.
-                FilledButton.icon(
-                  onPressed: () => Navigator.of(context).push(
-                    MaterialPageRoute(builder: (_) => const TargetScreen()),
+                // here from the wizard. While the link is down this is the
+                // in-place reconnect instead, so recovering does not mean
+                // Disconnect (a fresh start) and losing the workflow.
+                if (down) ...[
+                  FilledButton.icon(
+                    onPressed: _reconnecting ? null : _reconnectCompanion,
+                    icon: _reconnecting
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Color(0xFF1A1203),
+                            ),
+                          )
+                        : const Icon(reconnectIcon),
+                    label: Text(_reconnecting
+                        ? 'Reconnecting…'
+                        : 'Reconnect companion'),
                   ),
-                  icon: const Icon(nextIcon),
-                  label: const Text('Continue'),
-                ),
+                  if (_reconnectError != null) ...[
+                    const SizedBox(height: 8),
+                    Text(_reconnectError!,
+                        style:
+                            const TextStyle(color: OtaTheme.bad, fontSize: 12)),
+                  ],
+                ] else
+                  FilledButton.icon(
+                    onPressed: () => Navigator.of(context).push(
+                      MaterialPageRoute(builder: (_) => const TargetScreen()),
+                    ),
+                    icon: const Icon(nextIcon),
+                    label: const Text('Continue'),
+                  ),
               ],
             ),
           ),

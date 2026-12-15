@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:device_link/device_link.dart';
@@ -9,6 +10,20 @@ import 'package:meshcore_repeater_manager/app_state.dart';
 import 'package:meshcore_repeater_manager/screens/connect_screen.dart';
 
 import 'support.dart';
+
+class _ReconnectCountingAppState extends AppState {
+  int reconnectCalls = 0;
+  bool throwOnReconnect = false;
+  Completer<void>? reconnectGate;
+
+  @override
+  Future<void> reconnect() async {
+    reconnectCalls++;
+    final gate = reconnectGate;
+    if (gate != null) await gate.future;
+    if (throwOnReconnect) throw StateError('no companion');
+  }
+}
 
 void _bigView(WidgetTester tester) {
   tester.view.physicalSize = const Size(1200, 2400);
@@ -151,5 +166,106 @@ void main() {
     await tester.tap(find.textContaining('Continue'));
     await tester.pumpAndSettle();
     expect(find.text('Pick a repeater'), findsOneWidget);
+  });
+
+  testWidgets(
+      'a dropped companion link offers reconnect instead of only '
+      'Disconnect', (tester) async {
+    // Regression (Mall Cop): with the link down the connected card still
+    // presented Disconnect, the one button that discards the target,
+    // selection and radio plan. Reconnecting in place keeps them.
+    _bigView(tester);
+    final app = _ReconnectCountingAppState()
+      ..connectionPhase = ConnectionPhase.connected
+      ..companionName = 'Fake companion'
+      ..linkDown = true;
+
+    await tester.pumpWidget(wrap(app, const ConnectScreen()));
+    await tester.pump();
+
+    expect(find.textContaining('The companion link dropped'), findsOneWidget);
+    expect(find.text('Reconnect companion'), findsOneWidget);
+    expect(find.widgetWithText(TextButton, 'Disconnect'), findsOneWidget);
+
+    await tester.tap(find.text('Reconnect companion'));
+    await tester.pump();
+
+    expect(app.reconnectCalls, 1);
+  });
+
+  testWidgets('a failed reconnect on the Connect step explains itself',
+      (tester) async {
+    _bigView(tester);
+    final app = _ReconnectCountingAppState()
+      ..connectionPhase = ConnectionPhase.connected
+      ..companionName = 'Fake companion'
+      ..linkDown = true
+      ..throwOnReconnect = true;
+
+    await tester.pumpWidget(wrap(app, const ConnectScreen()));
+    await tester.pump();
+
+    await tester.tap(find.text('Reconnect companion'));
+    await tester.pump();
+    await tester.pump();
+
+    expect(app.reconnectCalls, 1);
+    expect(
+        find.textContaining('Could not reconnect to the companion. '
+            'Check it is powered and nearby'),
+        findsOneWidget);
+  });
+
+  testWidgets('a background reconnect clears the old reconnect error',
+      (tester) async {
+    _bigView(tester);
+    final app = _ReconnectCountingAppState()
+      ..connectionPhase = ConnectionPhase.connected
+      ..companionName = 'Fake companion'
+      ..linkDown = true
+      ..throwOnReconnect = true;
+
+    await tester.pumpWidget(wrap(app, const ConnectScreen()));
+    await tester.pump();
+    await tester.tap(find.text('Reconnect companion'));
+    await tester.pump();
+    await tester.pump();
+    expect(find.textContaining('Could not reconnect to the companion'),
+        findsOneWidget);
+
+    // The passive reconnect restored the link on its own.
+    app.linkDown = false;
+    app.log_('companion link back');
+    await tester.pump();
+
+    expect(find.textContaining('Could not reconnect to the companion'),
+        findsNothing);
+    expect(find.textContaining('Continue'), findsOneWidget);
+  });
+
+  testWidgets('the Connect reconnect button shows progress while waiting',
+      (tester) async {
+    _bigView(tester);
+    final gate = Completer<void>();
+    final app = _ReconnectCountingAppState()
+      ..connectionPhase = ConnectionPhase.connected
+      ..companionName = 'Fake companion'
+      ..linkDown = true
+      ..reconnectGate = gate;
+
+    await tester.pumpWidget(wrap(app, const ConnectScreen()));
+    await tester.pump();
+
+    await tester.tap(find.text('Reconnect companion'));
+    await tester.pump();
+
+    expect(find.text('Reconnecting…'), findsOneWidget);
+
+    gate.complete();
+    await tester.pump();
+    await tester.pump();
+
+    expect(app.reconnectCalls, 1);
+    expect(find.text('Reconnecting…'), findsNothing);
   });
 }

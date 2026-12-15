@@ -21,6 +21,7 @@ class VerifyScreen extends StatefulWidget {
 
 class _VerifyScreenState extends State<VerifyScreen> {
   bool _started = false;
+  bool _reconnecting = false;
   String? _error;
 
   @override
@@ -32,6 +33,27 @@ class _VerifyScreenState extends State<VerifyScreen> {
     final app = context.read<AppState>();
     if (app.otaMethod == OtaMethod.wifi && !app.wifiOpsActive) return;
     WidgetsBinding.instance.addPostFrameCallback((_) => _apply());
+  }
+
+  /// Recover the companion link in place while apply/verification is still
+  /// polling (or after it failed). Reconnecting keeps target, selection and
+  /// the in-flight apply; no new upload is needed.
+  Future<void> _reconnectCompanion() async {
+    if (_reconnecting) return;
+    setState(() {
+      _reconnecting = true;
+      _error = null;
+    });
+    try {
+      await context.read<AppState>().reconnect();
+    } catch (_) {
+      if (mounted) {
+        setState(() => _error = 'Could not reconnect to the companion. '
+            'Check it is powered and nearby, then try again.');
+      }
+    } finally {
+      if (mounted) setState(() => _reconnecting = false);
+    }
   }
 
   /// A staged-but-uncommitted update is still verified on the node: retrying
@@ -117,6 +139,41 @@ class _VerifyScreenState extends State<VerifyScreen> {
                 ],
               ),
             if (_error != null) ErrorBanner(_error!),
+            if (app.linkDown &&
+                (phase == UpdatePhase.applying ||
+                    phase == UpdatePhase.verifying ||
+                    phase == UpdatePhase.failed)) ...[
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const Text(
+                      'The companion link dropped. Reconnect to keep checking '
+                      'the repeater.',
+                      style: TextStyle(color: OtaTheme.warn, fontSize: 12),
+                    ),
+                    const SizedBox(height: 8),
+                    FilledButton.icon(
+                      onPressed: _reconnecting ? null : _reconnectCompanion,
+                      icon: _reconnecting
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Color(0xFF1A1203),
+                              ),
+                            )
+                          : const Icon(reconnectIcon),
+                      label: Text(_reconnecting
+                          ? 'Reconnecting…'
+                          : 'Reconnect companion'),
+                    ),
+                  ],
+                ),
+              ),
+            ],
             if (phase == UpdatePhase.done || phase == UpdatePhase.failed) ...[
               Center(
                 child: Icon(

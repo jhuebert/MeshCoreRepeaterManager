@@ -66,6 +66,69 @@ class _CancelOnStageClient extends CompanionClient {
   }
 }
 
+/// Drops the link on the first radio retune (as a companion rebooting
+/// during `CMD_SET_RADIO_PARAMS` would), then comes back through the
+/// passive reconnect the app arms on an unexpected drop.
+class _DropOnceOnRadioLink extends FakeDeviceLink {
+  _DropOnceOnRadioLink() : super(snr: 6.0, rssi: -70);
+
+  bool _dropped = false;
+
+  @override
+  Future<void> setRadioParams(RadioParams params, {bool? clientRepeat}) async {
+    if (!_dropped) {
+      _dropped = true;
+      simulateDrop();
+      unawaited(Future<void>.delayed(
+          const Duration(milliseconds: 10), simulatePassiveConnect));
+      throw const DeviceCommandError.disconnected(message: 'BLE not connected');
+    }
+    return super.setRadioParams(params, clientRepeat: clientRepeat);
+  }
+}
+
+/// Saves and applies the requested preset, then drops the link before
+/// replying — stock companion firmware persists prefs before touching the
+/// radio, so after passive recovery it already reports the requested preset.
+class _SaveThenDropRadioLink extends FakeDeviceLink {
+  _SaveThenDropRadioLink() : super(snr: 6.0, rssi: -70);
+
+  bool _dropped = false;
+
+  @override
+  Future<void> setRadioParams(RadioParams params, {bool? clientRepeat}) async {
+    await super.setRadioParams(params, clientRepeat: clientRepeat);
+    if (!_dropped) {
+      _dropped = true;
+      simulateDrop();
+      unawaited(Future<void>.delayed(
+          const Duration(milliseconds: 10), simulatePassiveConnect));
+      throw const DeviceCommandError.disconnected(message: 'BLE not connected');
+    }
+  }
+}
+
+/// Gates the second companion radio write (the restore after an armed
+/// failure) so a test can observe what the UI publishes while cleanup is
+/// still running.
+class _GatedRestoreLink extends FakeDeviceLink {
+  _GatedRestoreLink() : super(snr: 6.0, rssi: -70);
+
+  final Completer<void> restoreEntered = Completer<void>();
+  final Completer<void> restoreGate = Completer<void>();
+  int writes = 0;
+
+  @override
+  Future<void> setRadioParams(RadioParams params, {bool? clientRepeat}) async {
+    writes++;
+    if (writes == 2) {
+      if (!restoreEntered.isCompleted) restoreEntered.complete();
+      await restoreGate.future;
+    }
+    return super.setRadioParams(params, clientRepeat: clientRepeat);
+  }
+}
+
 /// Drops the first `ota apply` request entirely (no reply, no apply), then
 /// behaves normally — models a lost command on a busy mesh.
 class _LostFirstApplyClient extends CompanionClient {
@@ -263,7 +326,7 @@ class _FakeCompanion {
     _error = 0;
   }
 
-  final FakeDeviceLink link = FakeDeviceLink(snr: 6.0, rssi: -70);
+  FakeDeviceLink link = FakeDeviceLink(snr: 6.0, rssi: -70);
 
   Uint8List get stagedImage => Uint8List.sublistView(_staging!, 0, _written);
   String get nodeVersion => _nodeVersion;
@@ -2319,6 +2382,150 @@ void main() {
     expect(fake.link.calls.contains('setRadioParams'), isTrue);
   });
 
+  test(
+      'a temporary-channel arm tolerates the companion link dropping '
+      'during the radio retune', () async {
+    // Field pattern (Xiao S3 WIO BLE companion): arming the private
+    // channel retunes the companion, the link drops, and every later
+    // request failed with "BLE not connected" because nothing brought
+    // the link back. The arm must wait for the companion's return and
+    // verify/retry the tune instead of failing the update.
+    const env = 'Xiao_S3_WIO_repeater';
+    final base = _FakeCompanion._pattern(0x66, 4096);
+    final image = Uint8List.fromList(base);
+    image[10] ^= 0xFF;
+    fake.setRunningForTest(base);
+    fake.advertiseNewOps = true;
+    final dropping = _DropOnceOnRadioLink();
+    fake.link = dropping;
+    dropping.frameHandler = fake._onCommandFrame;
+    dropping.binaryRequestHandler = fake._onBinaryRequest;
+    await dropping.connect();
+
+    final app = AppState();
+    app.tempRadioRenewal.now = () => DateTime(2026, 11, 19, 12);
+    final lib = FakeLibrary();
+    app.library = lib;
+    app.tcpLinkFactory = (_, __) => dropping;
+    await app.connectTcp(host: 'unused', port: 0);
+    final entry = lib.addImage(image, env: env, version: 'v1.18.0-r4');
+    app.libraryEntries = await lib.list();
+    app.selectTarget(fake.target);
+    await app.probe();
+    await app.selectLibraryEntryForUpdate(entry);
+    app.comparisonFactory =
+        (img) async => remoteDiff(ops: computeDelta(base, img).ops);
+    app.radioPlan = RadioPlan(
+      mode: RadioMode.tempRadio,
+      preset: RadioPlan.suggestTempRadio(app.livePreset!),
+    );
+
+    await app.runUpdate(version: entry.version);
+
+    expect(app.updatePhase, UpdatePhase.readyToApply);
+    expect(
+        app.log.any((l) => l.contains('waiting for the companion to return')),
+        isTrue,
+        reason: '${app.log}');
+    expect(app.log.any((l) => l.contains('companion tuned to')), isTrue);
+    expect(dropping.passiveStarts, greaterThanOrEqualTo(1));
+  });
+
+  test(
+      'a passive reconnect during the arm does not replace the live '
+      'preset', () async {
+    // Stock firmware saves the new preset before retuning; a passive
+    // reconnect therefore sees the temporary preset. Capturing that as
+    // companionPreset poisoned the restore and made the next off-mesh
+    // update restore the companion to the private channel.
+    const env = 'Xiao_S3_WIO_repeater';
+    final base = _FakeCompanion._pattern(0x66, 4096);
+    final image = Uint8List.fromList(base);
+    image[10] ^= 0xFF;
+    fake.setRunningForTest(base);
+    fake.advertiseNewOps = true;
+    final dropping = _SaveThenDropRadioLink();
+    fake.link = dropping;
+    dropping.frameHandler = fake._onCommandFrame;
+    dropping.binaryRequestHandler = fake._onBinaryRequest;
+    await dropping.connect();
+
+    final app = AppState();
+    app.tempRadioRenewal.now = () => DateTime(2026, 11, 19, 12);
+    final lib = FakeLibrary();
+    app.library = lib;
+    app.tcpLinkFactory = (_, __) => dropping;
+    await app.connectTcp(host: 'unused', port: 0);
+    final entry = lib.addImage(image, env: env, version: 'v1.18.0-r4');
+    app.libraryEntries = await lib.list();
+    app.selectTarget(fake.target);
+    await app.probe();
+    final liveBefore = app.livePreset!;
+    await app.selectLibraryEntryForUpdate(entry);
+    app.comparisonFactory =
+        (img) async => remoteDiff(ops: computeDelta(base, img).ops);
+    app.radioPlan = RadioPlan(
+      mode: RadioMode.tempRadio,
+      preset: RadioPlan.suggestTempRadio(liveBefore),
+    );
+
+    await app.runUpdate(version: entry.version);
+
+    expect(app.updatePhase, UpdatePhase.readyToApply);
+    expect(app.log.any((l) => l.contains('companion already on')), isTrue,
+        reason: '${app.log}');
+    expect(app.companionPreset?.frequencyHz, liveBefore.frequencyHz,
+        reason: 'passive reconnect must not store the private preset');
+    expect(app.companionPreset?.bandwidthHz, liveBefore.bandwidthHz);
+    expect(app.companionPreset?.spreadingFactor, liveBefore.spreadingFactor);
+    expect(app.companionPreset?.codingRate, liveBefore.codingRate);
+    expect(app.livePreset?.frequencyHz, liveBefore.frequencyHz);
+  });
+
+  test('a failed update publishes failed only after the radio restore ends',
+      () async {
+    // Regression: failed was published before runUpdate's finally restored
+    // the radios, so the Transfer screen's retry/reconnect could start a
+    // second runUpdate while the first was still unwinding cleanup.
+    const env = 'Xiao_S3_WIO_repeater';
+    final base = _FakeCompanion._pattern(0x66, 4096);
+    final image = Uint8List.fromList(base);
+    image[10] ^= 0xFF;
+    fake.setRunningForTest(base);
+    fake.advertiseNewOps = true;
+    final gated = _GatedRestoreLink();
+    fake.link = gated;
+    gated.frameHandler = fake._onCommandFrame;
+    gated.binaryRequestHandler = fake._onBinaryRequest;
+    await gated.connect();
+
+    final app = AppState();
+    final lib = FakeLibrary();
+    app.library = lib;
+    app.tcpLinkFactory = (_, __) => gated;
+    await app.connectTcp(host: 'unused', port: 0);
+    final entry = lib.addImage(image, env: env, version: 'v1.18.0-r4');
+    app.libraryEntries = await lib.list();
+    app.selectTarget(fake.target);
+    await app.probe();
+    await app.selectLibraryEntryForUpdate(entry);
+    app.comparisonFactory = (img) async => throw StateError('compare failed');
+    app.radioPlan = RadioPlan(
+      mode: RadioMode.tempRadio,
+      preset: RadioPlan.suggestTempRadio(app.livePreset!),
+    );
+
+    final run = app.runUpdate(version: entry.version);
+    await gated.restoreEntered.future.timeout(const Duration(seconds: 10));
+    expect(app.updatePhase, isNot(UpdatePhase.failed),
+        reason: 'failed must wait for the radio restore to finish');
+
+    gated.restoreGate.complete();
+    await expectLater(run, throwsA(isA<StateError>()));
+    expect(app.updatePhase, UpdatePhase.failed);
+    expect(app.log.join('\n'), contains('update failed'));
+  });
+
   test('a temporary-channel update renews the window during the transfer',
       () async {
     const env = 'Xiao_S3_WIO_repeater';
@@ -2636,6 +2843,7 @@ void main() {
     // The comparison runs after the temporary channel is armed, so failing
     // companion radio writes from there on makes the restore (which tunes
     // the companion back) fail with a dead link, mid-pause.
+    h.app.companionReturnTimeout = const Duration(milliseconds: 100);
     final compare = h.app.comparisonFactory;
     h.app.comparisonFactory = (img) async {
       fake.link.radioParamsError =
