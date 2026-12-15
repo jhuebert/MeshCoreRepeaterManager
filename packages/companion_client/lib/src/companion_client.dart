@@ -133,6 +133,15 @@ class CompanionClient {
   /// current exchange (i.e. not from the current target). The app logs these.
   final void Function(UnexpectedMessage message)? onUnexpectedMessage;
 
+  /// Whether an exchange or message-sync pump is currently using the link.
+  ///
+  /// Callers that want to clear a queued backlog opportunistically (on a
+  /// transport reconnect) check this first so they cannot steal a reply from
+  /// an exchange in flight.
+  bool get busy => _exchangesInFlight > 0 || _syncInFlight;
+
+  int _exchangesInFlight = 0;
+
   /// Enumerate the companion's contacts (`CMD_GET_CONTACTS`).
   ///
   /// Completes when `RESP_CODE_END_OF_CONTACTS` arrives; throws on a device
@@ -141,6 +150,7 @@ class CompanionClient {
   Future<List<Contact>> listContacts({
     Duration timeout = const Duration(seconds: 10),
   }) async {
+    _exchangesInFlight++;
     final contacts = <Contact>[];
     final done = Completer<void>();
     final pushes = link.pushes;
@@ -171,6 +181,7 @@ class CompanionClient {
       return contacts;
     } finally {
       await sub.cancel();
+      _exchangesInFlight--;
     }
   }
 
@@ -184,6 +195,7 @@ class CompanionClient {
     String password, {
     Duration timeout = const Duration(seconds: 45),
   }) async {
+    _exchangesInFlight++;
     final done = Completer<LoginResult>();
     final pushes = link.pushes;
     late StreamSubscription<Uint8List> sub;
@@ -212,6 +224,7 @@ class CompanionClient {
       });
     } finally {
       await sub.cancel();
+      _exchangesInFlight--;
     }
   }
 
@@ -226,18 +239,20 @@ class CompanionClient {
     String command, {
     Duration timeout = const Duration(seconds: 45),
   }) async {
-    final reply = Completer<String>();
+    _exchangesInFlight++;
+    final exchange = _CliExchange(target);
+    _activeExchange = exchange;
     // A failure can land before the caller awaits [reply] (a sync error during
     // the send). Keep an error listener attached from creation so that early
     // failure is delivered to the caller rather than reported as an unhandled
     // asynchronous error.
-    unawaited(reply.future.then<void>((_) {}, onError: (_, __) {}));
+    unawaited(exchange.reply.future.then<void>((_) {}, onError: (_, __) {}));
     late StreamSubscription<Uint8List> sub;
     sub = link.pushes.listen((frame) {
-      if (reply.isCompleted || frame.isEmpty) return;
+      if (exchange.done || frame.isEmpty) return;
       final code = frame[0];
       if (code == respCodeErr) {
-        reply.completeError(
+        exchange.reply.completeError(
           CompanionDeviceError(frame.length > 1 ? frame[1] : 0),
         );
         return;
@@ -245,45 +260,61 @@ class CompanionClient {
       if (code == pushCodeMsgWaiting) {
         // A message is queued; dequeue and inspect it. If it is not the CLI
         // reply, keep waiting for the next one.
-        unawaited(_syncAndCheck(target, reply));
+        unawaited(_syncAndCheck(exchange));
       }
     });
     try {
       await link.sendFrame(buildCliFrame(target.publicKey, command));
-      return await reply.future.timeout(timeout, onTimeout: () {
+      return await exchange.reply.future.timeout(timeout, onTimeout: () {
         throw CompanionTimeoutException('CLI reply timed out for "$command"');
       });
     } finally {
       await sub.cancel();
+      if (identical(_activeExchange, exchange)) _activeExchange = null;
+      // Cancel the pump even on success/error/timeout: a timed-out exchange
+      // must release it promptly so the next CLI call's MSG_WAITING can
+      // start a fresh pump instead of coalescing into a dead one, and a
+      // success/error must stop it from consuming the next exchange's reply.
+      if (!exchange.cancelled.isCompleted) exchange.cancelled.complete();
+      _exchangesInFlight--;
     }
   }
 
   /// Whether a message-sync pump is already running (multiple MSG_WAITING
-  /// pushes coalesce into one drain).
+  /// pushes coalesce while one pass is draining).
   bool _syncInFlight = false;
 
-  Future<void> _syncAndCheck(
-    Contact target,
-    Completer<String> reply,
-  ) async {
-    if (reply.isCompleted || _syncInFlight) return;
+  /// A push arrived while the pump was finishing; check the queue again
+  /// once it stops instead of losing that wake-up.
+  bool _syncWake = false;
+
+  _CliExchange? _activeExchange;
+
+  Future<void> _syncAndCheck(_CliExchange exchange) async {
+    if (exchange.done) return;
+    if (_syncInFlight) {
+      _syncWake = true;
+      return;
+    }
     _syncInFlight = true;
     try {
-      // One sync call dequeues one message. Drain until the queue empties or
-      // the reply lands. The cap must stay well above a companion's offline
-      // backlog (a MeshChameleon virtual companion accumulated 66 queued
-      // messages while no client was syncing): stopping after a handful
-      // leaves the reply queued with no further MSG_WAITING push to restart
-      // the pump, so the call hangs until it times out and the late reply is
-      // then consumed by the next exchange. 256 bounds the work a single
-      // push can trigger on a busy mesh.
-      for (int attempt = 0; attempt < 256 && !reply.isCompleted; attempt++) {
-        final response = await _syncNext();
+      // One sync call dequeues one message. Drain until the queue empties,
+      // the exchange ends, or its timeout cancels the pump. There is no
+      // fixed message cap: a busy companion can hold more queued messages
+      // than any guessed constant, and stopping before the queue empties
+      // leaves the reply buried with no new MSG_WAITING push to restart the
+      // pump. The exchange's own timeout bounds the work.
+      while (!exchange.done) {
+        final response = await _syncNext(
+          const Duration(seconds: 10),
+          abort: exchange.cancelled.future,
+        );
+        if (exchange.done) return;
         if (response.isEmpty || response[0] == respCodeNoMoreMessages) return;
         final message = parseContactMessage(response);
-        if (message == null) continue; // channel messages: not ours
+        if (message == null) continue; // channel messages/data: not ours
         final txt = message.txtType & 0x3F;
-        if (!_prefixMatches(message.senderPrefix, target) ||
+        if (!_prefixMatches(message.senderPrefix, exchange.target) ||
             (txt != txtTypeCliData && txt != 0)) {
           onUnexpectedMessage?.call(UnexpectedMessage(
             senderPrefix: message.senderPrefix,
@@ -291,20 +322,29 @@ class CompanionClient {
           ));
           continue;
         }
-        reply.complete(message.text);
+        if (!exchange.reply.isCompleted) {
+          exchange.reply.complete(message.text);
+        }
         return;
       }
     } catch (e) {
       // A sync failure is the exchange's failure: surface it to the caller
       // instead of leaving it to time out, and never let it escape as an
       // unhandled asynchronous error from the unawaited push handler.
-      if (!reply.isCompleted) {
-        reply.completeError(
+      if (!exchange.done) {
+        exchange.reply.completeError(
           e is CompanionException ? e : CompanionException('$e'),
         );
       }
     } finally {
       _syncInFlight = false;
+      if (_syncWake) {
+        _syncWake = false;
+        final active = _activeExchange;
+        if (active != null && !active.done) {
+          unawaited(_syncAndCheck(active));
+        }
+      }
     }
   }
 
@@ -315,24 +355,46 @@ class CompanionClient {
   /// next `remoteCli` call would otherwise consume a stale one as if it were
   /// the answer to the command it just sent. Each sync is answered straight
   /// from the companion's local queue, so the per-message round trip is fast;
-  /// the drain stops at the first empty/timeout response.
+  /// the drain stops at the first empty/timeout response or when [timeout]
+  /// expires, so a slow or silent companion cannot hold up the connect.
+  /// Discarded contact messages are reported through [onUnexpectedMessage].
   Future<int> drainMessages({
     Duration perMessageTimeout = const Duration(seconds: 2),
-    int maxMessages = 64,
+    Duration timeout = const Duration(seconds: 5),
   }) async {
-    var drained = 0;
-    while (drained < maxMessages) {
-      final response = await _syncNext(perMessageTimeout);
-      if (response.isEmpty || response[0] == respCodeNoMoreMessages) break;
-      drained++;
+    _exchangesInFlight++;
+    try {
+      final deadline = DateTime.now().add(timeout);
+      var drained = 0;
+      while (true) {
+        final remaining = deadline.difference(DateTime.now());
+        if (remaining <= Duration.zero) break;
+        final wait =
+            remaining < perMessageTimeout ? remaining : perMessageTimeout;
+        final response = await _syncNext(wait);
+        if (response.isEmpty || response[0] == respCodeNoMoreMessages) break;
+        drained++;
+        final message = parseContactMessage(response);
+        if (message != null) {
+          onUnexpectedMessage?.call(UnexpectedMessage(
+            senderPrefix: message.senderPrefix,
+            text: message.text,
+          ));
+        }
+      }
+      return drained;
+    } finally {
+      _exchangesInFlight--;
     }
-    return drained;
   }
 
   /// Send one `CMD_SYNC_NEXT_MESSAGE` and capture its response frame from the
-  /// pushes stream. Returns a zero-length frame on timeout.
+  /// pushes stream. Returns a zero-length frame on timeout, or promptly when
+  /// [abort] completes.
   Future<Uint8List> _syncNext(
-      [Duration timeout = const Duration(seconds: 10)]) {
+    Duration timeout, {
+    Future<void>? abort,
+  }) {
     final response = Completer<Uint8List>();
     late StreamSubscription<Uint8List> syncSub;
     syncSub = link.pushes.listen((frame) {
@@ -342,18 +404,29 @@ class CompanionClient {
           code == respCodeContactMsgRecvV3 ||
           code == respCodeChannelMsgRecv ||
           code == respCodeChannelMsgRecvV3 ||
+          code == respCodeChannelDataRecv ||
           code == respCodeNoMoreMessages) {
         if (!response.isCompleted) {
           response.complete(Uint8List.fromList(frame));
         }
       }
     });
+    Future<Uint8List> waitResponse() {
+      final result = abort == null
+          ? response.future
+          : Future.any<Uint8List>([
+              response.future,
+              abort.then((_) => Uint8List(0)),
+            ]);
+      return result.timeout(
+        timeout,
+        onTimeout: () => Uint8List(0),
+      );
+    }
+
     return link
         .sendFrame(Uint8List.fromList([cmdSyncNextMessage]))
-        .then((_) => response.future.timeout(
-              timeout,
-              onTimeout: () => Uint8List(0),
-            ))
+        .then((_) => waitResponse())
         .whenComplete(syncSub.cancel);
   }
 
@@ -364,4 +437,15 @@ class CompanionClient {
     }
     return true;
   }
+}
+
+/// State of one in-flight [CompanionClient.remoteCli] exchange.
+class _CliExchange {
+  _CliExchange(this.target);
+
+  final Contact target;
+  final Completer<String> reply = Completer<String>();
+  final Completer<void> cancelled = Completer<void>();
+
+  bool get done => reply.isCompleted || cancelled.isCompleted;
 }

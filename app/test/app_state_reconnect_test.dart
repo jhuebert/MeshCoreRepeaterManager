@@ -15,6 +15,8 @@ FakeDeviceLink _companion() {
     if (frame[0] == cmdGetContacts) {
       link.simulatePush(
           Uint8List.fromList([respCodeEndOfContacts, 0, 0, 0, 0]));
+    } else if (frame[0] == cmdSyncNextMessage) {
+      link.simulatePush(Uint8List.fromList([respCodeNoMoreMessages]));
     }
   };
   return link;
@@ -77,6 +79,52 @@ void main() {
     expect(created.first.calls, contains('disconnect'));
     expect(app.link, same(created.last));
     expect(app.connectionPhase, ConnectionPhase.connected);
+  });
+
+  test('a transport reconnect drains messages queued while the link was away',
+      () async {
+    final app = AppState();
+    late FakeDeviceLink link;
+    var syncs = 0;
+    var queued = 0;
+    app.tcpLinkFactory = (_, __) {
+      link = FakeDeviceLink();
+      link.frameHandler = (frame) {
+        if (frame.isEmpty) return;
+        if (frame[0] == cmdGetContacts) {
+          link.simulatePush(
+              Uint8List.fromList([respCodeEndOfContacts, 0, 0, 0, 0]));
+        } else if (frame[0] == cmdSyncNextMessage) {
+          syncs++;
+          if (queued > 0) {
+            queued--;
+            link.simulatePush(
+                Uint8List.fromList([respCodeChannelMsgRecvV3, 0]));
+          } else {
+            link.simulatePush(Uint8List.fromList([respCodeNoMoreMessages]));
+          }
+        }
+      };
+      return link;
+    };
+
+    await app.connectTcp(host: '127.0.0.1', port: 5000);
+    final before = syncs;
+
+    // Messages accumulated while the transport was disconnected. The
+    // auto-redial refreshes facts but previously left the queue to bury
+    // the next CLI reply.
+    queued = 2;
+    link.simulateDrop();
+    await link.connect();
+    for (var i = 0;
+        i < 100 && !app.log.any((l) => l.contains('discarded'));
+        i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+
+    expect(syncs, before + 3);
+    expect(app.log.join('\n'), contains('discarded 2 queued companion'));
   });
 
   test('a transport reconnect refreshes the companion facts', () async {

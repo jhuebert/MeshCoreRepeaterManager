@@ -973,6 +973,74 @@ void main() {
         ApplyOutcome.rolledBack);
   });
 
+  test('awaitApplyOutcome returns a confirmed verified read immediately',
+      () async {
+    // A stale ready reply followed by a fresh status carrying the new
+    // image's hash is proof of success; the confirmation read must not be
+    // discarded into the version-string fallback (and a short deadline
+    // must not leave the outcome unknown).
+    const size = 100;
+    final image = _FakeCompanion._pattern(0x88, size);
+    final expected = Uint8List.fromList(sha256.convert(image).bytes);
+    final oldRunning = Uint8List.fromList(List<int>.filled(size, 7));
+    final oldSha16 = sha256
+        .convert(oldRunning)
+        .bytes
+        .sublist(0, 8)
+        .map((b) => b.toRadixString(16).padLeft(2, '0'))
+        .join();
+    fake.setRunningForTest(image);
+    fake.statusReplyQueue.add(
+        'running=v1.17.0 sha=$oldSha16 state=ready size=$size off=$size err=0');
+    expect(
+      await flow.awaitApplyOutcome(
+        fake.target,
+        'password',
+        'v9.9.9-nope',
+        expectedImageSha256: expected,
+        expectedSize: size,
+        timeout: const Duration(milliseconds: 200),
+        interval: const Duration(seconds: 3),
+      ),
+      ApplyOutcome.verified,
+    );
+  });
+
+  test(
+      'awaitApplyOutcome disagreement is not settled by a loose version '
+      'substring', () async {
+    // Stale ready reply, then a fresh status on the old image: the two
+    // verdicts disagree, so the poll must continue. Falling through to
+    // "version contains expectedVersion" reported a rolled-back node as
+    // verified when the old version string was a superset (v1.17.0-r4 vs
+    // v1.17.0).
+    const size = 100;
+    final image = _FakeCompanion._pattern(0x88, size);
+    final expected = Uint8List.fromList(sha256.convert(image).bytes);
+    final oldRunning = Uint8List.fromList(List<int>.filled(size, 7));
+    fake.setRunningForTest(oldRunning);
+    final oldSha16 = sha256
+        .convert(oldRunning)
+        .bytes
+        .sublist(0, 8)
+        .map((b) => b.toRadixString(16).padLeft(2, '0'))
+        .join();
+    fake.statusReplyQueue.add(
+        'running=v1.17.0 sha=$oldSha16 state=ready size=$size off=$size err=0');
+    expect(
+      await flow.awaitApplyOutcome(
+        fake.target,
+        'password',
+        'v1.17', // substring of the old node's v1.17.0
+        expectedImageSha256: expected,
+        expectedSize: size,
+        timeout: const Duration(milliseconds: 500),
+        interval: const Duration(milliseconds: 10),
+      ),
+      ApplyOutcome.rolledBack,
+    );
+  });
+
   test('probe logs in and parses ota status', () async {
     final status = await flow.probe(fake.target, 'hunter2');
     expect(status, isNotNull);
