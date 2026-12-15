@@ -6,6 +6,17 @@ All notable changes to MeshCoreRepeaterManager are documented here. The format f
 
 ## [Unreleased]
 
+### Fixed
+
+- **The transfer window settles instead of sawtoothing back to the policy
+  ceiling.** After a stall the window probed gently back toward the size
+  that stalled, but one clean window above that size forgot the ceiling
+  entirely and sprinted back to the policy window to stall there again
+  (visible in field logs as a repeating climb and halving on a fast
+  direct link). The ceiling now stays for the rest of the run: growth
+  above the fast recovery zone remains one step per three clean windows,
+  while beating the ceiling still releases the widened spacing floor.
+
 ## [1.5.1] - 2026-12-14
 
 later

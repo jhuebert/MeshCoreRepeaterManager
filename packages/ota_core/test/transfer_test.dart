@@ -2001,6 +2001,52 @@ void main() {
             '${disabled.result.resendsPerKb}/KB');
   });
 
+  test('AIMD: beating a stall ceiling does not restart the sprint', () async {
+    // Field pattern (Mall Cop, fast direct preset): the link stalls at the
+    // policy window, stalls again partway up the recovery climb (random
+    // single-op loss), then one clean window above that lower stall used
+    // to erase the ceiling entirely and sprint back to the policy window
+    // in consecutive +1 steps, stalling there all over again. Probing
+    // above the fast-recovery zone must stay gentle for the whole run:
+    // increments there are separated by repeated windows, never a run of
+    // three consecutive +1 progress events at window >= 11.
+    final harness = _Harness();
+    final target = _patternImage(65536);
+    harness.wire(base: Uint8List(0), target: target);
+    final seen = <int>{};
+    late OtaTransfer transfer;
+    harness.dropOutgoing = (frame) {
+      if (frame[2] == otaOpAsk) return false;
+      final seq = _seqOf(frame);
+      if (!seen.add(seq)) return false;
+      // Capacity loss above window 12, plus one single-op loss that
+      // lands on the recovery climb (op 41 sits in a window of 10).
+      if (transfer.effectiveWindowSize > 12) return true;
+      return seq == 41;
+    };
+    transfer = harness.makeTransfer(
+      target: target,
+      base: Uint8List(0),
+      windowSize: 16,
+      askTimeout: const Duration(milliseconds: 30),
+    );
+    final windows = <int>[];
+    await transfer.run(onProgress: (p) {
+      windows.add(p.effectiveWindowSize ?? transfer.windowSize);
+    });
+    expect(harness.node.state, FakeNodeState.ready);
+    expect(harness.node.stagedImage, target);
+    for (var i = 0; i + 2 < windows.length; i++) {
+      final w = windows[i];
+      expect(
+        !(w >= 11 && windows[i + 1] == w + 1 && windows[i + 2] == w + 2),
+        isTrue,
+        reason: 'window sprinted $w -> ${w + 1} -> ${w + 2} after beating '
+            'a stall ceiling: $windows',
+      );
+    }
+  });
+
   test('slow timing opens at a small window, fast at full', () {
     final target = _patternImage(4096);
     final slowHarness = _Harness();

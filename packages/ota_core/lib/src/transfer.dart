@@ -1024,9 +1024,14 @@ class OtaTransfer {
     final before = _effectiveWindowSize;
     _effectiveWindowSize = before + 1;
     if (ceiling != null && _effectiveWindowSize > ceiling) {
-      // The link just carried a window larger than the one that
-      // stalled: forget the ceiling and the sticky spacing floor.
-      _stallCeiling = null;
+      // The link just carried a window larger than the one that stalled,
+      // so the sticky spacing floor has done its job. The ceiling itself
+      // stays: one clean window above it (easy on a link with scattered
+      // random loss, where a larger window gets lucky) is weak evidence,
+      // and forgetting it sent the window sprinting back to the policy
+      // ceiling to stall there all over again. Growth above the fast
+      // recovery zone stays one step per three clean windows for the
+      // rest of the run; the next stall re-records the ceiling.
       _spacingFloor = opSpacing;
     }
     onLog?.call('transfer window $before -> $_effectiveWindowSize '
