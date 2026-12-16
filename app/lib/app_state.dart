@@ -2575,7 +2575,8 @@ class AppState extends ChangeNotifier {
     );
     final token = parseStageToken(stageReply);
     if (token == null) {
-      throw UpdateFlowException('staging was refused', deviceReply: stageReply);
+      throw UpdateFlowException('staging was refused',
+          deviceReply: describeOtaError(OtaCliCommand.stage, stageReply));
     }
     final start = buildStart(
       size: image.length,
@@ -3814,7 +3815,12 @@ class AppState extends ChangeNotifier {
         // preset the node reported in `radio2 status`.
         log_('radio2 already enabled: reusing its preset ${preset.label}');
       } else {
-        await _nodeCommand(t, radioPlan.radio2Command);
+        await _nodeCommand(
+          t,
+          radioPlan.radio2Command,
+          describeError: (reply) =>
+              describeRadio2Error(reply, command: Radio2Command.preset),
+        );
         _radioMoved = true;
         _enabledRadio2ForUpdate = true;
         log_('radio2 enabled on the node: ${preset.label}');
@@ -3984,13 +3990,13 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> _nodeCommand(Contact t, String command,
-      {Duration? timeout}) async {
+      {Duration? timeout, String Function(String)? describeError}) async {
     final reply = await _flow!.client
         .remoteCli(t, command, timeout: timeout ?? const Duration(seconds: 45));
     if (reply.trim().toLowerCase().startsWith('err') ||
         reply.toLowerCase().contains('error')) {
       throw UpdateFlowException('the node refused "$command"',
-          deviceReply: reply);
+          deviceReply: describeError == null ? reply : describeError(reply));
     }
   }
 

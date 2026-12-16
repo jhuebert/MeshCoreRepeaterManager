@@ -118,6 +118,25 @@ void main() {
       expect(clear.error(primary: _mesh), isNull);
     });
 
+    test('radio2 compact refusals become operator detail', () {
+      expect(describeRadio2Error('Err - state'),
+          contains('radio.rxps or extra.sf'));
+      expect(describeRadio2Error('Err - state'), contains('overlap'));
+      expect(describeRadio2Error('Err - value'), contains('preset'));
+      expect(
+        describeRadio2Error('Err - value', command: Radio2Command.policy),
+        contains('policy'),
+      );
+      expect(
+        describeRadio2Error('Err - value', command: Radio2Command.advert),
+        contains('advert'),
+      );
+      expect(describeRadio2Error('Err - usage'), contains('command'));
+      // Older descriptive replies pass through unchanged.
+      const old = 'Err - radio2 overlaps radio';
+      expect(describeRadio2Error(old), old);
+    });
+
     test('copyWith replaces one field at a time', () {
       const original = RadioPlan();
       final changed = original.copyWith(mode: RadioMode.radio2);

@@ -178,17 +178,17 @@ class UpdateFlow {
     final verReply = await _cli(target, 'ota fetch ver $version');
     if (!RegExp(r'^OK - online version set ver=').hasMatch(verReply.trim())) {
       throw UpdateFlowException('could not set the download version',
-          deviceReply: verReply);
+          deviceReply: describeOtaError(OtaCliCommand.fetchVer, verReply));
     }
     final shaReply = await _cli(target, 'ota fetch sha sha256:$shaHex');
     if (!RegExp(r'^OK - online sha set sha=').hasMatch(shaReply.trim())) {
       throw UpdateFlowException('could not set the download SHA-256',
-          deviceReply: shaReply);
+          deviceReply: describeOtaError(OtaCliCommand.fetchSha, shaReply));
     }
     final startReply = await _cli(target, 'ota fetch start');
     if (!RegExp(r'^OK - online fetch armed ver=').hasMatch(startReply.trim())) {
       throw UpdateFlowException('the download was refused',
-          deviceReply: startReply);
+          deviceReply: describeOtaError(OtaCliCommand.fetchStart, startReply));
     }
   }
 
@@ -298,7 +298,8 @@ class UpdateFlow {
     final reply = await _cli(target, 'ota stage ${image.length} $sha $version');
     final parsed = parseStageReply(reply);
     if (parsed == null) {
-      throw UpdateFlowException('staging was refused', deviceReply: reply);
+      throw UpdateFlowException('staging was refused',
+          deviceReply: describeOtaError(OtaCliCommand.stage, reply));
     }
     return parsed;
   }
@@ -496,7 +497,8 @@ class UpdateFlow {
       return false;
     }
     if (!isApplyReply(reply)) {
-      throw UpdateFlowException('apply refused', deviceReply: reply);
+      throw UpdateFlowException('apply refused',
+          deviceReply: describeOtaError(OtaCliCommand.apply, reply));
     }
     return true;
   }
@@ -515,7 +517,8 @@ class UpdateFlow {
       return;
     }
     if (!isRollbackReply(reply)) {
-      throw UpdateFlowException('rollback refused', deviceReply: reply);
+      throw UpdateFlowException('rollback refused',
+          deviceReply: describeOtaError(OtaCliCommand.rollback, reply));
     }
   }
 
