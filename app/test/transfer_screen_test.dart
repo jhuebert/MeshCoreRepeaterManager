@@ -224,6 +224,126 @@ void main() {
     expect(find.textContaining('562 KB'), findsNothing);
   });
 
+  testWidgets('the progress line keeps a fixed total on re-sends',
+      (tester) async {
+    _bigView(tester);
+    final app = _CountingAppState();
+    app.target = contact('riley');
+    app.library = FakeLibrary();
+    app.updatePhase = UpdatePhase.transferring;
+    app.progress = const TransferProgress(
+      phase: TransferPhase.sending,
+      opsApplied: 20,
+      opsTotal: 50,
+      packetsSent: 30,
+      literalBytesSent: 9000,
+      retries: 2,
+      elapsed: Duration(seconds: 30),
+      opsSent: 30,
+      uniqueLiteralBytesSent: 7000,
+      literalBytesTotal: 8441,
+    );
+
+    await tester.pumpWidget(wrap(app, const TransferScreen()));
+    await tester.pump();
+
+    expect(find.textContaining('7 KB / 8 KB sent'), findsOneWidget);
+    expect(find.textContaining('9 KB'), findsNothing);
+  });
+
+  testWidgets('an all-sent transfer explains why the bar is not full yet',
+      (tester) async {
+    _bigView(tester);
+    final app = _CountingAppState();
+    app.target = contact('riley');
+    app.library = FakeLibrary();
+    app.updatePhase = UpdatePhase.transferring;
+    app.progress = const TransferProgress(
+      phase: TransferPhase.sending,
+      opsApplied: 20,
+      opsTotal: 50,
+      packetsSent: 50,
+      literalBytesSent: 8441,
+      retries: 2,
+      elapsed: Duration(seconds: 30),
+      opsSent: 50,
+      uniqueLiteralBytesSent: 8441,
+      literalBytesTotal: 8441,
+    );
+
+    await tester.pumpWidget(wrap(app, const TransferScreen()));
+    await tester.pump();
+
+    expect(
+        find.textContaining(
+            'All sent · waiting for repeater to confirm · 2 re-sends'),
+        findsOneWidget);
+    expect(find.text('40%'), findsOneWidget);
+  });
+
+  testWidgets('the bar reaches 100% once the transfer moves on',
+      (tester) async {
+    _bigView(tester);
+    final app = _CountingAppState();
+    app.target = contact('riley');
+    app.library = FakeLibrary();
+    app.updatePhase = UpdatePhase.readyToApply;
+    app.progress = const TransferProgress(
+      phase: TransferPhase.sending,
+      opsApplied: 87,
+      opsTotal: 100,
+      packetsSent: 90,
+      literalBytesSent: 7000,
+      retries: 0,
+      elapsed: Duration(seconds: 30),
+      opsSent: 100,
+      uniqueLiteralBytesSent: 7000,
+      literalBytesTotal: 8441,
+    );
+
+    await tester.pumpWidget(wrap(app, const TransferScreen()));
+    await tester.pump();
+
+    expect(find.text('100%'), findsOneWidget);
+    expect(
+        find.byWidgetPredicate(
+            (w) => w is LinearProgressIndicator && w.value == 1.0),
+        findsOneWidget);
+    expect(find.text('Transfer complete. Commit the update when ready.'),
+        findsOneWidget);
+
+    for (final phase in [
+      UpdatePhase.applying,
+      UpdatePhase.verifying,
+      UpdatePhase.done,
+    ]) {
+      app.updatePhase = phase;
+      app.notifyListeners();
+      await tester.pump();
+      expect(find.text('100%'), findsOneWidget);
+    }
+  });
+
+  testWidgets('the bar reaches 100% for WiFi once the transfer moves on',
+      (tester) async {
+    _bigView(tester);
+    final app = _CountingAppState();
+    app.target = contact('riley');
+    app.library = FakeLibrary();
+    app.otaMethod = OtaMethod.wifi;
+    app.updatePhase = UpdatePhase.readyToApply;
+    app.wifiProgress = 0.5;
+
+    await tester.pumpWidget(wrap(app, const TransferScreen()));
+    await tester.pump();
+
+    expect(find.text('100%'), findsOneWidget);
+    expect(
+        find.byWidgetPredicate(
+            (w) => w is LinearProgressIndicator && w.value == 1.0),
+        findsOneWidget);
+  });
+
   testWidgets('the transfer screen shows comparison progress and a stop',
       (tester) async {
     _bigView(tester);

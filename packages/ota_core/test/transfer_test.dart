@@ -654,8 +654,10 @@ void main() {
       },
     );
     expect(harness.node.state, FakeNodeState.ready);
-    expect(boundaries, progress.length);
     expect(boundaries, greaterThan(1));
+    // One extra snapshot is emitted after the final window is queued, before
+    // its acknowledgement, so the UI can explain the wait for confirmation.
+    expect(progress.length, boundaries + 1);
     expect(result.uniqueOps, greaterThan(0));
   });
 
@@ -678,6 +680,94 @@ void main() {
       expect(p.opsApplied, inInclusiveRange(0, p.opsTotal));
     }
     expect(progress.last.fraction, 1.0);
+  });
+
+  test('stream progress advances per chunk with a fixed byte total', () async {
+    final harness = _Harness();
+    final source = Random(17);
+    final target = Uint8List.fromList(
+        List<int>.generate(1200, (_) => source.nextInt(256)));
+    // A random payload keeps the compressed block above several wire chunks.
+    final plain = BytesBuilder()
+      ..addByte(0x00)
+      ..add([target.length & 0xFF, (target.length >> 8) & 0xFF])
+      ..add(target);
+    final block = _streamBlockForTest(plain.takeBytes());
+    expect(block.compressed.length, greaterThan(otaLzMaxData * 2));
+    harness.wire(base: Uint8List(0), target: target);
+    final transfer = harness.makeTransfer(
+      target: target,
+      base: Uint8List(0),
+      windowSize: 2,
+      customOps: [block],
+    );
+    final progress = <TransferProgress>[];
+    await transfer.run(onProgress: progress.add);
+
+    final total = transfer.wireOps.uniqueLiteralBytes;
+    expect(total, block.originalLength);
+    expect(progress, isNotEmpty);
+    expect(progress.every((p) => p.literalBytesTotal == total), isTrue);
+    expect(progress.every((p) => p.uniqueLiteralBytesSent! <= total), isTrue);
+    // The first acknowledged chunk must not claim the whole block's bytes.
+    final first = progress.firstWhere((p) => p.opsApplied != null);
+    expect(first.uniqueLiteralBytesSent, greaterThan(0));
+    expect(first.uniqueLiteralBytesSent, lessThan(total));
+    for (var i = 1; i < progress.length; i++) {
+      expect(progress[i].uniqueLiteralBytesSent!,
+          greaterThanOrEqualTo(progress[i - 1].uniqueLiteralBytesSent!));
+    }
+    expect(progress.last.uniqueLiteralBytesSent, total);
+    expect(progress.last.fraction, 1.0);
+    // All ops are queued before the final acknowledgement; that snapshot must
+    // be visible so the screen can say it is waiting for the repeater.
+    expect(
+        progress.any(
+            (p) => p.opsSent == p.opsTotal && (p.opsApplied ?? 0) < p.opsTotal),
+        isTrue);
+  });
+
+  test('a re-sent stream block start does not inflate progress bytes',
+      () async {
+    final harness = _Harness();
+    final source = Random(29);
+    final target = Uint8List.fromList(
+        List<int>.generate(1200, (_) => source.nextInt(256)));
+    final plain = BytesBuilder()
+      ..addByte(0x00)
+      ..add([target.length & 0xFF, (target.length >> 8) & 0xFF])
+      ..add(target);
+    final block = _streamBlockForTest(plain.takeBytes());
+    harness.wire(base: Uint8List(0), target: target);
+    var droppedStart = false;
+    harness.dropOutgoing = (frame) {
+      if (!droppedStart &&
+          frame.length >= 12 &&
+          frame[2] == otaOpStreamChunk &&
+          (frame[11] & otaLzStart) != 0) {
+        droppedStart = true;
+        return true;
+      }
+      return false;
+    };
+    final transfer = harness.makeTransfer(
+      target: target,
+      base: Uint8List(0),
+      windowSize: 2,
+      customOps: [block],
+    );
+    final progress = <TransferProgress>[];
+    final result = await transfer.run(onProgress: progress.add);
+
+    expect(result.duplicateOps, greaterThan(0));
+    final total = transfer.wireOps.uniqueLiteralBytes;
+    expect(progress.every((p) => p.literalBytesTotal == total), isTrue);
+    expect(progress.every((p) => p.uniqueLiteralBytesSent! <= total), isTrue);
+    // The old inclusive counter saw the re-sent start again; the progress
+    // counter must not.
+    expect(progress.any((p) => p.literalBytesSent > p.uniqueLiteralBytesSent!),
+        isTrue);
+    expect(progress.last.uniqueLiteralBytesSent, total);
   });
 
   test('deterministic packet loss still converges', () async {
