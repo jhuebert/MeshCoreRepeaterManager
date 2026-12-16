@@ -659,4 +659,74 @@ void main() {
     expect(
         find.text('Verified. Commit the update when ready.'), findsOneWidget);
   });
+
+  testWidgets('BLE ops steps show the commit path', (tester) async {
+    _bigView(tester);
+    final app = _app();
+    app.otaMethod = OtaMethod.ble;
+    app.nodeInfo = nodeInfo(
+      features: otaFeatDelta | otaFeatApply | otaFeatBlockHash | otaFeatBleOta,
+    );
+    app.updatePhase = UpdatePhase.transferring;
+    app.bleOtaProgress = 0.5;
+
+    await tester.pumpWidget(wrap(app, const TransferScreen()));
+    await tester.pump();
+
+    expect(find.text('Start Bluetooth update'), findsOneWidget);
+    expect(find.text('Transfer over Bluetooth'), findsOneWidget);
+    expect(find.textContaining('50% sent'), findsOneWidget);
+  });
+
+  testWidgets('BLE ready shows verified commit', (tester) async {
+    _bigView(tester);
+    final app = _app();
+    app.otaMethod = OtaMethod.ble;
+    app.nodeInfo = nodeInfo(
+      features: otaFeatDelta | otaFeatApply | otaFeatBlockHash | otaFeatBleOta,
+    );
+    app.updatePhase = UpdatePhase.readyToApply;
+    app.bleOtaProgress = 1;
+
+    await tester.pumpWidget(wrap(app, const TransferScreen()));
+    await tester.pump();
+
+    expect(find.text('Commit update'), findsOneWidget);
+    expect(
+        find.text('Verified. Commit the update when ready.'), findsOneWidget);
+  });
+
+  testWidgets('BLE ready offers a companion reconnect before committing',
+      (tester) async {
+    _bigView(tester);
+    final app = _ReconnectCountingAppState();
+    app.target = contact('riley');
+    app.otaMethod = OtaMethod.ble;
+    app.updatePhase = UpdatePhase.readyToApply;
+    app.linkDown = true;
+
+    await tester.pumpWidget(wrap(app, const TransferScreen()));
+    await tester.pump();
+
+    expect(find.text('Reconnect companion'), findsOneWidget);
+    expect(find.textContaining('Reconnect the companion to commit'),
+        findsOneWidget);
+    await tester.tap(find.text('Reconnect companion'));
+    await tester.pump();
+    expect(app.reconnectCalls, 1);
+  });
+
+  testWidgets('BLE failure shows the problem in the status line',
+      (tester) async {
+    _bigView(tester);
+    final app = _app();
+    app.otaMethod = OtaMethod.ble;
+    app.updatePhase = UpdatePhase.failed;
+    app.bleOtaProblem = 'The repeater did not appear over Bluetooth.';
+
+    await tester.pumpWidget(wrap(app, const TransferScreen()));
+    await tester.pump();
+
+    expect(find.text('Retry'), findsOneWidget);
+  });
 }

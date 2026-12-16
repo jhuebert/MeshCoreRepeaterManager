@@ -506,4 +506,57 @@ void main() {
         .widget<FilledButton>(find.widgetWithText(FilledButton, 'Review'));
     expect(review.onPressed, isNotNull);
   });
+
+  testWidgets('a BLE OTA repeater offers Over Bluetooth and selects it',
+      (tester) async {
+    _bigView(tester);
+    final app = _app();
+    app.nodeInfo = nodeInfo(
+        features:
+            otaFeatDelta | otaFeatApply | otaFeatBlockHash | otaFeatBleOta);
+    await tester.pumpWidget(wrap(app, const RadioSettingsScreen()));
+    await tester.pump();
+
+    expect(find.text('Over Bluetooth'), findsOneWidget);
+    expect(find.textContaining('nRF52 OTA builds only'), findsOneWidget);
+    await tester.tap(find.text('Over Bluetooth'));
+    await tester.pump();
+    expect(find.text('Frequency (MHz)'), findsNothing);
+    expect(
+        find.textContaining(
+            'This device connects directly to the repeater over Bluetooth'),
+        findsOneWidget);
+    await tester.tap(find.text('Review'));
+    await tester.pumpAndSettle();
+    expect(app.otaMethod, OtaMethod.ble);
+  });
+
+  testWidgets('Over Bluetooth stays hidden without the feature or platform',
+      (tester) async {
+    _bigView(tester);
+    final app = _app();
+    await tester.pumpWidget(wrap(app, const RadioSettingsScreen()));
+    await tester.pump();
+    expect(find.text('Over Bluetooth'), findsNothing);
+
+    app.nodeInfo = nodeInfo(
+        features:
+            otaFeatDelta | otaFeatApply | otaFeatBlockHash | otaFeatBleOta);
+    app.bleOtaPlatformSupported = false;
+    await tester.pumpWidget(wrap(app, const RadioSettingsScreen()));
+    await tester.pump();
+    expect(find.text('Over Bluetooth'), findsNothing);
+  });
+
+  testWidgets('a stale BLE method falls back when no longer supported',
+      (tester) async {
+    _bigView(tester);
+    final app = _app()..otaMethod = OtaMethod.ble;
+    await tester.pumpWidget(wrap(app, const RadioSettingsScreen()));
+    await tester.pump();
+    expect(find.text('Over the mesh'), findsOneWidget);
+    await tester.tap(find.text('Review'));
+    await tester.pumpAndSettle();
+    expect(app.otaMethod, OtaMethod.lora);
+  });
 }

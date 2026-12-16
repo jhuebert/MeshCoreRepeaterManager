@@ -33,6 +33,15 @@ class _ReconnectAppState extends AppState {
   }
 }
 
+class _ApplyCountingApp extends AppState {
+  int applyCalls = 0;
+
+  @override
+  Future<void> applyAndVerify({required String expectedVersion}) async {
+    applyCalls++;
+  }
+}
+
 void main() {
   /// Pump the verify screen in [phase]. No flow is wired, so the screen's
   /// automatic apply fails immediately and leaves the phase exactly as set.
@@ -53,6 +62,17 @@ void main() {
 
     expect(find.text('Update verified'), findsOneWidget);
     expect(find.text('Rolled back to the previous firmware'), findsNothing);
+  });
+
+  testWidgets('a BLE staged update applies through the companion path',
+      (tester) async {
+    final app = _ApplyCountingApp()
+      ..otaMethod = OtaMethod.ble
+      ..updatePhase = UpdatePhase.readyToApply;
+    await pumpVerify(tester, app);
+    await tester.pump();
+
+    expect(app.applyCalls, 1);
   });
 
   testWidgets('a rollback is never shown as a verified update', (tester) async {

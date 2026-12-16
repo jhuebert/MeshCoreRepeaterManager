@@ -62,6 +62,8 @@ class _RadioSettingsScreenState extends State<RadioSettingsScreen> {
     } else if (_method == OtaMethod.onlineFetch &&
         !app.onlineFetchSelectionIsRelease) {
       _method = app.wifiUploadSupported ? OtaMethod.wifi : OtaMethod.lora;
+    } else if (_method == OtaMethod.ble && !app.bleOtaSupported) {
+      _method = app.wifiUploadSupported ? OtaMethod.wifi : OtaMethod.lora;
     }
     _mode = app.radioPlan.mode;
     final suggested =
@@ -110,6 +112,14 @@ class _RadioSettingsScreenState extends State<RadioSettingsScreen> {
                     'Over the mesh',
                     'Send the image on the channel chosen below.',
                   ),
+                if (app.bleOtaSupported)
+                  _methodTile(
+                    OtaMethod.ble,
+                    'Over Bluetooth',
+                    'Send the image directly to the repeater over Bluetooth. '
+                        'The companion starts and verifies the update. '
+                        'nRF52 OTA builds only.',
+                  ),
                 if (app.wifiUploadSupported)
                   _methodTile(
                     OtaMethod.wifi,
@@ -138,11 +148,17 @@ class _RadioSettingsScreenState extends State<RadioSettingsScreen> {
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16),
               child: Text(
-                _method == OtaMethod.wifi
-                    ? 'The radio plan below does not apply. The upload goes '
-                        'over WiFi and the repeater reboots when it finishes.'
-                    : 'The radio plan below does not apply. The repeater '
-                        'downloads and verifies the image before you commit it.',
+                switch (_method) {
+                  OtaMethod.wifi => 'The radio plan below does not apply. The '
+                      'upload goes over WiFi and the repeater reboots when it '
+                      'finishes.',
+                  OtaMethod.ble => 'The radio plan below does not apply. This '
+                      'device connects directly to the repeater over Bluetooth. '
+                      'The companion is only used to start the update and to '
+                      'verify it.',
+                  _ => 'The radio plan below does not apply. The repeater '
+                      'downloads and verifies the image before you commit it.',
+                },
                 style: const TextStyle(
                     color: OtaTheme.textMuted, fontSize: 12, height: 1.4),
               ),

@@ -138,6 +138,26 @@ class _TransferScreenState extends State<TransferScreen> {
     await _retry();
   }
 
+  /// Reconnect only, without re-running a finished BLE transfer. Used when
+  /// the image is already verified and ready to commit on the companion.
+  Future<void> _reconnectForCommit() async {
+    if (_reconnecting) return;
+    setState(() {
+      _reconnecting = true;
+      _error = null;
+    });
+    try {
+      await _app.reconnect();
+    } catch (_) {
+      if (mounted) {
+        setState(() => _error = 'Could not reconnect to the companion. Check '
+            'it is powered and nearby, then try again.');
+      }
+    } finally {
+      if (mounted) setState(() => _reconnecting = false);
+    }
+  }
+
   /// Re-run the whole preparation after a stopped or failed comparison.
   /// runUpdate restored the radios on the way out, so this arms afresh.
   Future<void> _retry() async {
@@ -166,11 +186,13 @@ class _TransferScreenState extends State<TransferScreen> {
     final terminal = phase == UpdatePhase.upToDate;
     final fraction = terminal
         ? 1.0
-        : method == OtaMethod.wifi
-            ? app.wifiProgress
-            : method == OtaMethod.onlineFetch && net != null && net.size > 0
-                ? (net.received / net.size).clamp(0.0, 1.0)
-                : (progress?.fraction ?? 0.0);
+        : method == OtaMethod.ble
+            ? app.bleOtaProgress
+            : method == OtaMethod.wifi
+                ? app.wifiProgress
+                : method == OtaMethod.onlineFetch && net != null && net.size > 0
+                    ? (net.received / net.size).clamp(0.0, 1.0)
+                    : (progress?.fraction ?? 0.0);
     // A resume has no fresh comparison, so its total comes from the saved
     // op stream (counted on the same basis as the sent prefix). Falling
     // back to the image length there showed a resumed delta against the
@@ -441,6 +463,18 @@ class _TransferScreenState extends State<TransferScreen> {
                   : _StepState.pending,
           value: value,
         );
+    if (app.otaMethod == OtaMethod.ble) {
+      return [
+        row('Start Bluetooth update', UpdatePhase.staging,
+            activeAt: UpdatePhase.staging),
+        row('Transfer over Bluetooth', UpdatePhase.readyToApply,
+            activeAt: UpdatePhase.transferring,
+            value: phase == UpdatePhase.transferring ? fraction : null),
+        row('Verify the image', UpdatePhase.readyToApply),
+        row('Commit update', UpdatePhase.done,
+            activeAt: UpdatePhase.readyToApply),
+      ];
+    }
     if (app.otaMethod == OtaMethod.wifi) {
       if (app.wifiOpsSupported) {
         return [
@@ -493,6 +527,20 @@ class _TransferScreenState extends State<TransferScreen> {
       TransferProgress? progress, int totalBytes) {
     if (phase == UpdatePhase.upToDate) {
       return 'Already up to date. Nothing was staged.';
+    }
+    if (app.otaMethod == OtaMethod.ble) {
+      if (phase == UpdatePhase.readyToApply) {
+        return app.linkDown
+            ? 'Verified. Reconnect the companion to commit the update.'
+            : 'Verified. Commit the update when ready.';
+      }
+      if (phase == UpdatePhase.transferring) {
+        final size = app.selectedImage?.length ?? 0;
+        return '${(fraction * 100).round()}% sent · '
+            '${formatBytes((size * fraction).round())} of ${formatBytes(size)}';
+      }
+      if (app.bleOtaProblem != null) return app.bleOtaProblem!;
+      return 'Getting ready…';
     }
     if (app.otaMethod == OtaMethod.wifi) {
       if (app.wifiPreflight) {
@@ -565,6 +613,22 @@ class _TransferScreenState extends State<TransferScreen> {
         onPressed: _retrying ? null : _retry,
         icon: const Icon(playIcon),
         label: Text(app.otaMethod == OtaMethod.lora ? 'Try again' : 'Retry'),
+      );
+    }
+    if (phase == UpdatePhase.readyToApply && app.linkDown) {
+      return FilledButton.icon(
+        onPressed: _reconnecting ? null : _reconnectForCommit,
+        icon: _reconnecting
+            ? const SizedBox(
+                width: 18,
+                height: 18,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: Color(0xFF1A1203),
+                ),
+              )
+            : const Icon(reconnectIcon),
+        label: Text(_reconnecting ? 'Reconnecting…' : 'Reconnect companion'),
       );
     }
     if (app.otaMethod != OtaMethod.lora && _error != null) {

@@ -131,6 +131,12 @@ First choose how the update reaches the repeater:
 
 - **Over the mesh** sends the image on the channel you choose below. This is
   the default and needs no WiFi.
+- **Over Bluetooth** connects this device directly to an nRF52 repeater that
+  advertises the fork's Bluetooth update service. The companion starts the
+  service, then the phone sends the same verified full-image update over
+  Bluetooth and waits for the same Commit step. No radio plan applies. If the
+  companion is connected over Bluetooth, the app releases it during the
+  transfer and reconnects it before commit; a TCP companion stays connected.
 - **Over WiFi** uses the repeater's WiFi. The app decides from read-only
   answers whether it will be on a `MeshCore-OTA` hotspot or on the repeater's
   own WiFi network. Only one of those is offered at a time. Recent fork
