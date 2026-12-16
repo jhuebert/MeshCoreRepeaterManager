@@ -278,6 +278,8 @@ void main() {
         find.textContaining(
             'All sent · waiting for repeater to confirm · 2 re-sends'),
         findsOneWidget);
+    expect(find.textContaining('left'), findsNothing);
+    expect(find.textContaining('Measuring time left'), findsNothing);
     expect(find.text('40%'), findsOneWidget);
   });
 
@@ -321,6 +323,8 @@ void main() {
       app.notifyListeners();
       await tester.pump();
       expect(find.text('100%'), findsOneWidget);
+      expect(find.text('Transfer complete.'), findsOneWidget);
+      expect(find.textContaining('sent ·'), findsNothing);
     }
   });
 

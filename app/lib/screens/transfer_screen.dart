@@ -528,6 +528,11 @@ class _TransferScreenState extends State<TransferScreen> {
     if (phase == UpdatePhase.readyToApply) {
       return 'Transfer complete. Commit the update when ready.';
     }
+    if (phase == UpdatePhase.applying ||
+        phase == UpdatePhase.verifying ||
+        phase == UpdatePhase.done) {
+      return 'Transfer complete.';
+    }
     if (progress == null) return 'Getting ready…';
     final total = progress.literalBytesTotal ?? totalBytes;
     final sent = progress.uniqueLiteralBytesSent ?? progress.literalBytesSent;
@@ -536,11 +541,14 @@ class _TransferScreenState extends State<TransferScreen> {
         progress.opsSent != null && progress.opsSent! >= progress.opsTotal;
     final allApplied = progress.opsApplied != null &&
         progress.opsApplied! >= progress.opsTotal;
+    if (allSent && !allApplied) {
+      // Everything is on the radio already; a countdown here would contradict
+      // the waiting state and is based on an older applied watermark anyway.
+      return 'All sent · waiting for repeater to confirm · '
+          '${progress.retries} re-sends';
+    }
     final suffix = '${progress.retries} re-sends'
         '${_etaSuffix(progress)}';
-    if (allSent && !allApplied) {
-      return 'All sent · waiting for repeater to confirm · $suffix';
-    }
     return '${formatBytes(shownSent)} / '
         '${formatBytes(total > 0 ? total : shownSent)} sent · $suffix';
   }
