@@ -46,6 +46,9 @@ accurate.
   downloads.
 - `packages/wifi_ota_core/` — pure-Dart AsyncElegantOTA client with an
   injectable HTTP client, MD5 helper and multipart upload. Original work, MIT.
+- `packages/ble_ota_core/` — pure-Dart BLE GATT transport client for the
+  fork's BLE OTA ops service: chunk framing, request/response exchange and
+  ops batches with an injectable transport. Original work, MIT.
 - `packages/mesh_protocol/` — pure-Dart protocol constants, codecs, identity,
   crypto, packet models/builders (MeshChameleon subtree).
 - `packages/device_link/` — pure-Dart `RadioLink` SPI, TCP/BLE/fake transports,
@@ -81,16 +84,23 @@ comparison unchanged. `FirmwareLibrary.findBaseFor` remains a legacy helper
 with no production caller; do not reintroduce a base picker or loose
 (version/board) base matching.
 
-The Radio step also chooses among three update paths: LoRa (the original
-pipeline), the ESP32 update page over WiFi, and a direct download performed by
-an observer repeater. WiFi modes are mutually exclusive and are decided from
-read-only facts before `start ota` is sent, so the sign-in probe never opens a
+The Radio step chooses among update paths: LoRa (the original pipeline), a
+direct BLE GATT transfer to an nRF52 repeater (`OTA_FEAT_BLE_OTA`), the
+ESP32 update page over WiFi, and a direct download performed by an observer
+repeater. WiFi modes are mutually exclusive and are decided from read-only
+facts before `start ota` is sent, so the sign-in probe never opens a
 web server. A stock ESP32 repeater can take a WiFi hotspot update after a
 fallback sign-in that skips the OTA handshake; its result is a version match,
 not a hash match. When a fork repeater advertises `OTA_FEAT_WIFI_OTA`,
 the app prefers the same LoRa op stream over WiFi HTTP (one window per POST
 to the port 8080 server) and falls back to the update page when the feature
-is missing. Observer downloads use `ota fetch ver/sha/start` and `ota
+is missing. When it advertises `OTA_FEAT_BLE_OTA`, `start ota` opens the BLE
+GATT update service instead of `BLEDfu`; the app connects directly to the
+repeater, sends the same full-image ops in windows, and uses the companion
+again for apply and verification. BLE OTA is offered on the platforms with a
+`flutter_blue_plus` implementation (Android, iOS, macOS and Linux); a BLE
+companion link is released during the direct transfer and reconnected for
+commit. Observer downloads use `ota fetch ver/sha/start` and `ota
 net`, then converge on the same `ota apply` commit as LoRa. The large
 repeater-management branch is reference work only; this line of work copies
 just the small WiFi helpers from it.
@@ -191,6 +201,18 @@ spec.
   `0x01..0x09` range (`0x08` is upstream's `subscribe`). Keep the app's
   `reqTypeOta` in sync with the repeater's constant; changing one alone breaks
   every update session.
+- BLE OTA ops mirror the firmware's `BleOtaOpsPolicy.h` in
+  `packages/ble_ota_core`: feature bit `OTA_FEAT_BLE_OTA = 0x400` in
+  `OP_INFO`/`OP_STATUS`, service `4f544f00-424c-454f-5441-000000000001`,
+  request characteristic `...0002` (write), response characteristic `...0003`
+  (notify). Request chunks are `[cmd][seq][flags][payload]`, response chunks
+  are `[seq][flags][payload]`; `cmd 1` is a CLI subcommand without the `ota `
+  prefix, `cmd 2` is the raw length-prefixed ops batch shared with WiFi. One
+  exchange at a time, sequence echoed, ATT MTU up to 247, 2048-byte request
+  cap, 192-byte response cap. `start ota` arms the service (`OK - mac: ...`)
+  and it stops on abort, apply/reboot or 120 s idle; staged bytes survive a
+  service timeout. Keep the app's eligibility gated on the feature bit, not
+  board inference.
 - Unknown ops are dropped silently; a stray unknown op **inside a staged
   stream aborts staging** — that is deliberate.
 - Don't reintroduce transport bindings ("wire v2") in docs/comments: nodes in
@@ -258,7 +280,10 @@ accounted for (e.g. `radio2`, `tempradio` on the node CLI itself).
   including radio2's preset when enabled, and there is no duration input:
   the repeater's temporary window is renewed in fixed chunks. Show the plan's
   validation before the Next action, and never continue with an invalid one.
-  Tempradio warns that an enabled radio2 is paused for the transfer.
+  Tempradio warns that an enabled radio2 is paused for the transfer. Method
+  order is Over the mesh, Over Bluetooth, Over WiFi, Download on the repeater;
+  Over Bluetooth is shown only when the node advertises `OTA_FEAT_BLE_OTA` and
+  the platform supports BLE, and no radio plan applies to it.
 - **Review**: a summary of everything selected before the update — companion
   and how it is connected, repeater name and board, current firmware, the
   firmware to install, image size, and the radio choice. No transfer time is

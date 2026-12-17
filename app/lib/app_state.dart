@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:ble_ota_core/ble_ota_core.dart';
 import 'package:companion_client/companion_client.dart';
 import 'package:crypto/crypto.dart';
 import 'package:device_link/device_link.dart';
@@ -14,6 +15,7 @@ import 'package:wifi_ota_core/wifi_ota_core.dart';
 
 import 'build_info.dart';
 import 'services/ble_device_link.dart';
+import 'services/ble_ota_connector.dart';
 import 'services/firmware_library.dart';
 import 'services/github_source.dart';
 import 'services/literal_compression.dart';
@@ -78,7 +80,7 @@ enum UpdatePhase {
 }
 
 /// How the selected image reaches the repeater.
-enum OtaMethod { lora, wifi, onlineFetch }
+enum OtaMethod { lora, ble, wifi, onlineFetch }
 
 /// Which WiFi path the repeater offers. A repeater can only use one at a time,
 /// so the app chooses from read-only facts before any command is sent.
@@ -184,6 +186,10 @@ class AppState extends ChangeNotifier {
 
   /// Test seam for the WiFi ops HTTP client.
   WifiOtaOpsClient? wifiOpsClientFactory;
+
+  /// Test seam for the direct BLE OTA connector; widget tests never touch
+  /// platform plugins.
+  BleOtaConnector? bleOtaConnectorFactory;
 
   RadioLink? _link;
   CompanionClient? _client;
@@ -318,6 +324,29 @@ class AppState extends ChangeNotifier {
       (nodeInfo?.supportsWifiOta ?? false) &&
       (nodeInfo?.slotSize ?? 0) > 0;
 
+  /// State for the direct BLE OTA ops transfer.
+  double bleOtaProgress = 0;
+  String? bleOtaProblem;
+
+  /// Host-platform check matching the companion BLE support. Overridable in
+  /// tests. Windows has no flutter_blue_plus implementation.
+  bool bleOtaPlatformSupported =
+      PlatformBleOtaConnector.bleOtaPlatformSupported;
+
+  /// True when the repeater advertises the BLE OTA ops feature and has an
+  /// OTA slot to stage into.
+  bool get bleOtaSupported =>
+      !wifiOnlyMode &&
+      bleOtaPlatformSupported &&
+      (nodeInfo?.supportsBleOta ?? false) &&
+      (nodeInfo?.slotSize ?? 0) > 0;
+
+  /// Drop BLE transfer state so the next attempt starts clean.
+  void clearBleRun() {
+    bleOtaProgress = 0;
+    bleOtaProblem = null;
+  }
+
   /// True after a WiFi ops transfer reached ready. Commit then goes over
   /// WiFi too; ElegantOTA reboots on upload and has no commit step.
   bool _wifiOpsActive = false;
@@ -356,6 +385,7 @@ class AppState extends ChangeNotifier {
     if (otaMethod == method) return;
     otaMethod = method;
     clearWifiRun();
+    clearBleRun();
     notifyListeners();
   }
 
@@ -1056,6 +1086,7 @@ class AppState extends ChangeNotifier {
     wifiSsid = null;
     verificationLevel = VerificationLevel.hash;
     clearWifiRun();
+    clearBleRun();
   }
 
   Future<void> _refreshContacts() async {
@@ -2532,28 +2563,205 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  /// Start the repeater's BLE OTA service over the companion CLI. The reply
+  /// is the same `OK - mac: ...` as the old DFU trigger; the OTA feature bit
+  /// in OP_INFO tells the app which service `start ota` opened.
+  Future<String> _startBleOtaOnRepeater(Contact t, UpdateFlow flow) async {
+    late final String reply;
+    try {
+      reply = await flow.client.remoteCli(t, 'start ota');
+    } catch (_) {
+      throw UpdateFlowException(
+          'No answer from the repeater. Outcome unknown; try again.');
+    }
+    final trimmed = reply.trim();
+    if (trimmed.toLowerCase().startsWith('err') || trimmed == 'Error') {
+      throw UpdateFlowException(
+        'The repeater could not start Bluetooth update. It may not be an '
+        'nRF52 OTA build.',
+        deviceReply: trimmed,
+      );
+    }
+    if (!isBleOtaStartReply(trimmed)) {
+      throw UpdateFlowException('The repeater did not start Bluetooth update.',
+          deviceReply: trimmed);
+    }
+    return trimmed;
+  }
+
+  /// Release the companion BLE link for the direct phone-to-repeater GATT
+  /// connection. The normal link watcher is paused so this intentional
+  /// release is not reported as a lost companion or armed for passive
+  /// reconnect while the direct BLE transfer runs. Returns true when a BLE
+  /// companion was suspended and must be restored.
+  Future<bool> _suspendCompanionForBle() async {
+    if (transportKind != 'ble' || _link == null) return false;
+    await _linkStateSub?.cancel();
+    _linkStateSub = null;
+    try {
+      await _link?.disconnect();
+    } catch (_) {}
+    linkDown = false;
+    notifyListeners();
+    return true;
+  }
+
+  /// Bring the companion back after the direct BLE session closes. A failed
+  /// reconnect keeps the staged image and leaves [linkDown] for the Transfer
+  /// screen's Reconnect companion action; it must not turn a finished BLE
+  /// transfer into a failure whose Retry would abort the verified staging.
+  Future<void> _restoreCompanionAfterBle() async {
+    try {
+      await reconnect();
+    } catch (e) {
+      log_('could not reconnect the companion: $e');
+      bleOtaProblem =
+          'The companion did not reconnect. Reconnect it, then commit the update.';
+      notifyListeners();
+    }
+  }
+
+  /// Direct BLE OTA ops to an nRF52 repeater. `start ota` arms the GATT
+  /// service over the companion, the phone connects to the repeater itself,
+  /// and the same full-image verified op stream as WiFi ops is sent in
+  /// windows. The companion is only needed to arm and later to commit/verify.
+  Future<void> runBleOtaUpdate({required String version}) async {
+    final t = target;
+    final flow = _flow;
+    final image = _selectedImage;
+    if (t == null || flow == null || image == null) {
+      throw StateError('update not ready');
+    }
+    if (!bleOtaSupported) {
+      throw UpdateFlowException(
+          'Bluetooth update is not available on this repeater');
+    }
+    cancelRequested = false;
+    bleOtaProblem = null;
+    bleOtaProgress = 0;
+    updatePhase = UpdatePhase.staging;
+    log_('starting Bluetooth update on the repeater');
+    notifyListeners();
+
+    var companionSuspended = false;
+    BleOtaSession? session;
+    try {
+      final startReply = await _startBleOtaOnRepeater(t, flow);
+      final mac = bleOtaMacFromStartReply(startReply);
+      companionSuspended = await _suspendCompanionForBle();
+      final connector = bleOtaConnectorFactory ?? PlatformBleOtaConnector();
+      if (!await connector.supported) {
+        throw const BleOtaConnectionException(
+            'Bluetooth update is not available on this platform.');
+      }
+      log_('connecting directly to the repeater over Bluetooth');
+      notifyListeners();
+      session = await connector.connect(mac: mac);
+      final active = session;
+      await _runOpsTransfer(_OpsTransport(
+        label: 'Bluetooth',
+        status: () => active.status(),
+        stage: ({
+          required int size,
+          required String shaHex,
+          required String version,
+        }) =>
+            active.stage(size: size, shaHex: shaHex, version: version),
+        postOps: (frames) => active.postOps(frames),
+        abort: () => active.abort(),
+        describeError: (e) => e is BleOtaOpsException
+            ? e.friendly
+            : 'Bluetooth update failed: $e',
+        setProblem: (message) => bleOtaProblem = message,
+        setProgress: (value) => bleOtaProgress = value,
+        onReady: () => bleOtaProgress = 1,
+      ));
+    } on BleOtaOpsException catch (e) {
+      if (updatePhase != UpdatePhase.readyToApply) {
+        updatePhase = UpdatePhase.failed;
+      }
+      bleOtaProblem = e.friendly;
+      notifyListeners();
+      throw UpdateFlowException(e.friendly);
+    } on BleOtaConnectionException catch (e) {
+      if (updatePhase != UpdatePhase.readyToApply) {
+        updatePhase = UpdatePhase.failed;
+      }
+      bleOtaProblem = e.friendly;
+      notifyListeners();
+      throw UpdateFlowException(e.friendly);
+    } on UpdateFlowException catch (e) {
+      if (updatePhase != UpdatePhase.readyToApply) {
+        updatePhase = UpdatePhase.failed;
+      }
+      bleOtaProblem ??= e.message;
+      notifyListeners();
+      rethrow;
+    } catch (e) {
+      if (updatePhase != UpdatePhase.readyToApply) {
+        updatePhase = UpdatePhase.failed;
+      }
+      final message = 'Bluetooth update failed: $e';
+      bleOtaProblem = message;
+      notifyListeners();
+      throw UpdateFlowException(message);
+    } finally {
+      try {
+        await session?.close();
+      } catch (_) {}
+      if (companionSuspended) await _restoreCompanionAfterBle();
+    }
+  }
+
   /// LoRa ops over WiFi. The op frames are the LoRa wire format sent as HTTP
   /// windows to the ops server started by the same `start ota`. Full image
   /// only, one POST per window, resume from the firmware next_expected.
-  Future<void> _runWifiOpsTransfer(Uri elegantBase) async {
+  Future<void> _runWifiOpsTransfer(Uri elegantBase) {
+    final opsBase = wifiOpsBase(elegantBase);
+    final client = wifiOpsClientFactory ?? WifiOtaOpsClient();
+    return _runOpsTransfer(_OpsTransport(
+      label: 'WiFi',
+      status: () => client.status(opsBase),
+      stage: ({
+        required int size,
+        required String shaHex,
+        required String version,
+      }) =>
+          client.stage(opsBase, size: size, shaHex: shaHex, version: version),
+      postOps: (frames) => client.postOps(opsBase, frames),
+      abort: () => client.abort(opsBase),
+      describeError: (e) =>
+          e is WifiOtaOpsException ? e.friendly : 'WiFi update failed: $e',
+      isMissing: (e) => e is WifiOtaOpsException && e.notFound,
+      setProblem: (message) => wifiProblem = message,
+      setProgress: (value) => wifiProgress = value,
+      onReady: () {
+        _wifiOpsActive = true;
+        wifiProgress = 1;
+      },
+    ));
+  }
+
+  /// Shared full-image ops transfer for the non-LoRa transports (WiFi HTTP
+  /// and direct BLE GATT). Status/stage/window/retry/poll behavior lives here
+  /// so both transports keep the same firmware contract and progress rules.
+  Future<void> _runOpsTransfer(_OpsTransport transport) async {
     final image = _selectedImage!;
     final info = nodeInfo!;
     if (image.length > info.slotSize) {
       throw UpdateFlowException(
           "image is larger than this repeater's update slot");
     }
-    final opsBase = wifiOpsBase(elegantBase);
-    final client = wifiOpsClientFactory ?? WifiOtaOpsClient();
     final ops = wireOpsFor([LiteralOp(image)]);
     final sha = sha256List(image);
     updatePhase = UpdatePhase.staging;
-    log_('arming the update over WiFi');
+    log_('arming the update over ${transport.label}');
     notifyListeners();
     // A retry after a dropped link resumes: the firmware keeps the staged
     // bytes across `stage` and answers the next ask with its watermark, so
     // only a stranded staging of another image is aborted.
     try {
-      final stale = OtaStatus.parse(await client.status(opsBase));
+      final stale = OtaStatus.parse(await transport.status());
       if (stale != null &&
           stale.state == OtaPhase.staging &&
           stale.size == image.length) {
@@ -2561,14 +2769,13 @@ class AppState extends ChangeNotifier {
             '${stale.size} bytes');
       } else if (stale != null &&
           (stale.state == OtaPhase.staging || stale.state == OtaPhase.ready)) {
-        await client.abort(opsBase);
+        await transport.abort();
       }
-    } on WifiOtaOpsException catch (e) {
-      if (e.notFound) rethrow;
+    } catch (e) {
+      if (transport.missing(e)) rethrow;
     }
     final shaHex = sha256.convert(image).toString();
-    final stageReply = await client.stage(
-      opsBase,
+    final stageReply = await transport.stage(
       size: image.length,
       shaHex: shaHex,
       version: selectedVersion ?? 'unknown',
@@ -2590,38 +2797,33 @@ class AppState extends ChangeNotifier {
     var cursor = 0;
     while (cursor < allFrames.length) {
       if (cancelRequested) {
-        try {
-          await client.abort(opsBase);
-        } catch (_) {}
-        const message = 'The upload was stopped.';
-        wifiProblem = message;
-        updatePhase = UpdatePhase.failed;
-        notifyListeners();
-        throw UpdateFlowException(message);
+        await _stopOpsTransfer(transport);
       }
       final window = opsWindow(allFrames, cursor);
       final end = cursor + window.length;
-      late final WifiOtaOpsResult result;
+      late OtaOpsReply result;
       var attempt = 0;
       while (true) {
         attempt++;
         try {
-          result = await client.postOps(opsBase, window);
+          result = await transport.postOps(window);
           break;
-        } on WifiOtaOpsException catch (e) {
-          if (e.notFound && cursor == 0) rethrow;
+        } catch (e) {
+          if (transport.missing(e) && cursor == 0) rethrow;
+          final friendly = transport.describeError(e);
           if (attempt >= 3) {
-            wifiProblem = e.friendly;
+            transport.setProblem(friendly);
             updatePhase = UpdatePhase.failed;
             notifyListeners();
             throw UpdateFlowException(
-                '${e.friendly}. The staged image was kept; retry to resume.');
+                '$friendly. The staged image was kept; retry to resume.');
           }
           // A lost reply is not proof of loss: resending a window the node
           // already applied is dropped in order, and the ask below repairs
           // the cursor. Three failed contacts mean the link is down.
-          log_('window at $cursor failed (${e.friendly}); resending');
-          await Future<void>.delayed(const Duration(seconds: 1));
+          log_('window at $cursor failed ($friendly); resending');
+          await _waitUnlessCancelled(const Duration(seconds: 1));
+          if (cancelRequested) await _stopOpsTransfer(transport);
         }
       }
       final status = OtaStatus.parse(result.status);
@@ -2637,44 +2839,37 @@ class AppState extends ChangeNotifier {
       } else {
         cursor = end;
       }
-      wifiProgress = cursor / allFrames.length;
+      transport.setProgress(cursor / allFrames.length);
       notifyListeners();
       if (status != null && status.state == OtaPhase.ready) {
         cursor = allFrames.length;
       }
     }
-    // The node verifies the SHA at OP_END in flash. Poll over WiFi until
-    // ready, never over the LoRa radio. A single HTTP hiccup must not fail a
-    // verified staging; retry until the deadline and honor Pause.
+    // The node verifies the SHA at OP_END in flash. Poll over the same
+    // transport until ready; a single hiccup must not fail a verified
+    // staging, so retry until the deadline and honor Pause.
     final deadline = DateTime.now().add(const Duration(seconds: 60));
     for (;;) {
       if (cancelRequested) {
-        try {
-          await client.abort(opsBase);
-        } catch (_) {}
-        const message = 'The upload was stopped.';
-        wifiProblem = message;
-        updatePhase = UpdatePhase.failed;
-        notifyListeners();
-        throw UpdateFlowException(message);
+        await _stopOpsTransfer(transport);
       }
       String text;
       try {
-        text = await client.status(opsBase);
-      } on WifiOtaOpsException catch (e) {
-        if (e.notFound || DateTime.now().isAfter(deadline)) {
-          throw UpdateFlowException(e.friendly);
+        text = await transport.status();
+      } catch (e) {
+        if (transport.missing(e) || DateTime.now().isAfter(deadline)) {
+          throw UpdateFlowException(transport.describeError(e));
         }
-        await Future<void>.delayed(const Duration(milliseconds: 500));
+        await _waitUnlessCancelled(const Duration(milliseconds: 500));
         continue;
       }
       final status = OtaStatus.parse(text);
       if (status == null) {
         if (DateTime.now().isAfter(deadline)) {
-          throw UpdateFlowException('unparseable WiFi status',
+          throw UpdateFlowException('unparseable ${transport.label} status',
               deviceReply: text);
         }
-        await Future<void>.delayed(const Duration(milliseconds: 500));
+        await _waitUnlessCancelled(const Duration(milliseconds: 500));
         continue;
       }
       if (status.state == OtaPhase.ready) break;
@@ -2686,13 +2881,23 @@ class AppState extends ChangeNotifier {
       if (DateTime.now().isAfter(deadline)) {
         throw UpdateFlowException('the node did not finish verifying in time');
       }
-      await Future<void>.delayed(const Duration(milliseconds: 500));
+      await _waitUnlessCancelled(const Duration(milliseconds: 500));
     }
-    _wifiOpsActive = true;
-    wifiProgress = 1;
+    transport.onReady();
     updatePhase = UpdatePhase.readyToApply;
-    log_('the repeater verified the image over WiFi');
+    log_('the repeater verified the image over ${transport.label}');
     notifyListeners();
+  }
+
+  Future<void> _stopOpsTransfer(_OpsTransport transport) async {
+    try {
+      await transport.abort();
+    } catch (_) {}
+    const message = 'The upload was stopped.';
+    transport.setProblem(message);
+    updatePhase = UpdatePhase.failed;
+    notifyListeners();
+    throw UpdateFlowException(message);
   }
 
   /// Save the recovery record for an observer download. The repeater holds
@@ -2869,8 +3074,10 @@ class AppState extends ChangeNotifier {
     if (t == null || flow == null) {
       throw StateError('update not ready');
     }
-    // WiFi paths do not touch the radio, compare hashes, or arm an op stream.
+    // WiFi and Bluetooth paths do not touch the radio, compare hashes, or arm
+    // an op stream.
     if (otaMethod == OtaMethod.wifi) return runWifiUpload(version: version);
+    if (otaMethod == OtaMethod.ble) return runBleOtaUpdate(version: version);
     if (otaMethod == OtaMethod.onlineFetch) {
       return runOnlineFetch(version: version);
     }
@@ -4207,6 +4414,40 @@ class AppState extends ChangeNotifier {
 
   static Uint8List sha256List(List<int> data) =>
       Uint8List.fromList(sha256.convert(data).bytes);
+}
+
+/// Transport adapter used by the shared ops transfer loop. Both WiFi HTTP
+/// and direct BLE GATT feed the same status/stage/window/poll pipeline.
+class _OpsTransport {
+  _OpsTransport({
+    required this.label,
+    required this.status,
+    required this.stage,
+    required this.postOps,
+    required this.abort,
+    required this.describeError,
+    required this.setProblem,
+    required this.setProgress,
+    required this.onReady,
+    this.isMissing,
+  });
+
+  final String label;
+  final Future<String> Function() status;
+  final Future<String> Function({
+    required int size,
+    required String shaHex,
+    required String version,
+  }) stage;
+  final Future<OtaOpsReply> Function(List<Uint8List> frames) postOps;
+  final Future<String> Function() abort;
+  final String Function(Object error) describeError;
+  final bool Function(Object error)? isMissing;
+  final void Function(String? message) setProblem;
+  final void Function(double value) setProgress;
+  final void Function() onReady;
+
+  bool missing(Object error) => isMissing?.call(error) ?? false;
 }
 
 /// A firmware version this device has images for: the offline view's unit.

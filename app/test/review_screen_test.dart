@@ -331,4 +331,20 @@ void reviewSummaryTests() {
     expect(find.text('WiFi, repeater hotspot'), findsOneWidget);
     expect(find.text('Radio'), findsNothing);
   });
+
+  testWidgets('the review explains a direct BLE update', (tester) async {
+    _bigView(tester);
+    final app = _app(mode: RadioMode.tempRadio)
+      ..nodeStatus = nodeStatus()
+      ..otaMethod = OtaMethod.ble;
+    await tester.pumpWidget(wrap(app, const ReviewScreen()));
+    await tester.pump();
+
+    expect(find.text('Over Bluetooth'), findsOneWidget);
+    expect(
+        find.textContaining(
+            'This device connects directly to the repeater over Bluetooth'),
+        findsOneWidget);
+    expect(find.text('Radio'), findsNothing);
+  });
 }

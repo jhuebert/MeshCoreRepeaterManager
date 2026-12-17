@@ -1,0 +1,18 @@
+name: ble_ota_core
+description: >-
+  Pure-Dart client for the fork's BLE GATT LoRa OTA ops transport. Chunk
+  framing, request/response exchange and ops batches with an injectable
+  transport; no Flutter or platform imports.
+version: 0.1.0
+publish_to: none
+
+environment:
+  sdk: ^3.5.0
+
+dependencies:
+  ota_core:
+    path: ../ota_core
+
+dev_dependencies:
+  test: ^1.25.0
+  lints: ^6.0.0

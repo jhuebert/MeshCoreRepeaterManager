@@ -91,6 +91,17 @@ class ReviewScreen extends StatelessWidget {
           InfoRow(
               label: 'Image size', value: formatBytes(imageBytes), mono: false),
           InfoRow(label: 'Update via', value: _methodLabel(app), mono: false),
+          if (app.otaMethod == OtaMethod.ble)
+            const Padding(
+              padding: EdgeInsets.fromLTRB(16, 6, 16, 0),
+              child: Text(
+                'This device connects directly to the repeater over Bluetooth '
+                'for the transfer. The companion starts the update and verifies '
+                'it afterwards.',
+                style: TextStyle(
+                    color: OtaTheme.textMuted, fontSize: 12, height: 1.45),
+              ),
+            ),
           if (usesRadio)
             InfoRow(label: 'Radio', value: _radioLabel(app), mono: false),
           if (usesRadio &&
@@ -146,6 +157,7 @@ class ReviewScreen extends StatelessWidget {
 
   String _methodLabel(AppState app) => switch (app.otaMethod) {
         OtaMethod.lora => 'The mesh, on the channel below',
+        OtaMethod.ble => 'Over Bluetooth',
         OtaMethod.onlineFetch => 'Downloaded by the repeater',
         OtaMethod.wifi => app.wifiMode == WifiUploadMode.lan
             ? 'WiFi, your network'
