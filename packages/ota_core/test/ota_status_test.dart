@@ -131,4 +131,48 @@ void main() {
       expect(isCliErrorReply('OK - applied; rebooting'), isFalse);
     });
   });
+
+  group('describeOtaError', () {
+    test('keeps battery, busy, range, and boot details', () {
+      expect(describeOtaError(OtaCliCommand.stage, 'Err - battery'),
+          contains('battery gate active'));
+      expect(describeOtaError(OtaCliCommand.stage, 'Err - busy'),
+          contains('staging or online fetch'));
+      expect(describeOtaError(OtaCliCommand.stage, 'Err - range'),
+          contains('size must be'));
+      expect(describeOtaError(OtaCliCommand.stage, 'Err - sha'),
+          contains('sha256'));
+      expect(describeOtaError(OtaCliCommand.stage, 'Err - failed'),
+          contains('rng unavailable'));
+      expect(describeOtaError(OtaCliCommand.apply, 'Err - state'),
+          contains('no verified staging'));
+      expect(describeOtaError(OtaCliCommand.apply, 'Err - failed'),
+          contains('boot'));
+      expect(describeOtaError(OtaCliCommand.rollback, 'Err - busy'),
+          contains('staging busy'));
+      expect(describeOtaError(OtaCliCommand.fetchStart, 'Err - battery'),
+          contains('battery gate active; download refused'));
+      expect(describeOtaError(OtaCliCommand.fetchStart, 'Err - state'),
+          contains('set ver and sha'));
+      expect(describeOtaError(OtaCliCommand.fetchSha, 'Err - sha'),
+          contains('sha256'));
+      expect(describeOtaError(OtaCliCommand.fetchVer, 'Err - value'),
+          contains('invalid version token'));
+      for (final command in [
+        OtaCliCommand.fetchVer,
+        OtaCliCommand.fetchSha,
+        OtaCliCommand.fetchStart,
+      ]) {
+        expect(describeOtaError(command, 'Err - unsupported'),
+            contains('cannot download releases itself'));
+      }
+    });
+
+    test('passes descriptive old-firmware replies through unchanged', () {
+      const old = 'Err - battery gate active; staging refused';
+      expect(describeOtaError(OtaCliCommand.stage, old), old);
+      expect(describeOtaError(OtaCliCommand.stage, 'Err - strange'),
+          'Err - strange');
+    });
+  });
 }

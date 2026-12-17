@@ -164,3 +164,53 @@ bool isRollbackReply(String reply) =>
 /// `Err - ...` is the failure marker for every ota CLI command.
 bool isCliErrorReply(String reply) =>
     reply.trim().toLowerCase().startsWith('err -');
+
+/// The `ota` operation whose failure reply is being described.
+enum OtaCliCommand { stage, apply, rollback, fetchVer, fetchSha, fetchStart }
+
+/// Translate the compact failure categories returned by newer firmware into
+/// operator-facing detail. Descriptive replies from older firmware pass
+/// through unchanged, and unknown replies are returned as-is.
+String describeOtaError(OtaCliCommand command, String reply) {
+  final raw = reply.trim();
+  final detail = switch ((command, raw.toLowerCase())) {
+    (OtaCliCommand.stage, 'err - battery') =>
+      'battery gate active; staging refused',
+    (OtaCliCommand.stage, 'err - busy') =>
+      'the repeater is busy with another staging or online fetch',
+    (OtaCliCommand.stage, 'err - range') =>
+      'size must be 1..2147483647 and fit the slot; ver must be 1..63 bytes',
+    (OtaCliCommand.stage, 'err - sha') => 'sha256 must be 64 hex chars',
+    (OtaCliCommand.stage, 'err - unsupported') =>
+      'OTA unsupported on this platform',
+    (OtaCliCommand.stage, 'err - failed') =>
+      'could not arm staging; rng unavailable',
+    (OtaCliCommand.apply, 'err - state') =>
+      'no verified staging (see ota status)',
+    (OtaCliCommand.apply, 'err - failed') =>
+      'could not arm the boot health marker or set boot partition',
+    (OtaCliCommand.rollback, 'err - busy') => 'staging busy; abort first',
+    (OtaCliCommand.rollback, 'err - failed') => 'could not set boot partition',
+    (OtaCliCommand.fetchVer, 'err - busy') =>
+      'fetch already active; abort first',
+    (OtaCliCommand.fetchVer, 'err - value') => 'invalid version token',
+    (OtaCliCommand.fetchVer, 'err - unsupported') =>
+      'the repeater cannot download releases itself',
+    (OtaCliCommand.fetchSha, 'err - busy') =>
+      'fetch already active; abort first',
+    (OtaCliCommand.fetchSha, 'err - sha') => 'sha256 must be 64 hex chars',
+    (OtaCliCommand.fetchSha, 'err - unsupported') =>
+      'the repeater cannot download releases itself',
+    (OtaCliCommand.fetchStart, 'err - state') => 'set ver and sha first',
+    (OtaCliCommand.fetchStart, 'err - busy') =>
+      'staging or fetch already active; abort first',
+    (OtaCliCommand.fetchStart, 'err - battery') =>
+      'battery gate active; download refused',
+    (OtaCliCommand.fetchStart, 'err - unsupported') =>
+      'the repeater cannot download releases itself',
+    (OtaCliCommand.fetchStart, 'err - value') => 'invalid version token',
+    (_, 'err - usage') => 'bad command form or extra words',
+    _ => null,
+  };
+  return detail ?? raw;
+}

@@ -24,6 +24,9 @@ class TransferProgress {
     this.effectiveWindowSize,
     this.duplicateOps = 0,
     this.failedAsks = 0,
+    this.opsSent,
+    this.uniqueLiteralBytesSent,
+    this.literalBytesTotal,
   });
 
   final TransferPhase phase;
@@ -58,6 +61,23 @@ class TransferProgress {
   /// Window the sender will use for the next window, after AIMD adaptation
   /// for this window. Null for progress built outside a live transfer.
   final int? effectiveWindowSize;
+
+  /// Distinct stream ops handed to the radio at least once, excluding OP_END.
+  /// Re-sends do not advance it. Null for progress built outside a live
+  /// transfer.
+  final int? opsSent;
+
+  /// Literal payload bytes handed to the radio at least once, counted smoothly
+  /// across compressed chunks and never including re-sends. The fixed
+  /// counterpart is [literalBytesTotal]. Null for progress built outside a live
+  /// transfer.
+  final int? uniqueLiteralBytesSent;
+
+  /// Literal payload bytes in the stream once. Unlike the historical
+  /// [literalBytesSent] counter this is fixed for the whole transfer, so a
+  /// progress line never grows its own total when bytes are re-sent. Null for
+  /// progress built outside a live transfer.
+  final int? literalBytesTotal;
 
   double? get fraction {
     final applied = opsApplied;
@@ -471,6 +491,8 @@ class OtaTransfer {
     retries = cumulativeRetries;
     _duplicateOps = cumulativeDuplicateOps;
     failedAsks = cumulativeFailedAsks;
+    _frameLiteralWeights = _literalProgressWeights(wireOps.frames);
+    _frameSent = List<bool>.filled(wireOps.frames.length, false);
     if (resumeFrom > 1) {
       // Include the already-sent prefix in the cumulative transfer metrics.
       // The session is still the same update: those bytes went out before the
@@ -487,6 +509,7 @@ class OtaTransfer {
           literalBytesSent +=
               frame[5] | (frame[6] << 8) | (frame[7] << 16) | (frame[8] << 24);
         }
+        _markFrameSent(i, frame);
       }
     }
   }
@@ -676,6 +699,11 @@ class OtaTransfer {
   int literalBytesSent = 0;
   int retries = 0;
 
+  late final List<int> _frameLiteralWeights;
+  late final List<bool> _frameSent;
+  int _opsSent = 0;
+  int _uniqueLiteralBytesSent = 0;
+
   /// Asks that got no OP_REPORT, counted separately from [retries].
   int failedAsks = 0;
 
@@ -763,6 +791,16 @@ class OtaTransfer {
         }
         final windowStart = cursor;
         cursor = windowEnd;
+        if (windowEnd >= wireOps.frames.length) {
+          // Everything is on the radio. Let the UI explain why the bar is not
+          // at 100% yet while the final acknowledgement is outstanding, instead
+          // of leaving the last window's snapshot frozen on screen.
+          _emitProgress(
+            phase: TransferPhase.sending,
+            opsApplied: _lastOpsApplied,
+            literalBytes: literalBytesSent,
+          );
+        }
         final outcome = await _askUntilInSync(windowStart, cursor);
         if (outcome.cleanWindow) _growAfterCleanWindow();
         final applied = outcome.nextExpected;
@@ -906,7 +944,7 @@ class OtaTransfer {
             seq++) {
           if (report.has(seq)) continue;
           _throwIfCancelled();
-          await _sendOp(wireOps.frames[seq - 1]);
+          await _sendOp(wireOps.frames[seq - 1], opIndex: seq);
           _duplicateOps++;
           retries++;
         }
@@ -956,7 +994,7 @@ class OtaTransfer {
       if (rounds.isOdd && resumeIdx > windowStart) resumeIdx--;
       for (var i = resumeIdx; i < windowEnd && i < wireOps.frames.length; i++) {
         _throwIfCancelled();
-        await _sendOp(wireOps.frames[i]);
+        await _sendOp(wireOps.frames[i], opIndex: i + 1);
         _duplicateOps++;
         retries++;
       }
@@ -1180,6 +1218,7 @@ class OtaTransfer {
           (otaFrame[7] << 16) |
           (otaFrame[8] << 24);
     }
+    if (opIndex != null) _markFrameSent(opIndex - 1, otaFrame);
     final spacing = spacingAfterFrame(otaFrame);
     if (spacing > Duration.zero) {
       await Future<void>.delayed(spacing);
@@ -1206,6 +1245,62 @@ class OtaTransfer {
     }
   }
 
+  void _markFrameSent(int index, Uint8List frame) {
+    if (index < 0 || index >= _frameSent.length || _frameSent[index]) return;
+    _frameSent[index] = true;
+    _uniqueLiteralBytesSent += _frameLiteralWeights[index];
+    if (frame.length > 2 && frame[2] != otaOpEnd) _opsSent++;
+  }
+
+  /// Split each compressed block's original byte count across its wire chunks,
+  /// so progress advances with the chunks actually sent instead of jumping to
+  /// the whole block on its START chunk (or past the total on a re-send).
+  static List<int> _literalProgressWeights(List<Uint8List> frames) {
+    final weights = List<int>.filled(frames.length, 0);
+    var i = 0;
+    while (i < frames.length) {
+      final frame = frames[i];
+      if (frame.length >= 7 && frame[2] == otaOpLiteral) {
+        weights[i] = frame[5] | (frame[6] << 8);
+        i++;
+        continue;
+      }
+      if (frame.length >= 12 &&
+          (frame[2] == otaOpLiteralZ || frame[2] == otaOpStreamChunk) &&
+          (frame[11] & otaLzStart) != 0) {
+        final original =
+            frame[5] | (frame[6] << 8) | (frame[7] << 16) | (frame[8] << 24);
+        final start = i;
+        final chunkBytes = <int>[];
+        while (i < frames.length) {
+          final chunk = frames[i];
+          if (chunk.length < 12 ||
+              (chunk[2] != otaOpLiteralZ && chunk[2] != otaOpStreamChunk)) {
+            break;
+          }
+          chunkBytes.add(chunk.length - otaFrameOverhead - otaLzBodyOverhead);
+          final end = (chunk[11] & otaLzEnd) != 0;
+          i++;
+          if (end) break;
+        }
+        final totalChunks = chunkBytes.fold<int>(0, (sum, n) => sum + n);
+        var assigned = 0;
+        for (var k = 0; k < chunkBytes.length; k++) {
+          final share = k == chunkBytes.length - 1
+              ? original - assigned
+              : totalChunks == 0
+                  ? 0
+                  : original * chunkBytes[k] ~/ totalChunks;
+          assigned += share;
+          weights[start + k] = share;
+        }
+        continue;
+      }
+      i++;
+    }
+    return weights;
+  }
+
   void _emitProgress({
     required TransferPhase phase,
     required int? opsApplied,
@@ -1229,6 +1324,9 @@ class OtaTransfer {
           ? null
           : (opsApplied - opsAtResume).clamp(0, total),
       effectiveWindowSize: _effectiveWindowSize,
+      opsSent: _opsSent,
+      uniqueLiteralBytesSent: _uniqueLiteralBytesSent,
+      literalBytesTotal: wireOps.uniqueLiteralBytes,
     ));
   }
 }

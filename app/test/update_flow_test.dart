@@ -286,6 +286,9 @@ class _FakeCompanion {
   /// Reply to the read-only radio2 status query used during probe.
   String radio2StatusReply = 'off; preset=0,0,0,0';
 
+  /// Override for a `radio2 <preset>` command; null succeeds.
+  String? radio2CommandReply;
+
   /// Reply to the `get dutycycle` read used during probe; null answers
   /// like old firmware (unknown command).
   String? dutycycleReply;
@@ -501,6 +504,9 @@ class _FakeCompanion {
     }
     if (command == 'version') return '$_nodeVersion (Build: Nov 11 2026)';
     if (command == 'radio2 status') return radio2StatusReply;
+    if (command.startsWith('radio2 ')) {
+      return radio2CommandReply ?? 'OK - radio2 914,125,9,5';
+    }
     if (command == 'get dutycycle') {
       return dutycycleReply ?? 'Err - unknown command';
     }
@@ -2345,6 +2351,41 @@ void main() {
     expect(app.updatePhase, UpdatePhase.readyToApply);
     expect(app.log.any((line) => line.contains('link check had no answer')),
         isTrue);
+  });
+
+  test('a compact radio2 refusal is translated for the operator', () async {
+    const env = 'Xiao_S3_WIO_repeater';
+    final base = _FakeCompanion._pattern(0x55, 512);
+    final image = Uint8List.fromList(base);
+    image[4] ^= 0xFF;
+    fake.setRunningForTest(base);
+    fake.advertiseNewOps = true;
+    fake.radio2CommandReply = 'Err - state';
+
+    final app = AppState();
+    final lib = FakeLibrary();
+    app.library = lib;
+    app.tcpLinkFactory = (_, __) => fake.link;
+    await app.connectTcp(host: 'unused', port: 0);
+    final entry = lib.addImage(image, env: env, version: 'v1.18.0-r4');
+    app.libraryEntries = await lib.list();
+    app.selectTarget(fake.target);
+    await app.probe();
+    await app.selectLibraryEntryForUpdate(entry);
+    app.radioPlan = RadioPlan(
+      mode: RadioMode.radio2,
+      preset: RadioPlan.suggestRadio2(app.livePreset!),
+    );
+
+    await expectLater(
+      app.runUpdate(version: entry.version),
+      throwsA(isA<UpdateFlowException>().having(
+        (e) => e.deviceReply,
+        'deviceReply',
+        contains('radio2 conflicts'),
+      )),
+    );
+    expect(app.updatePhase, UpdatePhase.failed);
   });
 
   test('a temporary-channel update arms the node and tunes the companion',

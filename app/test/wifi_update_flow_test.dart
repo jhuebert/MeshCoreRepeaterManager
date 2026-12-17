@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:companion_client/companion_client.dart';
 import 'package:device_link/device_link.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -56,6 +58,81 @@ void main() {
       throwsA(isA<UpdateFlowException>()),
     );
     expect(client.commands, hasLength(2));
+  });
+
+  test('compact fetch refusals keep operator detail', () async {
+    Future<UpdateFlowException> refuse(Map<String, String> replies) async {
+      final client = _ScriptedClient(FakeDeviceLink(), replies);
+      final flow = UpdateFlow(client: client, link: client.link);
+      try {
+        await flow.startOnlineFetch(contact('Roof'), '1.18.0-r4', sha);
+      } on UpdateFlowException catch (e) {
+        return e;
+      }
+      fail('expected throw');
+    }
+
+    final verError = await refuse({'ota fetch ver': 'Err - value'});
+    expect(verError.deviceReply, contains('invalid version token'));
+
+    final unsupported = await refuse({'ota fetch ver': 'Err - unsupported'});
+    expect(
+        unsupported.deviceReply, contains('cannot download releases itself'));
+
+    final shaError = await refuse({
+      'ota fetch ver': 'OK - online version set ver=1.18.0-r4',
+      'ota fetch sha': 'Err - sha',
+    });
+    expect(shaError.deviceReply, contains('sha256 must be 64 hex chars'));
+
+    final startError = await refuse({
+      'ota fetch ver': 'OK - online version set ver=1.18.0-r4',
+      'ota fetch sha': 'OK - online sha set sha=39483a72',
+      'ota fetch start': 'Err - battery',
+    });
+    expect(startError.deviceReply,
+        contains('battery gate active; download refused'));
+  });
+
+  test('compact apply and rollback refusals keep operator detail', () async {
+    final client = _ScriptedClient(FakeDeviceLink(), {
+      'ota apply': 'Err - state',
+      'ota rollback': 'Err - busy',
+    });
+    final flow = UpdateFlow(client: client, link: client.link);
+    await expectLater(
+      flow.apply(contact('Roof')),
+      throwsA(isA<UpdateFlowException>().having(
+        (e) => e.deviceReply,
+        'deviceReply',
+        contains('no verified staging'),
+      )),
+    );
+    await expectLater(
+      flow.rollback(contact('Roof')),
+      throwsA(isA<UpdateFlowException>().having(
+        (e) => e.deviceReply,
+        'deviceReply',
+        contains('staging busy'),
+      )),
+    );
+  });
+
+  test('compact stage refusal keeps battery detail', () async {
+    final client = _ScriptedClient(FakeDeviceLink(), {
+      'ota status':
+          'running=v1 sha=0000000000000000 state=idle size=0 off=0 err=0',
+      'ota stage': 'Err - battery',
+    });
+    final flow = UpdateFlow(client: client, link: client.link);
+    await expectLater(
+      flow.stage(contact('Roof'), Uint8List.fromList([1, 2, 3]), version: 'v1'),
+      throwsA(isA<UpdateFlowException>().having(
+        (e) => e.deviceReply,
+        'deviceReply',
+        contains('battery gate active; staging refused'),
+      )),
+    );
   });
 
   test('net status parses the frozen line and tolerates a lost reply',

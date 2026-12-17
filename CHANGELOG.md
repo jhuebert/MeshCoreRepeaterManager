@@ -10,6 +10,11 @@ All notable changes to MeshCoreRepeaterManager are documented here. The format f
 
 - **Updates over Bluetooth directly to an nRF52 repeater.** When a repeater advertises the fork's BLE OTA ops feature (`OTA_FEAT_BLE_OTA`), the Radio step offers **Over Bluetooth**. The companion starts the repeater's BLE update service, then this device connects directly to the repeater and sends the same verified full-image op stream used over WiFi, with resume and a Commit step. The companion is released while a Bluetooth companion link would conflict with the direct connection and brought back before apply; apply and hash verification stay on the companion. The method is hidden on platforms without Bluetooth support.
 
+### Fixed
+
+- **Transfer progress stays consistent with the repeater.** The progress line now uses one fixed total and no longer counts re-sends as progress, so it cannot grow from 8 KB to 9 KB or claim everything is sent while the bar is still low. When all data is out but the repeater has not confirmed it yet, the line says it is waiting for confirmation with no countdown. The bar also shows 100% and the status line stops showing transfer counts once the update moves to the next step, even if the final progress update did not reach 100%.
+- **Compact repeater refusals still explain what to fix.** Newer fork firmware reports failures as compact categories (`Err - battery`, `Err - state`, `Err - range`, and so on). The app now translates those replies for OTA staging, apply, rollback, online fetch setup, and radio2 setup into the specific reason (battery gate, staging busy, invalid size or SHA-256, overlapping radio settings, and so on), while descriptive replies from older firmware are shown unchanged.
+
 ## [1.5.3] - 2026-12-15
 
 ## MeshCoreRepeaterManager 1.5.3

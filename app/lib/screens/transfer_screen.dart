@@ -183,8 +183,14 @@ class _TransferScreenState extends State<TransferScreen> {
     final target = app.target;
     final method = app.otaMethod;
     final net = app.onlineNetStatus;
-    final terminal = phase == UpdatePhase.upToDate;
-    final fraction = terminal
+    // Once the transfer has moved on, the bar is done even if the last
+    // progress snapshot never caught up to 100%.
+    final completed = phase == UpdatePhase.upToDate ||
+        phase == UpdatePhase.readyToApply ||
+        phase == UpdatePhase.applying ||
+        phase == UpdatePhase.verifying ||
+        phase == UpdatePhase.done;
+    final fraction = completed
         ? 1.0
         : method == OtaMethod.ble
             ? app.bleOtaProgress
@@ -567,11 +573,32 @@ class _TransferScreenState extends State<TransferScreen> {
       }
       return 'Preparing the download on the repeater…';
     }
+    if (phase == UpdatePhase.readyToApply) {
+      return 'Transfer complete. Commit the update when ready.';
+    }
+    if (phase == UpdatePhase.applying ||
+        phase == UpdatePhase.verifying ||
+        phase == UpdatePhase.done) {
+      return 'Transfer complete.';
+    }
     if (progress == null) return 'Getting ready…';
-    return '${formatBytes(progress.literalBytesSent)} / '
-        '${formatBytes(totalBytes < progress.literalBytesSent ? progress.literalBytesSent : totalBytes)} sent · '
-        '${progress.retries} re-sends'
+    final total = progress.literalBytesTotal ?? totalBytes;
+    final sent = progress.uniqueLiteralBytesSent ?? progress.literalBytesSent;
+    final shownSent = total > 0 && sent > total ? total : sent;
+    final allSent =
+        progress.opsSent != null && progress.opsSent! >= progress.opsTotal;
+    final allApplied = progress.opsApplied != null &&
+        progress.opsApplied! >= progress.opsTotal;
+    if (allSent && !allApplied) {
+      // Everything is on the radio already; a countdown here would contradict
+      // the waiting state and is based on an older applied watermark anyway.
+      return 'All sent · waiting for repeater to confirm · '
+          '${progress.retries} re-sends';
+    }
+    final suffix = '${progress.retries} re-sends'
         '${_etaSuffix(progress)}';
+    return '${formatBytes(shownSent)} / '
+        '${formatBytes(total > 0 ? total : shownSent)} sent · $suffix';
   }
 
   Widget _buildFooter(BuildContext context, AppState app, UpdatePhase phase) {

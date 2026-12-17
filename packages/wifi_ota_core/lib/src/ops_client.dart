@@ -100,7 +100,8 @@ class WifiOtaOpsClient {
     }
     if (response.statusCode != 200 || parseStageToken(body) == null) {
       throw WifiOtaOpsException(
-        'Staging was refused (${response.statusCode}: $body)',
+        'Staging was refused (${response.statusCode}: '
+        '${ota.describeOtaError(ota.OtaCliCommand.stage, body)})',
         statusCode: response.statusCode,
       );
     }
@@ -169,8 +170,10 @@ class WifiOtaOpsClient {
       throw WifiOtaOpsException('WiFi OTA not found', statusCode: 404);
     }
     if (response.statusCode != 200) {
+      final body = response.body.trim();
       throw WifiOtaOpsException(
-        'Apply was refused (${response.statusCode}: ${response.body.trim()})',
+        'Apply was refused (${response.statusCode}: '
+        '${ota.describeOtaError(ota.OtaCliCommand.apply, body)})',
         statusCode: response.statusCode,
       );
     }

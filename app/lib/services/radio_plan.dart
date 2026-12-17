@@ -244,3 +244,29 @@ class RadioPlan {
   /// preset it was on before the plan moved it.
   static LoRaPreset restorePreset(LoRaPreset live) => live;
 }
+
+/// The radio2 command whose refusal reply is being described.
+enum Radio2Command { preset, policy, advert }
+
+/// Translate the compact radio2 failure categories into operator-facing
+/// detail. Descriptive replies from older firmware pass through unchanged.
+String describeRadio2Error(String reply,
+    {Radio2Command command = Radio2Command.preset}) {
+  final raw = reply.trim();
+  final detail = switch ((command, raw.toLowerCase())) {
+    (_, 'err - state') =>
+      'radio2 conflicts with the repeater radio settings: turn off '
+          'radio.rxps or extra.sf, or move the preset so it does not overlap '
+          'the live radio',
+    (Radio2Command.preset, 'err - value') =>
+      'the radio2 preset is malformed or cannot be scanned without degrading '
+          'the live radio',
+    (Radio2Command.policy, 'err - value') =>
+      'the radio2 policy must be same, other, both, or drop',
+    (Radio2Command.advert, 'err - value') =>
+      'the radio2 advert must be primary or both',
+    (_, 'err - usage') => 'the repeater did not understand the radio2 command',
+    _ => null,
+  };
+  return detail ?? raw;
+}
