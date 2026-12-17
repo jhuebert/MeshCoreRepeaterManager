@@ -13,6 +13,7 @@ All notable changes to MeshCoreRepeaterManager are documented here. The format f
 
 ### Fixed
 
+- **Bluetooth op windows no longer fail while an ESP32 repeater is writing flash.** A tiny delta can put a whole-image stream block in one window; the repeater may take tens of seconds to reconstruct and stage it before answering. OPS batches now use a longer timeout than CLI/query exchanges, so the update waits for the verified image instead of timing out and resending.
 - **Transfer progress stays consistent with the repeater.** The progress line now uses one fixed total and no longer counts re-sends as progress, so it cannot grow from 8 KB to 9 KB or claim everything is sent while the bar is still low. When all data is out but the repeater has not confirmed it yet, the line says it is waiting for confirmation with no countdown. The bar also shows 100% and the status line stops showing transfer counts once the update moves to the next step, even if the final progress update did not reach 100%.
 - **Compact repeater refusals still explain what to fix.** Newer fork firmware reports failures as compact categories (`Err - battery`, `Err - state`, `Err - range`, and so on). The app now translates those replies for OTA staging, apply, rollback, online fetch setup, and radio2 setup into the specific reason (battery gate, staging busy, invalid size or SHA-256, overlapping radio settings, and so on), while descriptive replies from older firmware are shown unchanged.
 

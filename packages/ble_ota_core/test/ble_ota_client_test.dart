@@ -321,6 +321,25 @@ void main() {
       );
     });
 
+    test('an ops batch uses opsTimeout for slow repeater flash writes',
+        () async {
+      final transport = _FakeTransport(mtu: 247);
+      final firmware = _FakeFirmware(transport)..omitResponse = true;
+      transport.firmware = firmware;
+      final client = BleOtaOpsClient(
+        transport: transport,
+        timeout: const Duration(seconds: 1),
+        opsTimeout: const Duration(milliseconds: 20),
+      );
+      await expectLater(
+        client.postOps([
+          Uint8List.fromList([0x4F, 0x54, 0x00, 0x00, 0x00])
+        ]),
+        throwsA(isA<BleOtaOpsException>()
+            .having((e) => e.friendly, 'friendly', contains('timed out'))),
+      );
+    });
+
     test('write failures, stream errors and close become friendly errors',
         () async {
       final transport = _FakeTransport(mtu: 247);

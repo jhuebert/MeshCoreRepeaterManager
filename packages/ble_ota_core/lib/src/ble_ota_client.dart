@@ -62,10 +62,17 @@ class BleOtaOpsClient implements BleOtaSession {
   BleOtaOpsClient({
     required this.transport,
     this.timeout = const Duration(seconds: 30),
+    this.opsTimeout = const Duration(seconds: 120),
   });
 
   final BleOtaTransport transport;
   final Duration timeout;
+
+  /// Timeout for one OPS batch. A single stream block can make the repeater
+  /// reconstruct and flash a large part of the image before it can answer
+  /// (for example a tiny delta into an ESP32 observer), which can take longer
+  /// than the ordinary CLI/query timeout.
+  final Duration opsTimeout;
 
   int _nextSeq = 0;
   Future<void> _queue = Future<void>.value();
@@ -131,7 +138,8 @@ class BleOtaOpsClient implements BleOtaSession {
       throw const BleOtaOpsException('ops window is too large.');
     }
     return _serial(() async {
-      final reply = await _requestBytes(bleOtaCmdOps, batch);
+      final reply =
+          await _requestBytes(bleOtaCmdOps, batch, requestTimeout: opsTimeout);
       final text = utf8.decode(reply, allowMalformed: true);
       final trimmed = text.trim();
       if (trimmed.toLowerCase().startsWith('err')) {
@@ -157,7 +165,8 @@ class BleOtaOpsClient implements BleOtaSession {
     });
   }
 
-  Future<Uint8List> _requestBytes(int cmd, List<int> payload) async {
+  Future<Uint8List> _requestBytes(int cmd, List<int> payload,
+      {Duration? requestTimeout}) async {
     if (bleOtaRequestChunkCapacity(transport.mtu) <= 0) {
       throw const BleOtaOpsException(
           'Bluetooth link packet size is too small.');
@@ -216,7 +225,8 @@ class BleOtaOpsClient implements BleOtaSession {
       for (final chunk in chunks) {
         await transport.writeRequest(chunk);
       }
-      return await done.future.timeout(timeout, onTimeout: () {
+      return await done.future.timeout(requestTimeout ?? timeout,
+          onTimeout: () {
         throw const BleOtaOpsException(
             'Bluetooth update did not answer (timed out).');
       });

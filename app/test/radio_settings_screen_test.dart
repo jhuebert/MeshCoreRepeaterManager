@@ -518,7 +518,8 @@ void main() {
     await tester.pump();
 
     expect(find.text('Over Bluetooth'), findsOneWidget);
-    expect(find.textContaining('nRF52 OTA builds only'), findsOneWidget);
+    expect(find.textContaining('nRF52 and ESP32 update-enabled builds'),
+        findsOneWidget);
     await tester.tap(find.text('Over Bluetooth'));
     await tester.pump();
     expect(find.text('Frequency (MHz)'), findsNothing);
