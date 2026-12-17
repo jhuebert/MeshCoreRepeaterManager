@@ -347,10 +347,16 @@ class AppState extends ChangeNotifier {
   /// armed with instead of comparing again for a possibly different stream.
   _OpsPlanCacheEntry? _opsPlanCache;
 
+  /// Total wire bytes of the current BLE/WiFi op stream. Progress is byte
+  /// weighted on the same basis, so the transfer screen shows this total
+  /// rather than the image or uncompressed delta literal size.
+  int? opsTransferTotalBytes;
+
   /// Drop BLE transfer state so the next attempt starts clean.
   void clearBleRun() {
     bleOtaProgress = 0;
     bleOtaProblem = null;
+    opsTransferTotalBytes = null;
   }
 
   /// True after a WiFi ops transfer reached ready. Commit then goes over
@@ -405,6 +411,7 @@ class AppState extends ChangeNotifier {
     wifiProblem = null;
     wifiPreflight = false;
     onlineNetStatus = null;
+    opsTransferTotalBytes = null;
   }
 
   // ---------------- firmware selection ----------------
@@ -533,6 +540,7 @@ class AppState extends ChangeNotifier {
     comparing = false;
     diffIsLocalPlan = false;
     diffBaseImage = null;
+    opsTransferTotalBytes = null;
   }
 
   // ---------------- radio ----------------
@@ -2513,8 +2521,13 @@ class AppState extends ChangeNotifier {
           throw UpdateFlowException(e.friendly);
         }
         log_('WiFi ops not found, using update page');
-      } on UpdateFlowException {
+      } on UpdateFlowException catch (e) {
         await _leaveHotspot();
+        if (updatePhase != UpdatePhase.readyToApply) {
+          updatePhase = UpdatePhase.failed;
+          wifiProblem ??= e.message;
+          notifyListeners();
+        }
         rethrow;
       }
     }
@@ -2840,7 +2853,10 @@ class AppState extends ChangeNotifier {
     }
     diffIsLocalPlan = false;
     diffBaseImage = null;
-    final oracle = DirectBlockHashOracle(queryFrame: transport.query);
+    final oracle = DirectBlockHashOracle(
+      queryFrame: transport.query,
+      shouldCancel: () => _compareCancelled,
+    );
     try {
       return await computeRemoteDiff(
         client: oracle,
@@ -2939,6 +2955,7 @@ class AppState extends ChangeNotifier {
         if (transport.missing(e)) rethrow;
         log_('status read failed (${transport.describeError(e)})');
       }
+      if (_compareCancelled) throw const UpdateComparisonCancelledException();
       final cache = _opsPlanCache;
       final cacheMatches = cache != null &&
           cache.transportKey == transport.label &&
@@ -2963,6 +2980,9 @@ class AppState extends ChangeNotifier {
         // A different stream, image or app run owns the staged bytes. Clear
         // it so the new plan starts from a clean session.
         await transport.abort();
+        if (_compareCancelled) {
+          throw const UpdateComparisonCancelledException();
+        }
         _opsPlanCache = null;
       } else if (stale == null && !cacheMatches) {
         // The status read did not tell us what is staged. With no matching
@@ -2971,6 +2991,9 @@ class AppState extends ChangeNotifier {
         try {
           await transport.abort();
         } catch (_) {}
+        if (_compareCancelled) {
+          throw const UpdateComparisonCancelledException();
+        }
         _opsPlanCache = null;
       }
       if (cacheMatches && _opsPlanCache != null) {
@@ -3104,6 +3127,7 @@ class AppState extends ChangeNotifier {
       prefix[i + 1] = prefix[i] + allFrames[i].length;
     }
     final totalBytes = prefix.last;
+    opsTransferTotalBytes = totalBytes;
     double progressAt(int cursor) =>
         totalBytes == 0 ? 0 : prefix[cursor] / totalBytes;
     updatePhase = UpdatePhase.transferring;
@@ -3389,8 +3413,8 @@ class AppState extends ChangeNotifier {
     if (t == null || flow == null) {
       throw StateError('update not ready');
     }
-    // WiFi and Bluetooth paths do not touch the radio, compare hashes, or arm
-    // an op stream.
+    // WiFi and Bluetooth paths do not touch the radio; they run their own
+    // direct transport (with their own comparison and op stream planning).
     if (otaMethod == OtaMethod.wifi) return runWifiUpload(version: version);
     if (otaMethod == OtaMethod.ble) return runBleOtaUpdate(version: version);
     if (otaMethod == OtaMethod.onlineFetch) {

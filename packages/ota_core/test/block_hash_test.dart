@@ -368,6 +368,21 @@ void main() {
     await oracle.close();
   });
 
+  test('direct oracle stops retrying once cancelled', () async {
+    var calls = 0;
+    final oracle = DirectBlockHashOracle(
+      retries: 3,
+      shouldCancel: () => true,
+      queryFrame: (frame) async {
+        calls++;
+        return Uint8List(0);
+      },
+    );
+    await expectLater(oracle.metadata(), throwsA(isA<BlockHashException>()));
+    expect(calls, 0);
+    await oracle.close();
+  });
+
   test('direct oracle retries then reports a bad report', () async {
     var calls = 0;
     final oracle = DirectBlockHashOracle(

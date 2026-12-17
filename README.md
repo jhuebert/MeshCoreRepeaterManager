@@ -211,9 +211,9 @@ where each block already exists. Because matches are found by content, a code
 change that shifts every later byte does not force a full upload, and you do
 **not** need the old firmware on this device. Newer firmware runs the same
 comparison over WiFi ops and Bluetooth too; older firmware falls back to a
-full-image stream. On repeaters that advertise DEFLATE (ESP32 and dual-slot
-nRF52 builds), new bytes are compressed before they are sent and expanded
-by the repeater as they arrive. Other nRF52 builds send raw literals. If
+full-image stream. On repeaters that advertise DEFLATE (ESP32 and nRF52 OTA
+builds), new bytes are compressed before they are sent and expanded by the
+repeater as they arrive. Builds that report no codec send raw literals. If
 the repeater already runs exactly this image, the transfer stops here without
 staging anything. You can stop the comparison at any time; nothing has been
 sent.

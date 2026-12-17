@@ -73,10 +73,12 @@ class _FakeBleSession implements BleOtaSession {
   final String stageReply;
   final OtaOpsReply opsReply;
   final bool failFirstOps;
-  final bool alwaysFailOps;
+  bool alwaysFailOps;
   final bool failFirstPoll;
   final bool stallPoll;
   final Object? stageError;
+  void Function()? onStatus;
+  void Function()? onAbort;
 
   final List<String> cliCalls = [];
   final List<List<Uint8List>> batches = [];
@@ -101,6 +103,7 @@ class _FakeBleSession implements BleOtaSession {
   @override
   Future<String> status() async {
     statusCalls++;
+    onStatus?.call();
     if (stageCalls == 0) {
       return initialStatus ?? _statusLine();
     }
@@ -146,6 +149,7 @@ class _FakeBleSession implements BleOtaSession {
   @override
   Future<String> abort() async {
     abortCalls++;
+    onAbort?.call();
     return 'OK - aborted';
   }
 
@@ -713,6 +717,127 @@ void main() {
     expect(session.opsCalls, 1);
     expect(app.log.join('\n'), contains('bytes reused'));
     expect(session.closed, isTrue);
+    // Byte-weighted progress is over the wire stream, not the raw image.
+    final sentFrames = session.batches.expand((batch) => batch);
+    expect(app.opsTransferTotalBytes,
+        sentFrames.fold<int>(0, (sum, frame) => sum + frame.length));
+    expect(app.opsTransferTotalBytes, isNot(app.selectedImage!.length));
+  });
+
+  test('stopping during the BLE status query leaves nothing staged', () async {
+    final running = Uint8List.fromList(List<int>.generate(16, (i) => i));
+    final runningSha = AppState.sha256List(running);
+    final target = targetIdForEnvironment(_env);
+    final features = otaFeatDelta |
+        otaFeatApply |
+        otaFeatBlockHash |
+        otaFeatStagedHash |
+        otaFeatStatus |
+        otaFeatPing |
+        otaFeatBleOta |
+        otaFeatOpsQuery;
+    final session = _FakeBleSession(
+      initialStatus: _statusLine(state: 'staging', size: 16, off: 8),
+    );
+    session.queryHandler = (frame) {
+      final f = unwrapFrame(frame)!;
+      switch (f[2]) {
+        case otaOpInfo:
+          return _infoReport(
+              targetId: target,
+              slotSize: 0x200000,
+              features: features,
+              sha: runningSha);
+        case otaOpStatus:
+          return _statusReport(
+              targetId: target,
+              slotSize: 0x200000,
+              features: features,
+              sha: runningSha);
+        case otaOpBlockHash:
+          return _metaHashReport(running.length, runningSha);
+        case otaOpBlockFind:
+          return _findReport([0]);
+      }
+      throw StateError('unexpected query ${f[2]}');
+    };
+    late AppState app;
+    app = await _bleApp(session: session, features: features);
+    app.offlineMode = true;
+    // Fail the first run after staging so the planned stream is cached.
+    session.alwaysFailOps = true;
+    await expectLater(
+        app.runUpdate(version: _version), throwsA(isA<UpdateFlowException>()));
+    expect(session.stageCalls, 1);
+    // A retry sees a matching staged image and would reuse the cached plan;
+    // stopping while the status query is in flight must still cancel it.
+    session
+      ..alwaysFailOps = false
+      ..stageCalls = 0
+      ..opsCalls = 0
+      ..onStatus = app.stopComparison;
+    await expectLater(app.runUpdate(version: _version),
+        throwsA(isA<UpdateComparisonCancelledException>()));
+    expect(app.updatePhase, UpdatePhase.idle);
+    expect(session.stageCalls, 0);
+    expect(app.log.join('\n'), contains('comparison stopped'));
+  });
+
+  test('stopping while clearing a stale staging leaves nothing staged',
+      () async {
+    final running = Uint8List.fromList(List<int>.generate(16, (i) => i));
+    final runningSha = AppState.sha256List(running);
+    final target = targetIdForEnvironment(_env);
+    final features = otaFeatDelta |
+        otaFeatApply |
+        otaFeatBlockHash |
+        otaFeatStagedHash |
+        otaFeatStatus |
+        otaFeatPing |
+        otaFeatBleOta |
+        otaFeatOpsQuery;
+    final session = _FakeBleSession(
+      initialStatus: _statusLine(state: 'ready', size: 16, off: 16),
+    );
+    session.queryHandler = (frame) {
+      final f = unwrapFrame(frame)!;
+      switch (f[2]) {
+        case otaOpInfo:
+          return _infoReport(
+              targetId: target,
+              slotSize: 0x200000,
+              features: features,
+              sha: runningSha);
+        case otaOpStatus:
+          return _statusReport(
+              targetId: target,
+              slotSize: 0x200000,
+              features: features,
+              sha: runningSha);
+        case otaOpBlockHash:
+          return _metaHashReport(running.length, runningSha);
+        case otaOpBlockFind:
+          return _findReport([0]);
+      }
+      throw StateError('unexpected query ${f[2]}');
+    };
+    late AppState app;
+    app = await _bleApp(session: session, features: features);
+    app.offlineMode = true;
+    session.alwaysFailOps = true;
+    await expectLater(
+        app.runUpdate(version: _version), throwsA(isA<UpdateFlowException>()));
+    expect(session.stageCalls, 1);
+    session
+      ..alwaysFailOps = false
+      ..stageCalls = 0
+      ..opsCalls = 0
+      ..onAbort = app.stopComparison;
+    await expectLater(app.runUpdate(version: _version),
+        throwsA(isA<UpdateComparisonCancelledException>()));
+    expect(app.updatePhase, UpdatePhase.idle);
+    expect(session.stageCalls, 0);
+    expect(session.abortCalls, greaterThanOrEqualTo(2));
   });
 
   test('a failed capability query falls back to the legacy full image',

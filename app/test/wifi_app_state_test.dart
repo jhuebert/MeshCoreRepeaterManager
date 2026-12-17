@@ -1448,6 +1448,52 @@ void main() {
     expect(app.log.join('\n'), contains('bytes reused'));
   });
 
+  test('a WiFi comparison failure reports the phase and problem', () async {
+    const version = 'v1.18.0-r4';
+    final target = targetIdForEnvironment('xiao_s3_wio');
+    final features = otaFeatDelta |
+        otaFeatApply |
+        otaFeatBlockHash |
+        otaFeatStagedHash |
+        otaFeatStatus |
+        otaFeatPing |
+        otaFeatWifiOta |
+        otaFeatOpsQuery;
+    final app = await _appWithFlow({
+      'start ota': 'Started: http://192.168.4.1/update',
+    });
+    app.nodeInfo = nodeInfo(targetId: target, features: features);
+    await _selectImage(app, 'xiao_s3_wio', version);
+    app.setOtaMethod(OtaMethod.wifi);
+    app.wifiConnectorFactory = FakeWifiConnector();
+    app.wifiClientFactory =
+        WifiOtaClient(client: _FakeHttp('{"id":"Roof","hardware":"ESP32"}'));
+    final ops = _FakeOpsHttp(
+      'running=$version sha=0000000000000000 state=idle size=0 off=0 err=0',
+      onQuery: (frame) {
+        final f = unwrapFrame(frame)!;
+        if (f[2] == otaOpInfo) {
+          return _infoReport(
+            targetId: target ^ 0x10,
+            slotSize: 0x200000,
+            features: features,
+            sha: Uint8List(32),
+          );
+        }
+        throw StateError('unexpected query ${f[2]}');
+      },
+    );
+    app.wifiOpsClientFactory = WifiOtaOpsClient(client: ops);
+
+    await expectLater(
+      app.runUpdate(version: version),
+      throwsA(isA<UpdateFlowException>()
+          .having((e) => e.message, 'message', contains('node is board'))),
+    );
+    expect(app.updatePhase, UpdatePhase.failed);
+    expect(app.wifiProblem, contains('node is board'));
+  });
+
   test('WiFi ops reports a staged verification error', () async {
     const version = 'v1.18.0-r4';
     final prefix = _sha16(Uint8List.fromList('a firmware image'.codeUnits));

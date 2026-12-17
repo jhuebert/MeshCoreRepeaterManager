@@ -276,6 +276,7 @@ Future<RemoteDiffResult> computeRemoteDiff({
       progress();
     }
 
+    if (cancel()) throw const RemoteDiffException('cancelled');
     return RemoteDiffResult(
       ops: ops,
       literalBytes: toSend,

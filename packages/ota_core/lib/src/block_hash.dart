@@ -494,14 +494,19 @@ class DirectBlockHashOracle implements BlockHashOracle {
   DirectBlockHashOracle({
     required this.queryFrame,
     this.retries = 3,
+    this.shouldCancel,
   });
 
   final Future<Uint8List> Function(Uint8List frame) queryFrame;
   final int retries;
+  final bool Function()? shouldCancel;
 
   Future<Uint8List> _query(Uint8List frame) async {
     Object? last;
     for (var attempt = 0; attempt < retries; attempt++) {
+      if (shouldCancel?.call() ?? false) {
+        throw const BlockHashException('cancelled');
+      }
       try {
         final reply = await queryFrame(frame);
         if (reply.isNotEmpty) return reply;

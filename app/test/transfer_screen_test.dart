@@ -802,6 +802,26 @@ void main() {
     expect(find.textContaining('50% sent'), findsOneWidget);
   });
 
+  testWidgets('BLE and WiFi byte-weighted progress shows the planned total',
+      (tester) async {
+    _bigView(tester);
+    final app = _app();
+    app.otaMethod = OtaMethod.ble;
+    app.nodeInfo = nodeInfo(
+      features: otaFeatDelta | otaFeatApply | otaFeatBlockHash | otaFeatBleOta,
+    );
+    app.updatePhase = UpdatePhase.transferring;
+    app.bleOtaProgress = 0.5;
+    app.remoteDiff = remoteDiff(literalBytes: 2048);
+    app.opsTransferTotalBytes = 1000;
+
+    await tester.pumpWidget(wrap(app, const TransferScreen()));
+    await tester.pump();
+
+    expect(find.textContaining('50% sent'), findsOneWidget);
+    expect(find.textContaining('0 KB of 1 KB'), findsOneWidget);
+  });
+
   testWidgets('query-capable BLE and WiFi steps show the compare step',
       (tester) async {
     _bigView(tester);
