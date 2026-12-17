@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
+import 'package:ota_core/ota_core.dart';
 
 /// LoRa OTA ops over WiFi HTTP. The repeater serves the same op frames the
 /// LoRa path sends, one window per POST. All framing lives here so the
@@ -135,7 +136,8 @@ class WifiOtaOpsClient {
     }
     if (response.statusCode != 200 || parseStageToken(body) == null) {
       throw WifiOtaOpsException(
-        'Staging was refused (${response.statusCode}: $body)',
+        'Staging was refused (${response.statusCode}: '
+        '${describeOtaError(OtaCliCommand.stage, body)})',
         statusCode: response.statusCode,
       );
     }
@@ -204,8 +206,10 @@ class WifiOtaOpsClient {
       throw WifiOtaOpsException('WiFi OTA not found', statusCode: 404);
     }
     if (response.statusCode != 200) {
+      final body = response.body.trim();
       throw WifiOtaOpsException(
-        'Apply was refused (${response.statusCode}: ${response.body.trim()})',
+        'Apply was refused (${response.statusCode}: '
+        '${describeOtaError(OtaCliCommand.apply, body)})',
         statusCode: response.statusCode,
       );
     }

@@ -340,8 +340,8 @@ a wrong file cannot be installed by mistake.
 | "login rejected" | The password is wrong and this companion is not approved as an administrator. Try the password, or approve the companion on the repeater. |
 | "logged in, but not as admin" | The companion is approved only as a guest. Give it administrator rights on the repeater. |
 | "No saved route" | The companion does not know a path to the repeater. Set a direct path on the radio step, or use a private channel. |
-| "battery gate active; staging refused" | The repeater's battery is low. Charge or power it. |
-| "the node refused ... radio2" | radio2 cannot use that channel (it is too close to your live channel or cannot be scanned). Pick another frequency. |
+| "battery gate active" | The repeater's battery is low. Charge or power it. |
+| "the node refused ... radio2" | radio2 cannot use that channel because it conflicts with the repeater's radio settings or cannot be scanned. Pick another frequency, or turn off the conflicting setting named in the error. |
 | "the image did not pass verification" | The app could not match the repeater's current firmware to a file in your library (or the file is damaged). Pick the file the repeater runs, or send the whole file. |
 | The transfer stalls | A lost reply, not necessarily a lost update. Wait for the retry. If contact is lost for good, the transfer pauses and keeps the part the repeater received: reconnect and continue from the Connect screen. |
 | The repeater does not answer after the update | It may be switching back. Check again with the app; if it is back on the old version, the new firmware failed to start. |

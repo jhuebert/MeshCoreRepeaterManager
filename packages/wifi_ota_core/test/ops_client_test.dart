@@ -231,6 +231,28 @@ void main() {
       refused.close();
     });
 
+    test('compact node errors are translated for the operator', () async {
+      final client = WifiOtaOpsClient(
+        client: FakeOpsClient({
+          'POST /ota/stage': (400, 'Err - battery'),
+          'POST /ota/apply': (400, 'Err - state'),
+        }),
+      );
+      try {
+        await client.stage(Uri.parse(base), size: 1, shaHex: 'a', version: 'v');
+        fail('expected throw');
+      } on WifiOtaOpsException catch (e) {
+        expect(e.friendly, contains('battery gate active'));
+      }
+      try {
+        await client.apply(Uri.parse(base));
+        fail('expected throw');
+      } on WifiOtaOpsException catch (e) {
+        expect(e.friendly, contains('no verified staging'));
+      }
+      client.close();
+    });
+
     test('404 on every endpoint becomes notFound', () async {
       final client = WifiOtaOpsClient(client: FakeOpsClient({}));
       final uri = Uri.parse(base);
