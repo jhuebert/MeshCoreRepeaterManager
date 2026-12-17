@@ -36,26 +36,22 @@ void main() {
     expect(again.offlineMode, isTrue);
   });
 
-  test('offline, flood scope and favourites persist together', () async {
+  test('offline and flood scope persist together', () async {
     final supportDir = await Directory.systemTemp.createTemp('settings_union');
     addTearDown(() => supportDir.delete(recursive: true));
     final app = AppState()
       ..applicationSupportDirectory = () async => supportDir;
     await app.initServices();
-    final hill = contact('hill', key: List.generate(32, (i) => 7 + i));
-    await app.toggleFavourite(hill);
     await app.setFloodScope('sco');
     await app.setOfflineMode(true);
     // Writing any one setting must not drop another.
-    await app.toggleFavourite(hill);
-    await app.toggleFavourite(hill);
+    await app.setFloodScope('other');
 
     final again = AppState()
       ..applicationSupportDirectory = () async => supportDir;
     await again.initServices();
     expect(again.offlineMode, isTrue);
-    expect(again.floodScope, 'sco');
-    expect(again.isFavourite(hill), isTrue);
+    expect(again.floodScope, 'other');
   });
 
   for (final routed in [false, true]) {

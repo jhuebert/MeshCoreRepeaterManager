@@ -16,7 +16,7 @@ Future<TcpDeviceLink> connectLink() async {
 
 Future<Contact> resolve(CompanionClient client, String prefix) async {
   await client.drainMessages();
-  final contacts = await client.listContacts();
+  final contacts = (await client.listContacts()).contacts;
   for (final c in contacts) {
     if (c.publicKeyHex.toLowerCase().startsWith(prefix)) return c;
   }

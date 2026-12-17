@@ -191,10 +191,99 @@ void main() {
       link.simulatePush(_contactFrameFor(second));
       link.simulatePush(
           Uint8List.fromList([respCodeEndOfContacts, 0, 0, 0, 0]));
-      final contacts = await listFuture;
-      expect(contacts, hasLength(2));
-      expect(contacts[0].name, 'tower-1');
-      expect(contacts[1].name, 'tower-2');
+      final result = await listFuture;
+      expect(result.reportedTotal, 2);
+      expect(result.contacts, hasLength(2));
+      expect(result.contacts[0].name, 'tower-1');
+      expect(result.contacts[1].name, 'tower-2');
+    });
+
+    test('retries once and merges when fewer contacts arrive than reported',
+        () async {
+      final first = _repeater();
+      final second = Contact(
+        publicKey: Uint8List.fromList(List<int>.generate(32, (i) => 0x55 + i)),
+        name: 'tower-2',
+        advType: advTypeRepeater,
+      );
+      final listFuture = client.listContacts();
+      await _pump();
+      expect(link.sentFrames.where((f) => f.single == cmdGetContacts),
+          hasLength(1));
+      link.simulatePush(
+          Uint8List.fromList([respCodeContactsStart, 2, 0, 0, 0]));
+      link.simulatePush(_contactFrameFor(first));
+      link.simulatePush(
+          Uint8List.fromList([respCodeEndOfContacts, 0, 0, 0, 0]));
+      await _pump();
+      expect(link.sentFrames.where((f) => f.single == cmdGetContacts),
+          hasLength(2));
+      link.simulatePush(
+          Uint8List.fromList([respCodeContactsStart, 2, 0, 0, 0]));
+      link.simulatePush(_contactFrameFor(second));
+      link.simulatePush(
+          Uint8List.fromList([respCodeEndOfContacts, 0, 0, 0, 0]));
+      final result = await listFuture;
+      expect(result.reportedTotal, 2);
+      expect(result.contacts.map((c) => c.name), ['tower-1', 'tower-2']);
+    });
+
+    test('a restarted stream does not duplicate contacts', () async {
+      final first = _repeater();
+      final second = Contact(
+        publicKey: Uint8List.fromList(List<int>.generate(32, (i) => 0x55 + i)),
+        name: 'tower-2',
+        advType: advTypeRepeater,
+      );
+      final listFuture = client.listContacts();
+      await _pump();
+      link.simulatePush(
+          Uint8List.fromList([respCodeContactsStart, 2, 0, 0, 0]));
+      link.simulatePush(_contactFrameFor(first));
+      link.simulatePush(
+          Uint8List.fromList([respCodeContactsStart, 2, 0, 0, 0]));
+      link.simulatePush(_contactFrameFor(first));
+      link.simulatePush(_contactFrameFor(second));
+      link.simulatePush(
+          Uint8List.fromList([respCodeEndOfContacts, 0, 0, 0, 0]));
+      final result = await listFuture;
+      expect(result.contacts, hasLength(2));
+      expect(result.contacts.map((c) => c.name), ['tower-1', 'tower-2']);
+    });
+
+    test('reports how short the list still is after the retry', () async {
+      final first = _repeater();
+      final listFuture = client.listContacts();
+      await _pump();
+      link.simulatePush(
+          Uint8List.fromList([respCodeContactsStart, 3, 0, 0, 0]));
+      link.simulatePush(_contactFrameFor(first));
+      link.simulatePush(
+          Uint8List.fromList([respCodeEndOfContacts, 0, 0, 0, 0]));
+      await _pump();
+      link.simulatePush(
+          Uint8List.fromList([respCodeContactsStart, 3, 0, 0, 0]));
+      link.simulatePush(_contactFrameFor(first));
+      link.simulatePush(
+          Uint8List.fromList([respCodeEndOfContacts, 0, 0, 0, 0]));
+      final result = await listFuture;
+      expect(result.reportedTotal, 3);
+      expect(result.contacts, hasLength(1));
+    });
+
+    test('does not retry when the companion omits the total', () async {
+      final first = _repeater();
+      final listFuture = client.listContacts();
+      await _pump();
+      link.simulatePush(Uint8List.fromList([respCodeContactsStart]));
+      link.simulatePush(_contactFrameFor(first));
+      link.simulatePush(
+          Uint8List.fromList([respCodeEndOfContacts, 0, 0, 0, 0]));
+      final result = await listFuture;
+      expect(result.reportedTotal, isNull);
+      expect(result.contacts, hasLength(1));
+      expect(link.sentFrames.where((f) => f.single == cmdGetContacts),
+          hasLength(1));
     });
 
     test('a device error during enumeration throws', () {

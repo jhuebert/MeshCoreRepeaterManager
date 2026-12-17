@@ -19,8 +19,11 @@ class Contact {
     this.gpsLon = 0.0,
     this.syncSince = 0,
     Uint8List? rawAdvert,
+    Uint8List? rawNameBytes,
   })  : outPath = Uint8List.fromList(outPath),
         rawAdvert = rawAdvert == null ? null : Uint8List.fromList(rawAdvert),
+        rawNameBytes =
+            rawNameBytes == null ? null : Uint8List.fromList(rawNameBytes),
         assert(publicKey.length == pubKeySize, 'public key must be 32 bytes');
 
   final Uint8List publicKey;
@@ -43,7 +46,15 @@ class Contact {
   /// per-contact saved advert blob. Null until an advert is seen.
   Uint8List? rawAdvert;
 
+  /// The raw 32-byte name field when [name] was repaired for display (for
+  /// example a UTF-8 character cut at the firmware's 31-byte limit). Kept so
+  /// a path update writes the companion's original bytes back unchanged.
+  Uint8List? rawNameBytes;
+
   String get publicKeyHex => bytesToHex(publicKey);
+
+  /// Whether the companion marks this contact as a favourite.
+  bool get isFavourite => (flags & contactFlagFavourite) != 0;
 
   /// The companion contact-record frame body (without the leading response
   /// code).
@@ -55,7 +66,12 @@ class Contact {
       ..writeByte(flags)
       ..writeByte(pathLen);
     w.writeBytesPadded(outPath, maxPathSize);
-    w.writeCString(name, maxNameSize);
+    final rawName = rawNameBytes;
+    if (rawName != null) {
+      w.writeBytesPadded(rawName, maxNameSize);
+    } else {
+      w.writeCString(name, maxNameSize);
+    }
     w.writeUInt32Le(lastAdvertTimestamp);
     w.writeInt32Le((gpsLat * 1e6).round());
     w.writeInt32Le((gpsLon * 1e6).round());
@@ -85,6 +101,7 @@ class Contact {
         gpsLon: gpsLon,
         syncSince: syncSince,
         rawAdvert: rawAdvert,
+        rawNameBytes: rawNameBytes,
       );
 }
 

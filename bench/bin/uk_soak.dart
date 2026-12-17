@@ -315,7 +315,7 @@ Future<void> main(List<String> argv) async {
   await link.connect();
   final client = CompanionClient(link);
   await client.drainMessages();
-  final contacts = await client.listContacts();
+  final contacts = (await client.listContacts()).contacts;
   Contact? target;
   for (final c in contacts) {
     if (c.publicKeyHex.toLowerCase().startsWith(contactPrefix.toLowerCase())) {

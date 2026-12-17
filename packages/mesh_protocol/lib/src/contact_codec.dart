@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'buffer.dart';
@@ -21,7 +22,10 @@ class CompanionContactRecord {
 ///
 /// Missing trailing fields are optional: the name may be short/absent, GPS may
 /// be omitted, and the last-modified timestamp falls back to [defaultLastmod].
-/// Returns null for an invalid path length, name, or coordinate pair.
+/// A record is rejected only when it is too short to carry the fixed header.
+/// Names are repaired for display instead of rejecting the contact, and an
+/// invalid path byte becomes an unknown route. [Contact.rawNameBytes] keeps
+/// the original name field when the repair changed it.
 CompanionContactRecord? decodeCompanionContactRecord(
   Uint8List data, {
   int defaultLastmod = 0,
@@ -31,13 +35,9 @@ CompanionContactRecord? decodeCompanionContactRecord(
   final advType = data[32];
   final flags = data[33];
   final pathLenByte = data[34];
-  final int outPathLen;
-  if (pathLenByte == 0xFF) {
-    outPathLen = -1;
-  } else if (PathUtils.isValidPathLen(pathLenByte)) {
+  var outPathLen = -1;
+  if (pathLenByte != 0xFF && PathUtils.isValidPathLen(pathLenByte)) {
     outPathLen = pathLenByte;
-  } else {
-    return null;
   }
 
   const pathStart = 35;
@@ -45,8 +45,11 @@ CompanionContactRecord? decodeCompanionContactRecord(
   var path = Uint8List(0);
   if (outPathLen >= 0) {
     final pathBytes = PathUtils.getByteLength(outPathLen);
-    if (data.length < pathStart + pathBytes) return null;
-    path = Uint8List.fromList(data.sublist(pathStart, pathStart + pathBytes));
+    if (data.length >= pathStart + pathBytes) {
+      path = Uint8List.fromList(data.sublist(pathStart, pathStart + pathBytes));
+    } else {
+      outPathLen = -1;
+    }
   }
 
   const nameStart = pathEnd;
@@ -63,7 +66,11 @@ CompanionContactRecord? decodeCompanionContactRecord(
     nameRaw = Uint8List(maxNameSize);
   }
   final name = decodeContactNameBytes(nameRaw);
-  if (name == null) return null;
+  final nulIndex = nameRaw.indexOf(0);
+  final rawNameContent =
+      nulIndex >= 0 ? nameRaw.sublist(0, nulIndex) : nameRaw.sublist(0);
+  final rawNameBytes =
+      bytesEqual(utf8.encode(name), rawNameContent) ? null : nameRaw;
 
   var lastAdvert = 0;
   var lat = 0.0;
@@ -75,11 +82,8 @@ CompanionContactRecord? decodeCompanionContactRecord(
   }
   if (hasGps) {
     final r = BufferReader(data.sublist(nameEnd + 4));
-    final latMicros = r.readInt32Le();
-    final lonMicros = r.readInt32Le();
-    if (!isValidAdvertCoordinateMicros(latMicros, lonMicros)) return null;
-    lat = latMicros / 1e6;
-    lon = lonMicros / 1e6;
+    lat = r.readInt32Le() / 1e6;
+    lon = r.readInt32Le() / 1e6;
   }
   if (data.length >= nameEnd + 16) {
     lastmod = BufferReader(data.sublist(nameEnd + 12)).readUInt32Le();
@@ -97,6 +101,7 @@ CompanionContactRecord? decodeCompanionContactRecord(
       lastmod: lastmod,
       gpsLat: lat,
       gpsLon: lon,
+      rawNameBytes: rawNameBytes,
     ),
     hasGps: hasGps,
   );

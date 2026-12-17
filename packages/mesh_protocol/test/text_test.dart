@@ -64,11 +64,17 @@ void main() {
       expect(decodeContactNameBytes(utf8.encode('peer')), 'peer');
     });
 
-    test('rejects overlong, malformed, and control input', () {
-      expect(decodeContactNameBytes(List.filled(32, 0x61)), isNull);
-      expect(decodeContactNameBytes([0xFF]), isNull);
+    test('repairs overlong, malformed, and control input for display', () {
+      expect(decodeContactNameBytes(List.filled(32, 0x61)), 'a' * 31);
+      expect(decodeContactNameBytes([0xFF]), '\uFFFD');
       expect(decodeContactNameBytes([0x61, 0x00, 0x62]), 'a');
-      expect(decodeContactNameBytes([0x0A]), isNull);
+      expect(decodeContactNameBytes([0x0A]), '');
+      expect(decodeContactNameBytes([0x61, 0x0A, 0x62]), 'a b');
+      // A multi-byte emoji cut at the firmware's 31-byte name limit.
+      final cut = [...utf8.encode('Mt '), 0xF0, 0x9F];
+      final decoded = decodeContactNameBytes(cut);
+      expect(decoded, startsWith('Mt '));
+      expect(decoded, contains('\uFFFD'));
     });
   });
 

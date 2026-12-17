@@ -228,6 +228,22 @@ class AppState extends ChangeNotifier {
   /// reload instead of claiming the companion knows no repeaters.
   String? contactsError;
 
+  /// The total the companion reported in `RESP_CODE_CONTACTS_START`. When it
+  /// exceeds [contacts] after a retry, the Repeater step says how many
+  /// contacts are missing instead of silently showing a partial list.
+  int? contactsReportedTotal;
+
+  /// How many contacts the companion reported but did not deliver.
+  int get contactsMissingCount {
+    final total = contactsReportedTotal;
+    if (total == null) return 0;
+    final missing = total - contacts.length;
+    return missing > 0 ? missing : 0;
+  }
+
+  int _contactsLoadGeneration = 0;
+  Future<void>? _contactsRefreshInFlight;
+
   /// Admin password for the current session only — never persisted. May be
   /// empty when the companion's key already holds admin rights on the node
   /// (the repeater's ACL grants admin without a password).
@@ -422,14 +438,12 @@ class AppState extends ChangeNotifier {
   /// Empty leaves the companion's scope alone.
   String floodScope = '';
 
-  /// Public keys (lowercase hex) of starred repeaters. Starred repeaters are
-  /// listed first on the repeater step.
-  Set<String> favourites = {};
+  /// Whether the companion marks [c] as a favourite. Read-only: MCRM reports
+  /// the companion's bit and never manages it.
+  bool isFavourite(Contact c) => c.isFavourite;
 
-  bool isFavourite(Contact c) =>
-      favourites.contains(c.publicKeyHex.toLowerCase());
-
-  /// [list] with starred contacts first, each group in its original order.
+  /// [list] with companion-favourited contacts first, each group in its
+  /// original order.
   List<Contact> favouritesFirst(List<Contact> list) =>
       [...list.where(isFavourite), ...list.where((c) => !isFavourite(c))];
   File? _settingsFile;
@@ -667,13 +681,9 @@ class AppState extends ChangeNotifier {
         if (decoded is Map && decoded['offline'] == true) offlineMode = true;
         final scope = decoded is Map ? decoded['floodScope'] : null;
         if (scope is String && validFloodScope(scope)) floodScope = scope;
-        final starred = decoded is Map ? decoded['favourites'] : null;
-        if (starred is List) {
-          favourites = {
-            for (final k in starred)
-              if (k is String && RegExp(r'^[0-9a-f]{64}$').hasMatch(k)) k
-          };
-        }
+        // Older builds persisted a local `favourites` list. Favourites now
+        // come from the companion's contact flags; the legacy key is ignored
+        // and drops out when a setting is next written.
       }
     } catch (_) {
       // Settings are a convenience; a read failure must not stop the app.
@@ -743,21 +753,11 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  /// Star or unstar a repeater.
-  Future<void> toggleFavourite(Contact c) async {
-    final key = c.publicKeyHex.toLowerCase();
-    favourites = {...favourites};
-    if (!favourites.remove(key)) favourites.add(key);
-    notifyListeners();
-    await _writeSettings();
-  }
-
   /// Every persisted setting, written together so one switch never drops
   /// another.
   Map<String, Object?> _settingsJson() => {
         'offline': offlineMode,
         'floodScope': floodScope,
-        'favourites': favourites.toList()..sort(),
       };
 
   Future<void> _writeSettings() async {
@@ -1055,7 +1055,10 @@ class AppState extends ChangeNotifier {
     _client = null;
     _flow = null;
     connectionPhase = ConnectionPhase.disconnected;
+    _contactsLoadGeneration++;
+    _contactsRefreshInFlight = null;
     contacts = const [];
+    contactsReportedTotal = null;
     contactsLoading = false;
     contactsError = null;
     target = null;
@@ -1089,7 +1092,21 @@ class AppState extends ChangeNotifier {
     clearBleRun();
   }
 
-  Future<void> _refreshContacts() async {
+  Future<void> _refreshContacts() {
+    final pending = _contactsRefreshInFlight;
+    if (pending != null) return pending;
+    final generation = ++_contactsLoadGeneration;
+    late final Future<void> future;
+    future = _loadContacts(generation).whenComplete(() {
+      if (identical(_contactsRefreshInFlight, future)) {
+        _contactsRefreshInFlight = null;
+      }
+    });
+    _contactsRefreshInFlight = future;
+    return future;
+  }
+
+  Future<void> _loadContacts(int generation) async {
     contactsLoading = true;
     contactsError = null;
     notifyListeners();
@@ -1099,14 +1116,25 @@ class AppState extends ChangeNotifier {
       final timeout = transportKind == 'ble'
           ? const Duration(seconds: 120)
           : const Duration(seconds: 10);
-      contacts = await _client?.listContacts(timeout: timeout) ?? const [];
+      final result = await _client?.listContacts(timeout: timeout);
+      if (generation != _contactsLoadGeneration) return;
+      contacts = result?.contacts ?? const [];
+      contactsReportedTotal = result?.reportedTotal;
+      if (contactsMissingCount > 0) {
+        log_('contacts list short: companion reported '
+            '${contactsReportedTotal!}, received ${contacts.length}');
+      }
     } catch (e) {
-      contacts = const [];
+      if (generation != _contactsLoadGeneration) return;
+      // Keep the last good list; a transient fetch failure must not hide
+      // repeaters the operator was already choosing from.
       contactsError = 'Could not load contacts from the companion.';
       log_('contacts list failed: $e');
     } finally {
-      contactsLoading = false;
-      notifyListeners();
+      if (generation == _contactsLoadGeneration) {
+        contactsLoading = false;
+        notifyListeners();
+      }
     }
   }
 
