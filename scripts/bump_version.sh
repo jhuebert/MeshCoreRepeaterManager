@@ -4,8 +4,9 @@
 # Usage: scripts/bump_version.sh <major.minor.patch> <build-number> [notes-file]
 #
 # Updates:
-#   app/pubspec.yaml   version: X.Y.Z+N
-#   CHANGELOG.md       Unreleased -> X.Y.Z heading
+#   app/pubspec.yaml          version: X.Y.Z+N
+#   app/lib/build_info.dart   version fallback defaultValue: 'X.Y.Z'
+#   CHANGELOG.md              Unreleased -> X.Y.Z heading
 #
 # The optional notes file is inserted under the new release heading; existing
 # Unreleased entries are preserved below it. The script is intended to run on a
@@ -48,6 +49,11 @@ for file in "$pubspec" "$changelog"; do
 done
 
 sed -i -E "s/^version: .*/version: ${version}+${build_number}/" "$pubspec"
+
+# Keep the plain-`flutter run` fallback in build_info.dart saying the
+# same version name; a test guard fails the release check if it drifts.
+sed -i -E "s/defaultValue: '[0-9]+\.[0-9]+\.[0-9]+',$/defaultValue: '${version}',/" \
+  app/lib/build_info.dart
 
 today="$(date -u +%Y-%m-%d)"
 tmp="$(mktemp)"

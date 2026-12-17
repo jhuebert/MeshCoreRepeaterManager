@@ -22,6 +22,11 @@ class TempRadioRenewal {
   int failures = 0;
   bool get abandoned => failures >= 2;
 
+  /// When the current chunk was armed (or last renewed), or null when no
+  /// window is armed. The resume record persists this so a later check can
+  /// say when the repeater switches back by itself.
+  DateTime? get armedAt => _armedAt;
+
   /// Start (or restart) timing from a fresh `tempradio` arm.
   void arm() {
     _armedAt = now();

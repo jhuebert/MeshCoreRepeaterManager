@@ -72,6 +72,9 @@ const int cmdFactoryReset = 51;
 const int cmdSendPathDiscoveryReq = 52;
 const int cmdSendRawPacket = 65;
 const int cmdSetFloodScope = 54;
+
+/// Length of a region scope (transport) key.
+const int floodScopeKeySize = 16;
 const int cmdSendControlData = 55;
 const int cmdGetStats = 56;
 const int cmdSendAnonReq = 57;
@@ -161,6 +164,11 @@ const int advTypeChat = 1;
 const int advTypeRepeater = 2;
 const int advTypeRoom = 3;
 const int advTypeSensor = 4;
+
+// Companion contact flags byte (`ContactInfo::flags` in the stock firmware).
+// Bit 0 is the companion's favourite bit; the upper bits carry per-contact
+// telemetry permissions and must be preserved on any contact update.
+const int contactFlagFavourite = 0x01;
 
 // On-air request/response types (carried inside PAYLOAD_TYPE_REQ / _RESPONSE).
 const int reqTypeGetStatus = 0x01;

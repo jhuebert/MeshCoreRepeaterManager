@@ -455,98 +455,66 @@ class _FirmwareScreenState extends State<FirmwareScreen>
 
   /// The node did not answer the capability handshake, so there is no board to
   /// pick its image automatically. Let the operator choose from this version's
-  /// images instead of leaving the row inert; [choices] are sorted by label
-  /// before the dialog is shown.
+  /// images instead of leaving the row inert.
   Future<void> _pickImageForUnknownBoard(
     BuildContext context,
     List<(String label, Future<void> Function() select)> choices,
   ) async {
-    final sorted = [...choices]..sort((a, b) => a.$1.compareTo(b.$1));
-    final picked = await showDialog<int>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Pick the image for your repeater'),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              const Text(
-                'Your repeater did not answer the capability check, so the '
-                'app cannot tell which board it is. Choose the image built '
-                'for your board. A mismatched image will be refused.',
-                style: TextStyle(
-                    color: OtaTheme.textMuted, fontSize: 12, height: 1.4),
-              ),
-              const SizedBox(height: 10),
-              for (var i = 0; i < sorted.length; i++)
-                ListTile(
-                  dense: true,
-                  title: Text(sorted[i].$1,
-                      style: const TextStyle(
-                          fontFamily: 'monospace', fontSize: 12)),
-                  onTap: () => Navigator.of(context).pop(i),
-                ),
-            ],
-          ),
-        ),
-        actions: [
-          OutlinedButton(
-            onPressed: () => Navigator.of(context).pop(),
-            child: const Text('Cancel'),
-          ),
-        ],
-      ),
+    final picked = await _showBoardPicker(
+      context,
+      title: 'Pick the image for your repeater',
+      description: 'Your repeater did not answer the capability check, so the '
+          'app cannot tell which board it is. Choose the image built for your '
+          'board. A mismatched image will be refused.',
+      labels: [
+        for (final choice in choices) choice.$1,
+      ],
     );
-    if (picked != null) await sorted[picked].$2();
+    if (picked == null) return;
+    for (final choice in choices) {
+      if (choice.$1 == picked) {
+        await choice.$2();
+        return;
+      }
+    }
   }
 
   /// The selected `.bin` has no board in its name and the node never answered
   /// OP_INFO. Ask for the build environment so the app can derive the target
   /// id the repeater checks in the OTA start op.
   Future<void> _pickBoardForImage(AppState app) async {
-    final envs = app.knownEnvironments.toList()..sort();
+    final envs = app.knownEnvironments.toList();
     if (envs.isEmpty) {
       _showSnack('No known boards. Refresh the release list first');
       return;
     }
-    final picked = await showDialog<String>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Which board is this image for?'),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              const Text(
-                'The repeater did not answer the capability check, so the app '
-                'cannot read its target id. Pick the build environment this '
-                'image came from. A wrong choice is refused at staging.',
-                style: TextStyle(
-                    color: OtaTheme.textMuted, fontSize: 12, height: 1.4),
-              ),
-              const SizedBox(height: 10),
-              for (final env in envs)
-                ListTile(
-                  dense: true,
-                  title: Text(env,
-                      style: const TextStyle(
-                          fontFamily: 'monospace', fontSize: 12)),
-                  onTap: () => Navigator.of(context).pop(env),
-                ),
-            ],
-          ),
-        ),
-        actions: [
-          OutlinedButton(
-            onPressed: () => Navigator.of(context).pop(),
-            child: const Text('Cancel'),
-          ),
-        ],
-      ),
+    final picked = await _showBoardPicker(
+      context,
+      title: 'Which board is this image for?',
+      description: 'The repeater did not answer the capability check, so the '
+          'app cannot read its target id. Pick the build environment this '
+          'image came from. A wrong choice is refused at staging.',
+      labels: envs,
     );
     if (picked != null) await app.setSelectedBoard(picked);
+  }
+
+  /// The shared board picker: [labels] sorted alphabetically with a search
+  /// field on top. Pops the chosen label, or null when cancelled.
+  Future<String?> _showBoardPicker(
+    BuildContext context, {
+    required String title,
+    required String description,
+    required List<String> labels,
+  }) {
+    return showDialog<String>(
+      context: context,
+      builder: (context) => _BoardPickerDialog(
+        title: title,
+        description: description,
+        labels: labels,
+      ),
+    );
   }
 
   /// The row for a catalog release, wired to the update or manager context.
@@ -649,11 +617,12 @@ class _FirmwareScreenState extends State<FirmwareScreen>
       BuildContext context, AppState app, FirmwareRelease release) async {
     final saved = await app.downloadReleaseToLibrary(release);
     if (!context.mounted) return;
+    final problem = app.releaseDownloadProblem;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text(saved == 0
-            ? '${release.tag} is already saved'
-            : 'Saved ${release.tag}. $saved images ready offline'),
+        content: Text(saved > 0
+            ? 'Saved ${release.tag}. $saved images ready offline'
+            : (problem ?? '${release.tag} is already saved')),
       ),
     );
   }
@@ -984,9 +953,12 @@ class _VersionCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final app = context.watch<AppState>();
-    final state = _complete || savedCount == 0
+    final downloading = app.downloadingReleaseTag == version;
+    final busyDownloading = app.downloadingReleaseTag != null;
+    final savedState = _complete || savedCount == 0
         ? null
         : '$savedCount of $totalCount images saved';
+    final state = downloading ? 'Downloading…' : savedState;
 
     return Card(
       color: selected ? OtaTheme.surfaceHigh : null,
@@ -1021,29 +993,40 @@ class _VersionCard extends StatelessWidget {
               const SizedBox(width: 8),
             ],
             IconButton(
-              tooltip: offline
-                  ? (_complete
-                      ? 'Saved for offline use'
-                      : 'Missing images can only be downloaded on a connection')
-                  : _complete
-                      ? 'Saved for offline use'
-                      : 'Save every image of this version for offline use',
+              tooltip: downloading
+                  ? 'Downloading this version…'
+                  : offline
+                      ? (_complete
+                          ? 'Saved for offline use'
+                          : 'Missing images can only be downloaded on a connection')
+                      : _complete
+                          ? 'Saved for offline use'
+                          : 'Save every image of this version for offline use',
               // A complete version has nothing to download; a partial one
-              // can always fetch the rest on a connection.
-              onPressed: offline || _complete ? null : onSave,
-              icon: Icon(
-                _complete
-                    ? Icons.cloud_done
-                    : savedCount == 0
-                        ? Icons.cloud_download_outlined
-                        : Icons.cloud_download,
-                color: _complete
-                    ? OtaTheme.ok
-                    : savedCount == 0
-                        ? OtaTheme.accent
-                        : OtaTheme.warn,
-                size: 20,
-              ),
+              // can always fetch the rest on a connection. One download at
+              // a time is reported by the busy row instead of silently
+              // starting a second or claiming it is already saved.
+              onPressed:
+                  offline || _complete || busyDownloading ? null : onSave,
+              icon: downloading
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : Icon(
+                      _complete
+                          ? Icons.cloud_done
+                          : savedCount == 0
+                              ? Icons.cloud_download_outlined
+                              : Icons.cloud_download,
+                      color: _complete
+                          ? OtaTheme.ok
+                          : savedCount == 0
+                              ? OtaTheme.accent
+                              : OtaTheme.warn,
+                      size: 20,
+                    ),
             ),
             if (onDelete != null)
               IconButton(
@@ -1056,6 +1039,133 @@ class _VersionCard extends StatelessWidget {
         ),
         onTap: app.imageLoading ? null : onTap,
       ),
+    );
+  }
+}
+
+/// The board picker dialog: [labels] listed alphabetically with a search field
+/// pinned on top that filters by substring. Pops the chosen label, or null
+/// when cancelled.
+class _BoardPickerDialog extends StatefulWidget {
+  const _BoardPickerDialog({
+    required this.title,
+    required this.description,
+    required this.labels,
+  });
+
+  final String title;
+  final String description;
+  final List<String> labels;
+
+  @override
+  State<_BoardPickerDialog> createState() => _BoardPickerDialogState();
+}
+
+class _BoardPickerDialogState extends State<_BoardPickerDialog> {
+  String _search = '';
+  final _searchController = TextEditingController();
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    // Case-insensitive A to Z, with the original spelling as the tie-break.
+    final sorted = [...widget.labels]..sort((a, b) {
+        final byName = a.toLowerCase().compareTo(b.toLowerCase());
+        return byName != 0 ? byName : a.compareTo(b);
+      });
+    final query = _search.trim().toLowerCase();
+    final matches =
+        sorted.where((label) => label.toLowerCase().contains(query)).toList();
+    // Height for the list box: room for every match at a generous per-tile
+    // allowance, capped at 320. A fixed-height box around a plain scroll
+    // view because AlertDialog measures its content's intrinsic
+    // dimensions, which a viewport cannot answer; the dialog itself is
+    // scrollable (below) so a short window or an open keyboard scrolls
+    // instead of overflowing.
+    final listHeight =
+        matches.length * 56.0 > 320 ? 320.0 : matches.length * 56.0;
+
+    return AlertDialog(
+      scrollable: true,
+      title: Text(widget.title),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            widget.description,
+            style: const TextStyle(
+                color: OtaTheme.textMuted, fontSize: 12, height: 1.4),
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            key: const Key('board-search'),
+            controller: _searchController,
+            decoration: InputDecoration(
+              labelText: 'Search boards',
+              prefixIcon: const Icon(Icons.search),
+              isDense: true,
+              suffixIcon: _search.isEmpty
+                  ? null
+                  : IconButton(
+                      tooltip: 'Clear search',
+                      icon: const Icon(Icons.clear),
+                      onPressed: () {
+                        _searchController.clear();
+                        setState(() => _search = '');
+                      },
+                    ),
+            ),
+            autocorrect: false,
+            enableSuggestions: false,
+            onChanged: (value) => setState(() => _search = value),
+          ),
+          const SizedBox(height: 6),
+          // The list gets its own fixed-height scroll box (see listHeight
+          // above); the dialog's own scrolling takes up any excess on
+          // short screens or with the keyboard up.
+          if (matches.isEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: Text(
+                'No boards match "$_search".',
+                style: const TextStyle(
+                    color: OtaTheme.textMuted, fontSize: 12, height: 1.4),
+              ),
+            )
+          else
+            SizedBox(
+              height: listHeight,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    for (final label in matches)
+                      ListTile(
+                        dense: true,
+                        title: Text(label,
+                            style: const TextStyle(
+                                fontFamily: 'monospace', fontSize: 12)),
+                        onTap: () => Navigator.of(context).pop(label),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+        ],
+      ),
+      actions: [
+        OutlinedButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+      ],
     );
   }
 }

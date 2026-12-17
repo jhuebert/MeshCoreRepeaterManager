@@ -28,6 +28,8 @@ class TcpDeviceLink implements RadioLink {
     this.requestTimeout = const Duration(seconds: 5),
     this.transmitTimeout = const Duration(seconds: 30),
     this.replyDrainTimeout = const Duration(seconds: 5),
+    this.autoReconnect = true,
+    this.reconnectDelay = const Duration(milliseconds: 500),
     this.onLog,
     this.socketConnector = _connectSocket,
   });
@@ -47,6 +49,20 @@ class TcpDeviceLink implements RadioLink {
   /// How long to keep a timed-out transmit reply quarantined before allowing
   /// the next request to start.
   final Duration replyDrainTimeout;
+
+  /// Whether to redial the companion after an unexpected socket loss.
+  ///
+  /// A suspended laptop, a WiFi reassociation or a companion reboot all look
+  /// the same from here: the socket dies on its own, or a request times out
+  /// against a peer that has gone silent. Without this the link stays dead
+  /// until the operator reconnects by hand. An intentional [disconnect]
+  /// never reconnects.
+  final bool autoReconnect;
+
+  /// Base delay before the first reconnect attempt. It doubles after every
+  /// failed attempt up to [_maxReconnectDelay]. Values below 10ms are
+  /// clamped so a zero delay cannot spin against the companion.
+  final Duration reconnectDelay;
 
   final void Function(String message)? onLog;
   final TcpSocketConnector socketConnector;
@@ -77,6 +93,16 @@ class TcpDeviceLink implements RadioLink {
   /// to unwind and its socket is discarded instead of becoming the live link.
   int _connectGeneration = 0;
 
+  /// Generation of the running auto-reconnect loop, or null when none is.
+  ///
+  /// Tracked separately from [_connectGeneration] so a loop can tell whether
+  /// it is still the live loop when it exits, and so a failed manual
+  /// [connect] can resume retrying instead of silently cancelling retries.
+  int? _reconnectGeneration;
+
+  static const Duration _dialTimeout = Duration(seconds: 10);
+  static const Duration _maxReconnectDelay = Duration(seconds: 15);
+
   @override
   Stream<LinkState> get state => _stateController.stream;
 
@@ -91,62 +117,149 @@ class TcpDeviceLink implements RadioLink {
   @override
   Future<void> connect() async {
     if (_state == LinkState.connected) return;
+    // A manual attempt cancels the running retry loop (generation bump
+    // below). Remember it was running so a failed attempt resumes it
+    // instead of leaving the link dead with nobody retrying.
+    final wasReconnecting = _reconnectGeneration != null;
     final generation = ++_connectGeneration;
     _setState(LinkState.connecting);
     try {
-      final socket = await socketConnector(
-        host,
-        port,
-        const Duration(seconds: 10),
-      );
+      final socket = await socketConnector(host, port, _dialTimeout);
       if (generation != _connectGeneration) {
         socket.destroy();
         return;
       }
-      socket.setOption(SocketOption.tcpNoDelay, true);
-      _socket = socket;
-      _codec.reset();
-      // `listen` reports link state, but a failed write can also complete
-      // `done` with the same error. Observe it so a closed peer never leaves an
-      // unhandled asynchronous error behind.
-      unawaited(socket.done.catchError((_) {}));
-      socket.listen(
-        _onData,
-        onError: (Object e) {
-          if (identical(_socket, socket)) _socket = null;
-          _failAll(
-            DeviceCommandError.disconnected(message: 'device link error: $e'),
-          );
-          _setState(LinkState.disconnected);
-        },
-        onDone: () {
-          if (identical(_socket, socket)) _socket = null;
-          _failAll(
-            const DeviceCommandError.disconnected(
-                message: 'device link closed'),
-          );
-          _setState(LinkState.disconnected);
-        },
-        cancelOnError: true,
-      );
+      _adopt(socket);
       _setState(LinkState.connected);
     } catch (e) {
       if (generation == _connectGeneration) {
         _setState(LinkState.disconnected);
+        if (wasReconnecting) _scheduleReconnect();
       }
       rethrow;
     }
   }
 
+  /// Bring a freshly dialed socket up as the live link.
+  void _adopt(Socket socket) {
+    socket.setOption(SocketOption.tcpNoDelay, true);
+    _socket = socket;
+    _codec.reset();
+    // `listen` reports link state, but a failed write can also complete
+    // `done` with the same error. Observe it so a closed peer never leaves an
+    // unhandled asynchronous error behind.
+    unawaited(socket.done.catchError((_) {}));
+    socket.listen(
+      // Data from a superseded socket must not feed the shared codec or a
+      // newer connection's pending request.
+      (data) {
+        if (identical(_socket, socket)) _onData(data);
+      },
+      onError: (Object e) => _onLinkLost(socket, 'device link error: $e'),
+      onDone: () => _onLinkLost(socket, 'device link closed'),
+      cancelOnError: true,
+    );
+  }
+
+  /// The live socket died on its own (peer closed, network gone). Fail any
+  /// pending request with the typed error, then redial when [autoReconnect]
+  /// is on. A stale socket (replaced or disconnected already) is ignored so
+  /// its late events cannot touch a newer connection.
+  void _onLinkLost(Socket socket, String reason) {
+    if (!identical(_socket, socket)) return;
+    _socket = null;
+    _failAll(DeviceCommandError.disconnected(message: reason));
+    _setState(LinkState.disconnected);
+    if (autoReconnect) {
+      onLog?.call('[TcpDeviceLink] $reason; reconnecting');
+      _scheduleReconnect();
+    }
+  }
+
+  /// A write to the live socket failed. Treat it exactly like a lost
+  /// socket: fail the pending request (if any), drop the socket so its
+  /// late stream events are ignored as stale, and redial. Without this a
+  /// failed write left a dead socket marked connected until its stream
+  /// happened to report the loss.
+  void _socketFailed(Socket socket, String reason) {
+    if (!identical(_socket, socket)) return;
+    _onLinkLost(socket, reason);
+    socket.destroy();
+  }
+
+  /// Start the redial loop for the current generation, unless one for it
+  /// is already running.
+  void _scheduleReconnect() {
+    if (!autoReconnect) return;
+    if (_reconnectGeneration == _connectGeneration) return;
+    final generation = _connectGeneration;
+    _reconnectGeneration = generation;
+    unawaited(_autoReconnect(generation));
+  }
+
+  /// Redial the companion after an unexpected loss, backing off between
+  /// attempts. Stops as soon as [disconnect] (or another [connect]) bumps the
+  /// generation, so an intentional disconnect never resurrects the link.
+  /// Emits [LinkState.connecting] around each dial so subscribers can tell
+  /// a retry is in progress from a settled disconnect.
+  Future<void> _autoReconnect(int generation) async {
+    try {
+      var delay = reconnectDelay;
+      if (delay < const Duration(milliseconds: 10)) {
+        delay = const Duration(milliseconds: 10);
+      }
+      if (delay > _maxReconnectDelay) delay = _maxReconnectDelay;
+      for (var attempt = 1;; attempt++) {
+        await Future<void>.delayed(delay);
+        if (generation != _connectGeneration) return;
+        final doubled = delay * 2;
+        delay = doubled > _maxReconnectDelay ? _maxReconnectDelay : doubled;
+        try {
+          _setState(LinkState.connecting);
+          final socket = await socketConnector(host, port, _dialTimeout);
+          if (generation != _connectGeneration) {
+            socket.destroy();
+            return;
+          }
+          _adopt(socket);
+          _setState(LinkState.connected);
+          onLog?.call('[TcpDeviceLink] reconnected after $attempt attempt(s)');
+          return;
+        } catch (e) {
+          if (generation == _connectGeneration) {
+            _setState(LinkState.disconnected);
+          }
+          onLog?.call('[TcpDeviceLink] reconnect attempt $attempt failed: $e');
+        }
+      }
+    } finally {
+      if (_reconnectGeneration == generation) _reconnectGeneration = null;
+    }
+  }
+
   @override
-  Future<void> disconnect() async {
-    _connectGeneration++;
+  Future<void> disconnect() => _disconnect();
+
+  /// Tear the link down. With [unexpected] the loss is treated like a
+  /// dropped socket (a reply timeout against a silent peer looks exactly
+  /// like a network outage from here) and the redial loop is scheduled;
+  /// a plain [disconnect] is the operator hanging up and never redials.
+  Future<void> _disconnect({bool unexpected = false}) async {
+    final generation = ++_connectGeneration;
+    _reconnectGeneration = null;
     final socket = _socket;
     _socket = null;
     _failAll(const DeviceCommandError.disconnected(message: 'disconnected'));
     await socket?.close();
     await socket?.done.catchError((_) {});
+    // A newer connect/disconnect may have superseded this teardown while
+    // the socket was closing (an intentional disconnect landing during a
+    // timeout teardown, say). It owns the state now: reporting
+    // disconnected, or scheduling a redial for an unexpected loss, would
+    // resurrect a link the operator just hung up.
+    if (generation != _connectGeneration) return;
     _setState(LinkState.disconnected);
+    if (unexpected) _scheduleReconnect();
   }
 
   @override
@@ -163,6 +276,12 @@ class TcpDeviceLink implements RadioLink {
       try {
         socket.add(_codec.encodeFrame(frame, prefix: frameInboundPrefix));
       } on SocketException catch (e) {
+        _socketFailed(socket, 'device write failed: ${e.message}');
+        throw DeviceCommandError.disconnected(
+          message: 'device write failed: ${e.message}',
+        );
+      } on StateError catch (e) {
+        _socketFailed(socket, 'device write failed: ${e.message}');
         throw DeviceCommandError.disconnected(
           message: 'device write failed: ${e.message}',
         );
@@ -297,9 +416,17 @@ class TcpDeviceLink implements RadioLink {
         socket.add(_codec.encodeFrame(frame, prefix: frameInboundPrefix));
       } catch (e) {
         // A write to a closing socket can throw `StateError` as well as
-        // `SocketException`; either way this request is over.
+        // `SocketException`; either way this request is over and the
+        // socket is dead, so drop it and let the redial loop take over.
         _pending = null;
         if (e is SocketException) {
+          _socketFailed(socket, 'device write failed: ${e.message}');
+          throw DeviceCommandError.disconnected(
+            message: 'device write failed: ${e.message}',
+          );
+        }
+        if (e is StateError) {
+          _socketFailed(socket, 'device write failed: ${e.message}');
           throw DeviceCommandError.disconnected(
             message: 'device write failed: ${e.message}',
           );
@@ -320,8 +447,11 @@ class TcpDeviceLink implements RadioLink {
         } else {
           // A reply that arrives after the timeout cannot be matched to this
           // request. Drop the connection so it cannot satisfy the next request
-          // with the same expected response code.
-          await disconnect();
+          // with the same expected response code. The timeout itself is an
+          // unexpected loss (a silent peer is indistinguishable from a
+          // network outage), so the fresh socket redials like any other
+          // drop; an operator [disconnect] still never resurrects.
+          await _disconnect(unexpected: true);
         }
         throw DeviceCommandError.timeout(
           message: 'device reply timed out after '
@@ -479,6 +609,12 @@ class TcpDeviceLink implements RadioLink {
         );
         await socket.flush();
       } on SocketException catch (e) {
+        _socketFailed(socket, '$action dispatch failed: ${e.message}');
+        throw DeviceCommandError.disconnected(
+          message: '$action dispatch failed: ${e.message}',
+        );
+      } on StateError catch (e) {
+        _socketFailed(socket, '$action dispatch failed: ${e.message}');
         throw DeviceCommandError.disconnected(
           message: '$action dispatch failed: ${e.message}',
         );
@@ -509,6 +645,11 @@ class TcpDeviceLink implements RadioLink {
   @override
   Future<void> setPathHashMode(int mode) async {
     await _requestOk(DeviceFrames.setPathHashMode(mode));
+  }
+
+  @override
+  Future<void> setFloodScope(List<int>? key) async {
+    await _requestOk(DeviceFrames.setFloodScope(key));
   }
 
   @override

@@ -107,6 +107,137 @@ void main() {
     expect(save.onPressed, isNotNull);
   });
 
+  testWidgets(
+      'switching from live mesh seeds a private preset clear of the live band',
+      (tester) async {
+    _bigView(tester);
+    final app = _app(mode: RadioMode.liveMesh);
+    app.radioPlan = const RadioPlan(mode: RadioMode.liveMesh);
+    await tester.pumpWidget(wrap(app, const RadioSettingsScreen()));
+    await tester.pump();
+
+    await tester.tap(find.text('Temporary private channel'));
+    await tester.pump();
+    final field = tester.widget<TextField>(
+      find.widgetWithText(TextField, 'Frequency (MHz)'),
+    );
+    final expected = RadioPlan.suggestTempRadio(_live);
+    expect(field.controller!.text, isNot('${_live.frequencyMhz}'));
+    expect(field.controller!.text, contains('${expected.frequencyMhz}'));
+    expect(find.textContaining('must not overlap'), findsNothing);
+
+    final review = tester.widget<FilledButton>(
+      find.widgetWithText(FilledButton, 'Review'),
+    );
+    expect(review.onPressed, isNotNull);
+  });
+
+  testWidgets('switching from live mesh to radio2 avoids the overlap error',
+      (tester) async {
+    _bigView(tester);
+    final app = _app(mode: RadioMode.liveMesh, radio2: false);
+    app.radioPlan = const RadioPlan(mode: RadioMode.liveMesh);
+    await tester.pumpWidget(wrap(app, const RadioSettingsScreen()));
+    await tester.pump();
+
+    await tester.tap(find.text('The repeater\'s second preset'));
+    await tester.pump();
+
+    expect(
+        find.textContaining('must not overlap the live preset'), findsNothing);
+    final review = tester.widget<FilledButton>(
+      find.widgetWithText(FilledButton, 'Review'),
+    );
+    expect(review.onPressed, isNotNull);
+  });
+
+  testWidgets('starting points fill the preset and keep the frequency',
+      (tester) async {
+    _bigView(tester);
+    final app = _app();
+    await tester.pumpWidget(wrap(app, const RadioSettingsScreen()));
+    await tester.pump();
+
+    expect(find.text('Fast'), findsOneWidget);
+    expect(find.text('Balanced'), findsOneWidget);
+    expect(find.text('Long range'), findsOneWidget);
+    expect(find.textContaining('Starting points only.'), findsOneWidget);
+    final field = tester.widget<TextField>(
+      find.widgetWithText(TextField, 'Frequency (MHz)'),
+    );
+    final frequency = field.controller!.text;
+
+    await tester.tap(find.text('Fast'));
+    await tester.pump();
+    expect(find.textContaining('125 kHz · SF7 · CR4/5'), findsOneWidget);
+
+    await tester.tap(find.text('Balanced'));
+    await tester.pump();
+    expect(find.textContaining('125 kHz · SF8 · CR4/5'), findsOneWidget);
+
+    await tester.tap(find.text('Long range'));
+    await tester.pump();
+    expect(find.textContaining('$frequency MHz · 62.5 kHz · SF7 · CR4/5'),
+        findsOneWidget);
+    expect(field.controller!.text, frequency);
+
+    await tester.tap(find.text('Review'));
+    await tester.pumpAndSettle();
+    expect(app.radioPlan.preset!.bandwidthHz, _live.bandwidthHz);
+    expect(app.radioPlan.preset!.spreadingFactor, _live.spreadingFactor);
+    expect(app.radioPlan.preset!.codingRate, _live.codingRate);
+    expect(app.radioPlan.preset!.frequencyHz,
+        RadioPlan.suggestTempRadio(_live).frequencyHz);
+  });
+
+  testWidgets('one starting point is selected when it matches the live preset',
+      (tester) async {
+    _bigView(tester);
+    const liveFast = LoRaPreset(
+      frequencyHz: 910525000,
+      bandwidthHz: 125000,
+      spreadingFactor: 7,
+      codingRate: 5,
+    );
+    final app = _app();
+    app.nodePreset = liveFast;
+    app.radioPlan = RadioPlan(
+      mode: RadioMode.tempRadio,
+      preset: RadioPlan.suggestTempRadio(liveFast),
+    );
+    await tester.pumpWidget(wrap(app, const RadioSettingsScreen()));
+    await tester.pump();
+
+    // The fields match both Fast and the live preset, but the control is
+    // single-selection: only Long range, the live-derived default, is shown
+    // selected, and pumping must not assert.
+    final segmented = tester.widget<SegmentedButton>(
+      find.byWidgetPredicate((widget) => widget is SegmentedButton),
+    );
+    expect(segmented.selected, hasLength(1));
+    expect(segmented.selected.single.toString(), contains('longRange'));
+
+    await tester.tap(find.text('Balanced'));
+    await tester.pump();
+    expect(find.textContaining('125 kHz · SF8 · CR4/5'), findsOneWidget);
+  });
+
+  testWidgets('starting point labels fit on one line at phone width',
+      (tester) async {
+    // At a phone-sized width the selected segment's check icon squeezes
+    // "Long range" onto two lines; the control hides the icon so every
+    // label stays on one line. (The test font is wider than Roboto, so
+    // 600dp here pressures the layout like ~360dp on a device.)
+    tester.view.physicalSize = const Size(600, 2400);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    final app = _app();
+    await tester.pumpWidget(wrap(app, const RadioSettingsScreen()));
+    await tester.pump();
+
+    expect(tester.getSize(find.text('Long range')).height, lessThan(30));
+  });
+
   testWidgets('continuing stores the preset, then moves on', (tester) async {
     _bigView(tester);
     final app = _app();
@@ -225,6 +356,7 @@ void main() {
 
     expect(find.textContaining('Using the repeater\'s current radio2 preset'),
         findsOneWidget);
+    expect(find.text('Fast'), findsNothing);
     expect(find.widgetWithText(TextField, 'Frequency (MHz)'), findsNothing);
     await tester.tap(find.text('Review'));
     await tester.pumpAndSettle();
@@ -396,5 +528,59 @@ void main() {
     await tester.tap(find.text('Review'));
     await tester.pumpAndSettle();
     expect(app.otaMethod, OtaMethod.dfu);
+  });
+
+  testWidgets('a BLE OTA repeater offers Over Bluetooth and selects it',
+      (tester) async {
+    _bigView(tester);
+    final app = _app();
+    app.nodeInfo = nodeInfo(
+        features:
+            otaFeatDelta | otaFeatApply | otaFeatBlockHash | otaFeatBleOta);
+    await tester.pumpWidget(wrap(app, const RadioSettingsScreen()));
+    await tester.pump();
+
+    expect(find.text('Over Bluetooth'), findsOneWidget);
+    expect(find.textContaining('nRF52 and ESP32 update-enabled builds'),
+        findsOneWidget);
+    await tester.tap(find.text('Over Bluetooth'));
+    await tester.pump();
+    expect(find.text('Frequency (MHz)'), findsNothing);
+    expect(
+        find.textContaining(
+            'This device connects directly to the repeater over Bluetooth'),
+        findsOneWidget);
+    await tester.tap(find.text('Review'));
+    await tester.pumpAndSettle();
+    expect(app.otaMethod, OtaMethod.ble);
+  });
+
+  testWidgets('Over Bluetooth stays hidden without the feature or platform',
+      (tester) async {
+    _bigView(tester);
+    final app = _app();
+    await tester.pumpWidget(wrap(app, const RadioSettingsScreen()));
+    await tester.pump();
+    expect(find.text('Over Bluetooth'), findsNothing);
+
+    app.nodeInfo = nodeInfo(
+        features:
+            otaFeatDelta | otaFeatApply | otaFeatBlockHash | otaFeatBleOta);
+    app.bleOtaPlatformSupported = false;
+    await tester.pumpWidget(wrap(app, const RadioSettingsScreen()));
+    await tester.pump();
+    expect(find.text('Over Bluetooth'), findsNothing);
+  });
+
+  testWidgets('a stale BLE method falls back when no longer supported',
+      (tester) async {
+    _bigView(tester);
+    final app = _app()..otaMethod = OtaMethod.ble;
+    await tester.pumpWidget(wrap(app, const RadioSettingsScreen()));
+    await tester.pump();
+    expect(find.text('Over the mesh'), findsOneWidget);
+    await tester.tap(find.text('Review'));
+    await tester.pumpAndSettle();
+    expect(app.otaMethod, OtaMethod.lora);
   });
 }

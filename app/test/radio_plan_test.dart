@@ -43,6 +43,14 @@ void main() {
       expect(_mesh.label, '910.525 MHz · 62.5 kHz · SF7 · CR4/5');
     });
 
+    test('samePreset compares all four fields', () {
+      expect(_mesh.samePreset(_mesh.copyWith()), isTrue);
+      expect(_mesh.samePreset(_mesh.copyWith(frequencyHz: 915000000)), isFalse);
+      expect(_mesh.samePreset(_mesh.copyWith(bandwidthHz: 125000)), isFalse);
+      expect(_mesh.samePreset(_mesh.copyWith(spreadingFactor: 8)), isFalse);
+      expect(_mesh.samePreset(_mesh.copyWith(codingRate: 6)), isFalse);
+    });
+
     test('overlap is half of each bandwidth plus the 6 kHz guard', () {
       expect(_mesh.overlaps(_mesh), isTrue);
       // Reach is (31.25 + 31.25) + 6 = 68.5 kHz either side.
@@ -110,6 +118,25 @@ void main() {
       expect(clear.error(primary: _mesh), isNull);
     });
 
+    test('radio2 compact refusals become operator detail', () {
+      expect(describeRadio2Error('Err - state'),
+          contains('radio.rxps or extra.sf'));
+      expect(describeRadio2Error('Err - state'), contains('overlap'));
+      expect(describeRadio2Error('Err - value'), contains('preset'));
+      expect(
+        describeRadio2Error('Err - value', command: Radio2Command.policy),
+        contains('policy'),
+      );
+      expect(
+        describeRadio2Error('Err - value', command: Radio2Command.advert),
+        contains('advert'),
+      );
+      expect(describeRadio2Error('Err - usage'), contains('command'));
+      // Older descriptive replies pass through unchanged.
+      const old = 'Err - radio2 overlaps radio';
+      expect(describeRadio2Error(old), old);
+    });
+
     test('copyWith replaces one field at a time', () {
       const original = RadioPlan();
       final changed = original.copyWith(mode: RadioMode.radio2);
@@ -156,6 +183,14 @@ void main() {
 
     test('restore preset is the live preset', () {
       expect(RadioPlan.restorePreset(_mesh), same(_mesh));
+    });
+
+    test('a temp window reverts one chunk after its arm, as a clock', () {
+      final armed = DateTime(2026, 11, 19, 11, 40).millisecondsSinceEpoch;
+      final reverts = RadioPlan.tempRevertsAt(armed);
+      expect(reverts, DateTime(2026, 11, 19, 11, 55));
+      expect(RadioPlan.clockOf(reverts), '11:55');
+      expect(RadioPlan.clockOf(DateTime(2026, 11, 19, 9, 5)), '09:05');
     });
 
     test('each mode has an estimate factor', () {

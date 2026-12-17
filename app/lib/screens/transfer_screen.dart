@@ -32,6 +32,8 @@ class _TransferScreenState extends State<TransferScreen> {
   String? _error;
   bool _paused = false;
   bool _stopped = false;
+  bool _reconnecting = false;
+  bool _retrying = false;
   int? _lastNotifiedOps;
   late final AppState _app;
 
@@ -47,6 +49,11 @@ class _TransferScreenState extends State<TransferScreen> {
 
   void _onAppChanged() {
     if (!mounted) return;
+    if (!_app.linkDown &&
+        _error != null &&
+        _error!.startsWith('Could not reconnect')) {
+      setState(() => _error = null);
+    }
     final ops = _app.progress?.opsApplied;
     if (ops == null || ops == _lastNotifiedOps) return;
     _lastNotifiedOps = ops;
@@ -102,16 +109,70 @@ class _TransferScreenState extends State<TransferScreen> {
     }
   }
 
+  /// Reconnect the companion in place, then retry on this screen. The
+  /// reconnect adopts a fresh link without disposing AppState, so the
+  /// target, firmware selection and radio plan all survive: the operator
+  /// never has to walk back to Connect (where reconnecting through
+  /// Disconnect discards the whole workflow) to recover from a dropped
+  /// companion link.
+  Future<void> _reconnectAndRetry() async {
+    if (_reconnecting || _retrying) return;
+    setState(() {
+      _reconnecting = true;
+      _error = null;
+    });
+    try {
+      await _app.reconnect();
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _reconnecting = false;
+          _error = 'Could not reconnect to the companion. Check it is '
+              'powered and nearby, then try again.';
+        });
+      }
+      return;
+    }
+    if (!mounted) return;
+    setState(() => _reconnecting = false);
+    await _retry();
+  }
+
+  /// Reconnect only, without re-running a finished BLE transfer. Used when
+  /// the image is already verified and ready to commit on the companion.
+  Future<void> _reconnectForCommit() async {
+    if (_reconnecting) return;
+    setState(() {
+      _reconnecting = true;
+      _error = null;
+    });
+    try {
+      await _app.reconnect();
+    } catch (_) {
+      if (mounted) {
+        setState(() => _error = 'Could not reconnect to the companion. Check '
+            'it is powered and nearby, then try again.');
+      }
+    } finally {
+      if (mounted) setState(() => _reconnecting = false);
+    }
+  }
+
   /// Re-run the whole preparation after a stopped or failed comparison.
   /// runUpdate restored the radios on the way out, so this arms afresh.
   Future<void> _retry() async {
-    if (!mounted) return;
-    setState(() {
-      _started = false;
-      _stopped = false;
-      _error = null;
-    });
-    await _start();
+    if (!mounted || _retrying) return;
+    _retrying = true;
+    try {
+      setState(() {
+        _started = false;
+        _stopped = false;
+        _error = null;
+      });
+      await _start();
+    } finally {
+      _retrying = false;
+    }
   }
 
   @override
@@ -122,17 +183,34 @@ class _TransferScreenState extends State<TransferScreen> {
     final target = app.target;
     final method = app.otaMethod;
     final net = app.onlineNetStatus;
-    final terminal = phase == UpdatePhase.upToDate;
-    final fraction = terminal
+    // Once the transfer has moved on, the bar is done even if the last
+    // progress snapshot never caught up to 100%.
+    final completed = phase == UpdatePhase.upToDate ||
+        phase == UpdatePhase.readyToApply ||
+        phase == UpdatePhase.applying ||
+        phase == UpdatePhase.verifying ||
+        phase == UpdatePhase.done;
+    final fraction = completed
         ? 1.0
-        : method == OtaMethod.wifi
-            ? app.wifiProgress
-            : method == OtaMethod.dfu
-                ? app.dfuProgress
-                : method == OtaMethod.onlineFetch && net != null && net.size > 0
-                    ? (net.received / net.size).clamp(0.0, 1.0)
-                    : (progress?.fraction ?? 0.0);
-    final totalBytes = app.remoteDiff?.literalBytes ??
+        : method == OtaMethod.ble
+            ? app.bleOtaProgress
+            : method == OtaMethod.wifi
+                ? app.wifiProgress
+                : method == OtaMethod.dfu
+                    ? app.dfuProgress
+                    : method == OtaMethod.onlineFetch &&
+                            net != null &&
+                            net.size > 0
+                        ? (net.received / net.size).clamp(0.0, 1.0)
+                        : (progress?.fraction ?? 0.0);
+    // A resume has no fresh comparison, so its total comes from the saved
+    // op stream (counted on the same basis as the sent prefix). Falling
+    // back to the image length there showed a resumed delta against the
+    // full image size. BLE/WiFi report the planned wire stream total on the
+    // same byte-weighted basis as their progress fraction.
+    final totalBytes = app.opsTransferTotalBytes ??
+        app.remoteDiff?.literalBytes ??
+        app.resumeLiteralBytes ??
         app.selectedImage?.length ??
         progress?.literalBytesSent ??
         0;
@@ -144,245 +222,274 @@ class _TransferScreenState extends State<TransferScreen> {
       }
     });
 
-    return Scaffold(
-      appBar: AppBar(title: const Text('Updating')),
-      body: ListView(
-        padding: const EdgeInsets.only(bottom: 24),
-        children: [
-          const WizardBar(step: 7, label: 'Transfer'),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
-            child: Text(
-              target == null
-                  ? 'Updating…'
-                  : 'Updating ${target.name.isNotEmpty ? target.name : 'the node'} to '
-                      '${app.selectedVersion ?? '?'}',
-              style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
+    final running = phase == UpdatePhase.comparing ||
+        phase == UpdatePhase.staging ||
+        phase == UpdatePhase.transferring ||
+        phase == UpdatePhase.probing ||
+        app.updateRunning;
+    return PopScope(
+      canPop: !running,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+              content:
+                  Text('Update in progress. Pause or stop it before leaving.')),
+        );
+      },
+      child: Scaffold(
+        appBar: AppBar(title: const Text('Updating')),
+        body: ListView(
+          padding: const EdgeInsets.only(bottom: 24),
+          children: [
+            const WizardBar(step: 7, label: 'Transfer'),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
+              child: Text(
+                target == null
+                    ? 'Updating…'
+                    : 'Updating ${target.name.isNotEmpty ? target.name : 'the node'} to '
+                        '${app.selectedVersion ?? '?'}',
+                style:
+                    const TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
+              ),
             ),
-          ),
-          const SizedBox(height: 10),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(6),
-                        child: LinearProgressIndicator(
-                          value: fraction,
-                          minHeight: 10,
-                          backgroundColor: OtaTheme.surfaceHigh,
-                          valueColor: const AlwaysStoppedAnimation<Color>(
-                              OtaTheme.accent),
+            const SizedBox(height: 10),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(6),
+                          child: LinearProgressIndicator(
+                            value: fraction,
+                            minHeight: 10,
+                            backgroundColor: OtaTheme.surfaceHigh,
+                            valueColor: const AlwaysStoppedAnimation<Color>(
+                                OtaTheme.accent),
+                          ),
                         ),
                       ),
-                    ),
-                    const SizedBox(width: 10),
-                    SizedBox(
-                      width: 42,
-                      child: Text(
-                        '${(fraction * 100).round()}%',
-                        textAlign: TextAlign.right,
-                        style: const TextStyle(fontSize: 12),
+                      const SizedBox(width: 10),
+                      SizedBox(
+                        width: 42,
+                        child: Text(
+                          '${(fraction * 100).round()}%',
+                          textAlign: TextAlign.right,
+                          style: const TextStyle(fontSize: 12),
+                        ),
                       ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  _statusText(app, phase, fraction, progress, totalBytes),
-                  style:
-                      const TextStyle(color: OtaTheme.textMuted, fontSize: 12),
-                ),
-              ],
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    _statusText(app, phase, fraction, progress, totalBytes),
+                    style: const TextStyle(
+                        color: OtaTheme.textMuted, fontSize: 12),
+                  ),
+                ],
+              ),
             ),
-          ),
-          if (phase == UpdatePhase.comparing ||
-              (app.compareProgress != null && app.remoteDiff == null)) ...[
-            const SectionHeader('Comparing'),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              child: Card(
+            if (phase == UpdatePhase.comparing ||
+                (app.compareProgress != null && app.remoteDiff == null)) ...[
+              const SectionHeader('Comparing'),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                child: Card(
+                  child: Padding(
+                    padding: const EdgeInsets.all(14),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Text(
+                          app.compareProgress == null
+                              ? 'Asking the repeater about its running image on '
+                                  'the channel you chose…'
+                              : '${app.compareProgress!.queries} exchanges · '
+                                  '${_fmtBytes(app.compareProgress!.bytesReused)} '
+                                  'reused so far',
+                          style: const TextStyle(
+                              color: OtaTheme.textMuted,
+                              fontSize: 12,
+                              height: 1.4),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ],
+            const SectionHeader('Steps'),
+            ..._steps(app, phase, fraction),
+            if (_stopped) ...[
+              Card(
+                margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                 child: Padding(
                   padding: const EdgeInsets.all(14),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
+                    children: const [
+                      Text('Comparison stopped',
+                          style: TextStyle(
+                              fontSize: 16, fontWeight: FontWeight.w700)),
+                      SizedBox(height: 8),
                       Text(
-                        app.compareProgress == null
-                            ? 'Asking the repeater about its running image on '
-                                'the channel you chose…'
-                            : '${app.compareProgress!.queries} exchanges · '
-                                '${_fmtBytes(app.compareProgress!.bytesReused)} '
-                                'reused so far',
-                        style: const TextStyle(
+                        'Nothing was staged, and the radios were put back. '
+                        'You can compare again from here.',
+                        style: TextStyle(
                             color: OtaTheme.textMuted,
                             fontSize: 12,
-                            height: 1.4),
+                            height: 1.5),
                       ),
                     ],
                   ),
                 ),
               ),
-            ),
-          ],
-          const SectionHeader('Steps'),
-          ..._steps(app, phase, fraction),
-          if (_stopped) ...[
-            Card(
-              margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-              child: Padding(
-                padding: const EdgeInsets.all(14),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: const [
-                    Text('Comparison stopped',
+            ],
+            if (phase == UpdatePhase.upToDate) ...[
+              Card(
+                margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: const [
+                      Text('Already up to date',
+                          style: TextStyle(
+                              fontSize: 16, fontWeight: FontWeight.w700)),
+                      SizedBox(height: 8),
+                      Text(
+                        'This repeater already runs exactly this image. Nothing '
+                        'was staged or changed.',
                         style: TextStyle(
-                            fontSize: 16, fontWeight: FontWeight.w700)),
-                    SizedBox(height: 8),
-                    Text(
-                      'Nothing was staged, and the radios were put back. '
-                      'You can compare again from here.',
-                      style: TextStyle(
-                          color: OtaTheme.textMuted, fontSize: 12, height: 1.5),
-                    ),
-                  ],
+                            color: OtaTheme.textMuted,
+                            fontSize: 12,
+                            height: 1.5),
+                      ),
+                    ],
+                  ),
                 ),
               ),
-            ),
-          ],
-          if (phase == UpdatePhase.upToDate) ...[
-            Card(
-              margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-              child: Padding(
-                padding: const EdgeInsets.all(14),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: const [
-                    Text('Already up to date',
+            ],
+            if (_paused) ...[
+              Card(
+                margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
+                        children: const [
+                          Icon(Icons.pause_circle_outline,
+                              color: OtaTheme.accent),
+                          SizedBox(width: 10),
+                          Text('Update paused',
+                              style: TextStyle(
+                                  fontSize: 16, fontWeight: FontWeight.w700)),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      const Text(
+                        'The repeater kept the part it already received, and '
+                        'the firmware is still on this device. Nothing was '
+                        'applied. Continue any time from the Connect screen. '
+                        'Only the missing part will be sent.',
                         style: TextStyle(
-                            fontSize: 16, fontWeight: FontWeight.w700)),
-                    SizedBox(height: 8),
-                    Text(
-                      'This repeater already runs exactly this image. Nothing '
-                      'was staged or changed.',
-                      style: TextStyle(
-                          color: OtaTheme.textMuted, fontSize: 12, height: 1.5),
-                    ),
-                  ],
+                            color: OtaTheme.textMuted,
+                            fontSize: 12,
+                            height: 1.5),
+                      ),
+                    ],
+                  ),
                 ),
               ),
-            ),
-          ],
-          if (_paused) ...[
-            Card(
-              margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-              child: Padding(
-                padding: const EdgeInsets.all(14),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Row(
-                      children: const [
-                        Icon(Icons.pause_circle_outline,
-                            color: OtaTheme.accent),
-                        SizedBox(width: 10),
-                        Text('Update paused',
-                            style: TextStyle(
-                                fontSize: 16, fontWeight: FontWeight.w700)),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-                    const Text(
-                      'The repeater kept the part it already received, and '
-                      'the firmware is still on this device. Nothing was '
-                      'applied. Continue any time from the Connect screen. '
-                      'Only the missing part will be sent.',
-                      style: TextStyle(
-                          color: OtaTheme.textMuted, fontSize: 12, height: 1.5),
-                    ),
-                  ],
+            ],
+            if (_error != null) ErrorBanner(_error!),
+            if (phase == UpdatePhase.failed && method == OtaMethod.lora)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
+                child: OutlinedButton.icon(
+                  onPressed: () => Navigator.of(context).pop(),
+                  icon: const Icon(backIcon),
+                  label: const Text('Back'),
                 ),
               ),
-            ),
-          ],
-          if (_error != null) ErrorBanner(_error!),
-          if (app.dfuNeedsButton && method == OtaMethod.dfu) ...[
-            Card(
-              margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-              child: Padding(
-                padding: const EdgeInsets.all(14),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Row(
-                      children: const [
-                        Icon(Icons.bluetooth_searching, color: OtaTheme.warn),
-                        SizedBox(width: 10),
-                        Text('DFU mode needed',
-                            style: TextStyle(
-                                fontSize: 16, fontWeight: FontWeight.w700)),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
-                      'Hold BOOT, tap reset, then tap Retry. The app scans for '
-                      'DfuTarg and transfers the image.',
-                      style: TextStyle(
-                          color: OtaTheme.textMuted, fontSize: 12, height: 1.5),
-                    ),
-                  ],
+            if (app.dfuNeedsButton && method == OtaMethod.dfu) ...[
+              Card(
+                margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
+                        children: const [
+                          Icon(Icons.bluetooth_searching, color: OtaTheme.warn),
+                          SizedBox(width: 10),
+                          Text('DFU mode needed',
+                              style: TextStyle(
+                                  fontSize: 16, fontWeight: FontWeight.w700)),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        'Hold BOOT, tap reset, then tap Retry. The app scans for '
+                        'DfuTarg and transfers the image.',
+                        style: TextStyle(
+                            color: OtaTheme.textMuted,
+                            fontSize: 12,
+                            height: 1.5),
+                      ),
+                    ],
+                  ),
                 ),
               ),
-            ),
-          ],
-          if (phase == UpdatePhase.failed && method == OtaMethod.lora)
+            ],
+            const SectionHeader('Log'),
             Padding(
-              padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
-              child: OutlinedButton.icon(
-                onPressed: () => Navigator.of(context).pop(),
-                icon: const Icon(backIcon),
-                label: const Text('Back'),
-              ),
-            ),
-          const SectionHeader('Log'),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            child: Container(
-              height: 180,
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: const Color(0xFF0B0F18),
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: OtaTheme.surfaceHigh),
-              ),
-              child: Scrollbar(
-                controller: _logController,
-                child: ListView.builder(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: Container(
+                height: 180,
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF0B0F18),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: OtaTheme.surfaceHigh),
+                ),
+                // One SelectableText joined with newlines: a SelectionArea over
+                // per-line Text widgets copies the lines back to back with no
+                // line feeds. The log is capped at 2000 lines, so a single
+                // text is still cheap to lay out. The whole-number font size
+                // keeps the text crisply rendered.
+                child: Scrollbar(
                   controller: _logController,
-                  itemCount: app.log.length,
-                  itemBuilder: (context, index) => Text(
-                    app.log[index],
-                    style: const TextStyle(
-                      fontFamily: 'monospace',
-                      fontSize: 10.5,
-                      color: Color(0xFF9FE8B5),
-                      height: 1.35,
+                  child: SingleChildScrollView(
+                    controller: _logController,
+                    child: SelectableText(
+                      app.log.join('\n'),
+                      style: const TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 12,
+                        color: Color(0xFF9FE8B5),
+                        height: 1.35,
+                      ),
                     ),
                   ),
                 ),
               ),
             ),
-          ),
-          const SizedBox(height: 14),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            child: _buildFooter(context, app, phase),
-          ),
-        ],
+            const SizedBox(height: 14),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: _buildFooter(context, app, phase),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -399,9 +506,29 @@ class _TransferScreenState extends State<TransferScreen> {
                   : _StepState.pending,
           value: value,
         );
+    if (app.otaMethod == OtaMethod.ble) {
+      final compare = app.nodeInfo?.supportsOpsQuery == true;
+      return [
+        if (compare)
+          row('Compare with repeater', UpdatePhase.comparing,
+              activeAt: UpdatePhase.comparing),
+        row('Start Bluetooth update', UpdatePhase.staging,
+            activeAt: UpdatePhase.staging),
+        row('Transfer over Bluetooth', UpdatePhase.readyToApply,
+            activeAt: UpdatePhase.transferring,
+            value: phase == UpdatePhase.transferring ? fraction : null),
+        row('Verify the image', UpdatePhase.readyToApply),
+        row('Commit update', UpdatePhase.done,
+            activeAt: UpdatePhase.readyToApply),
+      ];
+    }
     if (app.otaMethod == OtaMethod.wifi) {
       if (app.wifiOpsSupported) {
+        final compare = app.nodeInfo?.supportsOpsQuery == true;
         return [
+          if (compare)
+            row('Compare with repeater', UpdatePhase.comparing,
+                activeAt: UpdatePhase.comparing),
           row('Open update connection', UpdatePhase.staging,
               activeAt: UpdatePhase.staging),
           row('Transfer over WiFi', UpdatePhase.readyToApply,
@@ -463,6 +590,24 @@ class _TransferScreenState extends State<TransferScreen> {
     if (phase == UpdatePhase.upToDate) {
       return 'Already up to date. Nothing was staged.';
     }
+    if (phase == UpdatePhase.comparing) {
+      return 'Comparing the running image with the repeater…';
+    }
+    if (app.otaMethod == OtaMethod.ble) {
+      if (phase == UpdatePhase.readyToApply) {
+        return app.linkDown
+            ? 'Verified. Reconnect the companion to commit the update.'
+            : 'Verified. Commit the update when ready.';
+      }
+      if (phase == UpdatePhase.transferring) {
+        final total =
+            totalBytes > 0 ? totalBytes : (app.selectedImage?.length ?? 0);
+        return '${(fraction * 100).round()}% sent · '
+            '${formatBytes((total * fraction).round())} of ${formatBytes(total)}';
+      }
+      if (app.bleOtaProblem != null) return app.bleOtaProblem!;
+      return 'Getting ready…';
+    }
     if (app.otaMethod == OtaMethod.wifi) {
       if (app.wifiPreflight) {
         return app.wifiProblem ?? 'Connect to the update page, then retry.';
@@ -474,9 +619,10 @@ class _TransferScreenState extends State<TransferScreen> {
         return 'Waiting for the repeater to come back…';
       }
       if (phase == UpdatePhase.transferring) {
-        final size = app.selectedImage?.length ?? 0;
+        final total =
+            totalBytes > 0 ? totalBytes : (app.selectedImage?.length ?? 0);
         return '${(fraction * 100).round()}% uploaded · '
-            '${formatBytes((size * fraction).round())} of ${formatBytes(size)}';
+            '${formatBytes((total * fraction).round())} of ${formatBytes(total)}';
       }
       return 'Getting ready…';
     }
@@ -505,11 +651,32 @@ class _TransferScreenState extends State<TransferScreen> {
       }
       return 'Getting ready…';
     }
+    if (phase == UpdatePhase.readyToApply) {
+      return 'Transfer complete. Commit the update when ready.';
+    }
+    if (phase == UpdatePhase.applying ||
+        phase == UpdatePhase.verifying ||
+        phase == UpdatePhase.done) {
+      return 'Transfer complete.';
+    }
     if (progress == null) return 'Getting ready…';
-    return '${formatBytes(progress.literalBytesSent)} / '
-        '${formatBytes(totalBytes < progress.literalBytesSent ? progress.literalBytesSent : totalBytes)} sent · '
-        '${progress.retries} re-sends'
+    final total = progress.literalBytesTotal ?? totalBytes;
+    final sent = progress.uniqueLiteralBytesSent ?? progress.literalBytesSent;
+    final shownSent = total > 0 && sent > total ? total : sent;
+    final allSent =
+        progress.opsSent != null && progress.opsSent! >= progress.opsTotal;
+    final allApplied = progress.opsApplied != null &&
+        progress.opsApplied! >= progress.opsTotal;
+    if (allSent && !allApplied) {
+      // Everything is on the radio already; a countdown here would contradict
+      // the waiting state and is based on an older applied watermark anyway.
+      return 'All sent · waiting for repeater to confirm · '
+          '${progress.retries} re-sends';
+    }
+    final suffix = '${progress.retries} re-sends'
         '${_etaSuffix(progress)}';
+    return '${formatBytes(shownSent)} / '
+        '${formatBytes(total > 0 ? total : shownSent)} sent · $suffix';
   }
 
   Widget _buildFooter(BuildContext context, AppState app, UpdatePhase phase) {
@@ -530,10 +697,64 @@ class _TransferScreenState extends State<TransferScreen> {
         label: const Text('Compare again'),
       );
     }
-    if (app.otaMethod != OtaMethod.lora &&
-        (phase == UpdatePhase.failed || _error != null)) {
+    if (phase == UpdatePhase.failed && app.linkDown) {
       return FilledButton.icon(
-        onPressed: _retry,
+        onPressed: _reconnecting || _retrying ? null : _reconnectAndRetry,
+        icon: _reconnecting
+            ? const SizedBox(
+                width: 18,
+                height: 18,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: Color(0xFF1A1203),
+                ),
+              )
+            : const Icon(reconnectIcon),
+        label: Text(_reconnecting ? 'Reconnecting…' : 'Reconnect companion'),
+      );
+    }
+    if (phase == UpdatePhase.failed) {
+      return FilledButton.icon(
+        onPressed: _retrying ? null : _retry,
+        icon: const Icon(playIcon),
+        label: Text(app.otaMethod == OtaMethod.lora ? 'Try again' : 'Retry'),
+      );
+    }
+    if (phase == UpdatePhase.readyToApply && app.linkDown) {
+      return FilledButton.icon(
+        onPressed: _reconnecting ? null : _reconnectForCommit,
+        icon: _reconnecting
+            ? const SizedBox(
+                width: 18,
+                height: 18,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: Color(0xFF1A1203),
+                ),
+              )
+            : const Icon(reconnectIcon),
+        label: Text(_reconnecting ? 'Reconnecting…' : 'Reconnect companion'),
+      );
+    }
+    if (app.otaMethod != OtaMethod.lora && _error != null) {
+      if (app.linkDown) {
+        return FilledButton.icon(
+          onPressed: _reconnecting || _retrying ? null : _reconnectAndRetry,
+          icon: _reconnecting
+              ? const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: Color(0xFF1A1203),
+                  ),
+                )
+              : const Icon(reconnectIcon),
+          label: Text(_reconnecting ? 'Reconnecting…' : 'Reconnect companion'),
+        );
+      }
+      return FilledButton.icon(
+        onPressed: _retrying ? null : _retry,
         icon: const Icon(playIcon),
         label: const Text('Retry'),
       );
@@ -612,7 +833,7 @@ class _TransferScreenState extends State<TransferScreen> {
           SizedBox(width: 18, height: 18, child: indicator),
           const SizedBox(width: 10),
           Expanded(
-            child: Text(label, style: TextStyle(color: color, fontSize: 12.5)),
+            child: Text(label, style: TextStyle(color: color, fontSize: 13)),
           ),
         ],
       ),

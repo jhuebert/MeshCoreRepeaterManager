@@ -401,6 +401,30 @@ jobs:
           # A dry run has no tag yet; build the current main instead.
           ref: ${{ inputs.dry_run && 'main' || format('v{0}', inputs.version) }}
 
+      # Git for Windows no longer ships unzip, which flutter-action needs to
+      # unpack the Windows SDK on a cache miss. Shim it with Windows tar.exe.
+      - name: Provide unzip for Flutter setup
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          if command -v unzip >/dev/null 2>&1; then
+            exit 0
+          fi
+          shim_dir="$RUNNER_TEMP/unzip-shim"
+          mkdir -p "$shim_dir"
+          cat > "$shim_dir/unzip" <<'EOF'
+          #!/bin/bash
+          set -euo pipefail
+          if [ "$#" -ne 5 ] || [ "$1" != "-q" ] || [ "$2" != "-o" ] || [ "$4" != "-d" ]; then
+            echo "unzip: expected -q -o ARCHIVE -d DIR" >&2
+            exit 2
+          fi
+          MSYS_NO_PATHCONV=1 exec "$(cygpath -u "$SYSTEMROOT")/System32/tar.exe" \
+            -xf "$(cygpath -w "$3")" -C "$(cygpath -w "$5")"
+          EOF
+          chmod +x "$shim_dir/unzip"
+          cygpath -w "$shim_dir" >> "$GITHUB_PATH"
+
       - name: Set up Flutter
         uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
         with:

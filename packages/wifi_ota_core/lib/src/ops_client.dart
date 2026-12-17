@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
+import 'package:ota_core/ota_core.dart' as ota;
 
 /// LoRa OTA ops over WiFi HTTP. The repeater serves the same op frames the
 /// LoRa path sends, one window per POST. All framing lives here so the
@@ -20,15 +21,8 @@ class WifiOtaOpsException implements Exception {
   String toString() => 'WifiOtaOpsException: $friendly';
 }
 
-class WifiOtaOpsResult {
-  const WifiOtaOpsResult({required this.nextExpected, required this.status});
-
-  /// `next_expected` from the firmware ask after the window, or null when
-  /// the node had no live session to report.
-  final int? nextExpected;
-
-  /// The `ota status` line from the same reply.
-  final String status;
+class WifiOtaOpsResult extends ota.OtaOpsReply {
+  const WifiOtaOpsResult({required super.nextExpected, required super.status});
 }
 
 /// Derive the ops server base from the ElegantOTA page address. The page is
@@ -40,67 +34,32 @@ Uri wifiOpsBase(Uri elegantBase) {
 
 /// Encode one window as the batch the firmware expects: each frame as a
 /// uint16 LE length prefix plus the frame bytes, hex encoded.
-String encodeOpsBatch(List<Uint8List> frames) {
-  final batch = <int>[];
-  for (final frame in frames) {
-    batch.add(frame.length & 0xFF);
-    batch.add((frame.length >> 8) & 0xFF);
-    batch.addAll(frame);
-  }
-  final sb = StringBuffer();
-  for (final b in batch) {
-    sb.write(b.toRadixString(16).padLeft(2, '0'));
-  }
-  return sb.toString();
-}
+String encodeOpsBatch(List<Uint8List> frames) =>
+    ota.encodeHexBytes(ota.encodeOpsBatchBytes(frames));
 
-/// The firmware's window caps (`WifiOtaOpsPolicy.h`): one POST carries at
-/// most [wifiOpsMaxFrames] length-prefixed frames, and the decoded batch fits
+/// The firmware's window caps (`OtaOpsPolicy.h`): one POST carries at most
+/// [wifiOpsMaxFrames] length-prefixed frames, and the decoded batch fits
 /// [wifiOpsMaxBatchBytes] bytes, sent as at most [wifiOpsMaxHex] hex chars.
-const wifiOpsMaxBatchBytes = 2048;
-const wifiOpsMaxFrames = 16;
-const wifiOpsMaxHex = 4096;
+const wifiOpsMaxBatchBytes = ota.otaOpsMaxBatchBytes;
+const wifiOpsMaxFrames = ota.otaOpsMaxFrames;
+const wifiOpsMaxHex = wifiOpsMaxBatchBytes * 2;
 
 /// The window starting at [start]: whole frames only, up to the firmware's
 /// batch, hex and frame-count caps. Returns at least one frame while [start]
 /// is in range so a caller always makes progress (one literal frame is far
 /// below the batch cap).
-List<Uint8List> opsWindow(List<Uint8List> frames, int start) {
-  if (start < 0 || start >= frames.length) return const [];
-  var end = start;
-  var bytes = 0;
-  while (end < frames.length && end - start < wifiOpsMaxFrames) {
-    final next = bytes + 2 + frames[end].length;
-    if (next > wifiOpsMaxBatchBytes || next * 2 > wifiOpsMaxHex) break;
-    bytes = next;
-    end++;
-  }
-  return frames.sublist(start, end == start ? start + 1 : end);
-}
+List<Uint8List> opsWindow(List<Uint8List> frames, int start) =>
+    ota.otaOpsWindow(frames, start);
 
 /// Parse an ops reply: `next=<n>` first line, status line second.
 WifiOtaOpsResult parseOpsReply(String body) {
-  final lines = body.trim().split('\n');
-  int? next;
-  final first = lines.isEmpty ? '' : lines[0].trim();
-  final match = RegExp(r'^next=(-?\d+)$').firstMatch(first);
-  if (match != null) {
-    final value = int.parse(match.group(1)!);
-    next = value < 0 ? null : value;
-  }
-  final status = lines.length > 1 ? lines[1].trim() : '';
-  return WifiOtaOpsResult(nextExpected: next, status: status);
+  final result = ota.parseOtaOpsReply(body);
+  return WifiOtaOpsResult(
+      nextExpected: result.nextExpected, status: result.status);
 }
-
-final _stageLine =
-    RegExp(r'^OK - staging armed \(size=(\d+)\) token=([0-9a-fA-F]{8})$');
 
 /// Parse the stage success reply. Returns the token int or null.
-int? parseStageToken(String reply) {
-  final match = _stageLine.firstMatch(reply.trim());
-  if (match == null) return null;
-  return int.parse(match.group(2)!, radix: 16);
-}
+int? parseStageToken(String reply) => ota.parseStageReply(reply)?.token;
 
 class WifiOtaOpsClient {
   WifiOtaOpsClient({
@@ -135,7 +94,8 @@ class WifiOtaOpsClient {
     }
     if (response.statusCode != 200 || parseStageToken(body) == null) {
       throw WifiOtaOpsException(
-        'Staging was refused (${response.statusCode}: $body)',
+        'Staging was refused (${response.statusCode}: '
+        '${ota.describeOtaError(ota.OtaCliCommand.stage, body)})',
         statusCode: response.statusCode,
       );
     }
@@ -166,6 +126,37 @@ class WifiOtaOpsClient {
       );
     }
     return parseOpsReply(response.body);
+  }
+
+  /// Send one raw read-only OTA query frame to the ops server and return the
+  /// raw report frame. Old firmware without `/ota/query` answers 404.
+  Future<Uint8List> query(Uri base, Uint8List frame) async {
+    final uri = base.resolve('ota/query');
+    final http.Response response;
+    try {
+      response = await _client.post(
+        uri,
+        body: {'frame': ota.encodeHexBytes(frame)},
+      ).timeout(timeout);
+    } on http.ClientException catch (e) {
+      throw WifiOtaOpsException('Could not reach WiFi OTA: ${e.message}');
+    } on TimeoutException {
+      throw WifiOtaOpsException('Could not reach WiFi OTA: timed out');
+    }
+    if (response.statusCode == 404) {
+      throw WifiOtaOpsException('WiFi OTA query not found', statusCode: 404);
+    }
+    if (response.statusCode != 200) {
+      throw WifiOtaOpsException(
+        'Query was refused (${response.statusCode}: ${response.body.trim()})',
+        statusCode: response.statusCode,
+      );
+    }
+    final report = ota.decodeHexBytes(response.body.trim());
+    if (report == null || report.length < 5) {
+      throw const WifiOtaOpsException('WiFi OTA returned a malformed report');
+    }
+    return report;
   }
 
   Future<String> status(Uri base) async {
@@ -204,8 +195,10 @@ class WifiOtaOpsClient {
       throw WifiOtaOpsException('WiFi OTA not found', statusCode: 404);
     }
     if (response.statusCode != 200) {
+      final body = response.body.trim();
       throw WifiOtaOpsException(
-        'Apply was refused (${response.statusCode}: ${response.body.trim()})',
+        'Apply was refused (${response.statusCode}: '
+        '${ota.describeOtaError(ota.OtaCliCommand.apply, body)})',
         statusCode: response.statusCode,
       );
     }

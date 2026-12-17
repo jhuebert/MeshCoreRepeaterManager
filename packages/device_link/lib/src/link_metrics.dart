@@ -256,6 +256,10 @@ class MeteredRadioLink implements RadioLink {
       _request(() => _inner.setPathHashMode(mode));
 
   @override
+  Future<void> setFloodScope(List<int>? key) =>
+      _request(() => _inner.setFloodScope(key));
+
+  @override
   Future<String> runCliCommand(String command) =>
       _request(() => _inner.runCliCommand(command));
 

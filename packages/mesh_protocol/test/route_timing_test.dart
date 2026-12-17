@@ -91,6 +91,76 @@ void main() {
     );
   });
 
+  test('duty cycle floors spacing at the sustained budget rate', () {
+    final plain = RouteTimingPolicy(radioParams: ukNarrow, hops: 0);
+    final air = plain.airtimeFor(184);
+    final half =
+        RouteTimingPolicy(radioParams: ukNarrow, hops: 0, dutyCycle: 0.5);
+    expect(
+      half.opSpacing(payloadBytes: 184),
+      Duration(microseconds: (air.inMicroseconds / 0.5).round()),
+    );
+    final tenth =
+        RouteTimingPolicy(radioParams: ukNarrow, hops: 0, dutyCycle: 0.1);
+    expect(
+      tenth.opSpacing(payloadBytes: 184),
+      Duration(microseconds: (air.inMicroseconds / 0.1).round()),
+    );
+    expect(tenth.opSpacing(payloadBytes: 184),
+        greaterThan(half.opSpacing(payloadBytes: 184)));
+    // At 10% the ~30s window budget fits only a few ops (clamped to 4).
+    expect(tenth.windowSizeFor(payloadBytes: 184), 4);
+    // Fast presets keep today's spacing: the duty floor (2 x ~74ms) sits
+    // under the 150ms op-spacing floor.
+    final fast = RouteTimingPolicy(radioParams: bench, hops: 0, dutyCycle: 0.5);
+    expect(
+        fast.opSpacing(payloadBytes: 184), const Duration(milliseconds: 150));
+    // Helpers: factor ms -> duty; pacing duty caps at the 50% relay default.
+    expect(dutyCycleForAirtimeFactorMs(0), 1.0);
+    expect(dutyCycleForAirtimeFactorMs(1000), 0.5);
+    expect(dutyCycleForAirtimeFactorMs(9000), closeTo(0.1, 1e-9));
+    expect(
+        pacingDutyCycle(
+            const TuningParams(rxDelayBaseMs: 0, airtimeFactorMs: 0)),
+        0.5);
+    expect(
+        pacingDutyCycle(
+            const TuningParams(rxDelayBaseMs: 0, airtimeFactorMs: 9000)),
+        closeTo(0.1, 1e-9));
+  });
+
+  test('per-size spacing prices COPY and ASK below a literal packet', () {
+    final policy =
+        RouteTimingPolicy(radioParams: ukNarrow, hops: 1, dutyCycle: 0.1);
+    final ask = policy.spacingForRawBytes(23);
+    final copy = policy.spacingForRawBytes(39);
+    final lit = policy.spacingForRawBytes(167);
+    expect(ask, lessThan(copy));
+    expect(copy, lessThan(lit));
+    // At 10% duty the floor is exactly airtime / duty for each size, so a
+    // mixed stream averages exactly the sustained budget.
+    expect(
+      copy,
+      Duration(
+          microseconds: (policy.airtimeFor(39).inMicroseconds / 0.1).round()),
+    );
+    // Without a duty budget the pipeline term still scales with size.
+    final legacy = RouteTimingPolicy(radioParams: ukNarrow, hops: 1);
+    expect(legacy.spacingForRawBytes(39),
+        lessThan(legacy.spacingForRawBytes(167)));
+    // Path bytes: per-hop hash size times hops; floods carry none.
+    expect(
+      RouteTimingPolicy(radioParams: ukNarrow, hops: 2, pathHashSize: 3)
+          .pathBytesTotal,
+      6,
+    );
+    expect(
+      RouteTimingPolicy(radioParams: ukNarrow, flooded: true, pathHashSize: 3)
+          .pathBytesTotal,
+      0,
+    );
+  });
+
   test('fromContact reads the hop count from the stored path', () {
     final oneHopContact = contactFor(
       outPathLen: PathUtils.encodePathLen(1, 1),

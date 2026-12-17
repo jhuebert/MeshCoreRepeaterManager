@@ -56,6 +56,14 @@ class _ResumeScreenState extends State<ResumeScreen> {
     try {
       await app.cancelResume();
       if (!mounted) return;
+      if (app.target == null ||
+          app.connectionPhase != ConnectionPhase.connected) {
+        // The recovery check lost the companion or never reached the node.
+        // Send the operator back to Connect instead of skipping the wizard
+        // to firmware selection with no repeater to update.
+        Navigator.of(context).popUntil((route) => route.isFirst);
+        return;
+      }
       await Navigator.of(context).push(
         MaterialPageRoute(builder: (_) => const FirmwareScreen()),
       );
@@ -169,7 +177,7 @@ class _ResumeScreenState extends State<ResumeScreen> {
                   Text(
                     check == ResumeCheck.readyToApply
                         ? 'Fully uploaded and checked. Not applied yet.'
-                        : '${(fraction * 100).round()}% of ${_mb(plan.imageSize)} uploaded',
+                        : '${(fraction * 100).round()}% of ${_mb(plan.imageSize)} staged',
                     style: const TextStyle(
                         color: OtaTheme.textMuted, fontSize: 11),
                   ),

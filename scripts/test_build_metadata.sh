@@ -3,7 +3,6 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-expected='--dart-define=MESHCORE_REPEATER_MANAGER_BUILD_TIME=1970-01-01T00:00:00Z'
 
 read_meta() {
   MESHCORE_REPEATER_MANAGER_GIT_COMMIT=test MESHCORE_REPEATER_MANAGER_GIT_DIRTY=0 \
@@ -12,7 +11,14 @@ read_meta() {
     _ "$root"
 }
 
+expected_version="$(sed -n 's/^version:[[:space:]]*\([0-9][0-9.]*\).*/\1/p' \
+  "$root/app/pubspec.yaml" | head -n 1)"
+expected="--dart-define=MESHCORE_REPEATER_MANAGER_VERSION=${expected_version}"
+
 meta="$(read_meta)"
+[[ "$meta" == *"$expected"* ]] ||
+  { echo "build metadata: wrong version: $meta" >&2; exit 1; }
+expected='--dart-define=MESHCORE_REPEATER_MANAGER_BUILD_TIME=1970-01-01T00:00:00Z'
 [[ "$meta" == *"$expected"* ]] ||
   { echo "build metadata: wrong timestamp: $meta" >&2; exit 1; }
 

@@ -13,7 +13,7 @@
 //     --host 192.168.1.165 --port 5000 --password password \
 //     --contact XiaoS3 --env Xiao_S3_WIO_repeater_observer \
 //     --image /path/to/new.bin [--base /path/to/running.bin] [--path c0ff,c0c0] \
-//     --scenario all
+//     [--no-adapt] --scenario all
 //
 // Scenarios (comma separated):
 //   probe     read `ota status`, `version`, radio params
@@ -88,6 +88,7 @@ class Bench {
     required this.windowSize,
     required this.spacingOverride,
     this.routePath = '',
+    this.adaptivePacing = true,
   });
 
   final String host;
@@ -103,6 +104,10 @@ class Bench {
   /// Delay between queued writes: explicit `--spacing MS`, or airtime-derived
   /// when null (see [spacingFor]).
   final Duration? spacingOverride;
+
+  /// AIMD window/pacing adaptation. `--no-adapt` pins the static policy
+  /// window for before/after bench comparisons.
+  final bool adaptivePacing;
 
   late TcpDeviceLink link;
   late CompanionClient client;
@@ -125,7 +130,7 @@ class Bench {
     List<Contact> contacts;
     for (var attempt = 0;; attempt++) {
       try {
-        contacts = await client.listContacts();
+        contacts = (await client.listContacts()).contacts;
         break;
       } catch (e) {
         if (attempt >= 2) rethrow;
@@ -201,15 +206,21 @@ class Bench {
   /// Route timing from the companion radio and `--path` (empty = zero hop).
   Future<RouteTimingPolicy> timingFor() async {
     final params = await link.radioParams();
+    double? duty;
+    try {
+      duty = pacingDutyCycle(await link.tuningParams());
+      info('duty cycle: ${(duty * 100).toStringAsFixed(1)}% (tuning params)');
+    } catch (_) {}
     final entered = routePath.trim();
     if (entered.isEmpty) {
-      return RouteTimingPolicy(radioParams: params, hops: 0);
+      return RouteTimingPolicy(radioParams: params, hops: 0, dutyCycle: duty);
     }
     final route = OtaRoute.parsePathList(entered);
     return RouteTimingPolicy(
       radioParams: params,
       hops:
           route.path.isEmpty ? 0 : PathUtils.getHashCount(route.encodedPathLen),
+      dutyCycle: duty,
     );
   }
 
@@ -339,7 +350,12 @@ class Bench {
         final next = await nextExpected();
         if (next == null) {
           info('  ! node did not report its position; aborting the session');
-          await cli('ota abort');
+          try {
+            await cli('ota abort');
+          } catch (_) {
+            // The link that just failed to report the position may also be
+            // unable to deliver the abort; the session is lost either way.
+          }
           throw StateError('node lost its session');
         }
         info('  resuming from op $next (${(next - 1)} of '
@@ -358,6 +374,8 @@ class Bench {
         timing: await timingFor(),
         resumeFrom: resumeFrom,
         shouldCancel: shouldCancel,
+        adaptivePacing: adaptivePacing,
+        onLog: info,
       );
       try {
         result = await engine.run(onProgress: (p) {
@@ -377,11 +395,13 @@ class Bench {
     stdout.writeln('');
     final wall = DateTime.now().difference(t1);
     info('  transfer: ${_secs(wall)} wall, $packets packets, '
-        '$retries retries, engine ${_secs(result.elapsed)}');
+        '$retries retries (${result.failedAsks} failed asks), '
+        'engine ${_secs(result.elapsed)}');
     info('  amplification: ${result.amplificationLabel} literal bytes '
         '(${result.literalBytesSent}B sent for ${result.uniqueLiteralBytes}B '
         'of image), ops ${result.opAmplification.toStringAsFixed(2)}x '
-        '(${result.duplicateOps} re-broadcast of ${result.uniqueOps})');
+        '(${result.duplicateOps} re-broadcast of ${result.uniqueOps}, '
+        '${result.resendsPerKb.toStringAsFixed(2)} re-sends/KB)');
     return (result: result, delta: delta, arm: arm);
   }
 }
@@ -866,6 +886,7 @@ Future<void> main(List<String> argv) async {
         ? null
         : Duration(milliseconds: int.parse(args['spacing']!)),
     routePath: routePath,
+    adaptivePacing: args['no-adapt'] == null,
   );
 
   await b.connect();

@@ -45,9 +45,9 @@ class LibraryEntry {
 /// Persistent local firmware library. Every entry is `<id>.bin` plus an
 /// `<id>.json` sidecar with env/version/origin metadata. Images land here only
 /// from an explicit download or an explicit .bin import; nothing is uploaded
-/// implicitly. The matchers below are legacy helpers retained for their tests:
-/// the app no longer needs a local image to compute a diff, so no delta-base
-/// lookup has a production caller.
+/// implicitly. [findBaseForSha] backs the automatic local-base oracle
+/// (exact SHA-256 match only, no picker); [findBaseFor] is a legacy helper
+/// retained for its tests with no production caller.
 class FirmwareLibrary {
   FirmwareLibrary(this.directory);
 
@@ -72,10 +72,9 @@ class FirmwareLibrary {
     return out;
   }
 
-  /// Legacy matcher: finds an entry whose SHA-256 is [runningSha256] (the
-  /// `OP_INFO` handshake's full SHA-256). The app has no production caller:
-  /// the repeater hashes its own image for the diff, so no local base is used.
-  /// Retained for the library tests.
+  /// Finds an entry whose SHA-256 is [runningSha256] (the `OP_INFO`
+  /// handshake's full SHA-256). This is the automatic local-base oracle's
+  /// library lookup: strict equality, never a version/board guess.
   Future<LibraryEntry?> findBaseForSha(List<int> runningSha256) async {
     final id = bytesToHex(runningSha256);
     for (final entry in await list()) {

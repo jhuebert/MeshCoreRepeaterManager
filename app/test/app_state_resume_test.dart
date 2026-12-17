@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mesh_protocol/mesh_protocol.dart';
 import 'package:ota_core/ota_core.dart';
 import 'package:meshcore_repeater_manager/app_state.dart';
+import 'package:meshcore_repeater_manager/services/radio_plan.dart';
 import 'package:meshcore_repeater_manager/services/resume_controller.dart';
 import 'package:meshcore_repeater_manager/services/resume_store.dart';
 
@@ -19,13 +20,17 @@ ResumePlan _plan({
   String targetPublicKeyHex = '00',
   int targetId = 1,
   String runningSha256 = '22',
+  bool onlineFetch = false,
+  int imageSize = 1000,
+  LoRaPreset? livePreset,
+  double? nodeDutyCycle,
 }) =>
     ResumePlan(
       createdAt: 1,
       targetPublicKeyHex: targetPublicKeyHex,
       targetName: 'XiaoS3',
       imageSha256: imageSha256,
-      imageSize: 1000,
+      imageSize: imageSize,
       version: 'v1.18.0-r4',
       targetId: targetId,
       runningSha256: runningSha256,
@@ -39,6 +44,9 @@ ResumePlan _plan({
       tcpHost: '127.0.0.1',
       tcpPort: 5000,
       bleDeviceId: null,
+      onlineFetch: onlineFetch,
+      livePreset: livePreset,
+      nodeDutyCycle: nodeDutyCycle,
     );
 
 void main() {
@@ -157,11 +165,171 @@ void main() {
     expect(app.manualRoutePath, isEmpty);
   });
 
+  test('an observer download restores its selection without local bytes',
+      () async {
+    final image = Uint8List.fromList(List.filled(64, 3));
+    final sha = sha256.convert(image).toString();
+    app.library = FakeLibrary();
+    app.libraryEntries = const [];
+
+    final problem = await app.restoreResumeSelection(_plan(
+      imageSha256: sha,
+      frameCount: 0,
+      onlineFetch: true,
+      imageSize: 64,
+    ));
+
+    expect(problem, isNull);
+    expect(app.selectedImage, isNull);
+    expect(app.selectedSha256, sha);
+    expect(app.selectedImageSize, 64);
+    expect(app.selectedVersion, 'v1.18.0-r4');
+  });
+
+  test(
+      'a recovered selection does not survive a target change or a '
+      'disconnect', () async {
+    final sha =
+        sha256.convert(Uint8List.fromList(List.filled(64, 3))).toString();
+    final plan = _plan(
+      imageSha256: sha,
+      frameCount: 0,
+      onlineFetch: true,
+      imageSize: 64,
+    );
+    app.library = FakeLibrary();
+    app.libraryEntries = const [];
+
+    await app.restoreResumeSelection(plan);
+    expect(app.selectedSha256, sha);
+
+    app.selectTarget(contact('Other'));
+    expect(app.selectedSha256, isNull);
+    expect(app.selectedImageSize, isNull);
+    expect(app.selectedVersion, isNull);
+
+    await app.restoreResumeSelection(plan);
+    expect(app.selectedSha256, sha);
+    await app.disconnect();
+    expect(app.selectedSha256, isNull);
+    expect(app.selectedImageSize, isNull);
+    expect(app.selectedVersion, isNull);
+  });
+
+  test(
+      'a recovered selection does not survive switching away from the '
+      'online download or a failed restore', () async {
+    final sha =
+        sha256.convert(Uint8List.fromList(List.filled(64, 3))).toString();
+    final plan = _plan(
+      imageSha256: sha,
+      frameCount: 0,
+      onlineFetch: true,
+      imageSize: 64,
+    );
+    app.library = FakeLibrary();
+    app.libraryEntries = const [];
+
+    await app.restoreResumeSelection(plan);
+    expect(app.selectedSha256, sha);
+    app.setOtaMethod(OtaMethod.lora);
+    expect(app.selectedSha256, isNull);
+    expect(app.selectedImageSize, isNull);
+    expect(app.selectedVersion, isNull);
+
+    await app.restoreResumeSelection(plan);
+    expect(app.selectedSha256, sha);
+    final problem = await app.restoreResumeSelection(_plan());
+    expect(problem, contains('no longer on this device'));
+    expect(app.selectedSha256, isNull);
+    expect(app.selectedImageSize, isNull);
+    expect(app.selectedVersion, isNull);
+  });
+
+  test('an observer download applies from the plan when its file is unreadable',
+      () async {
+    final image = Uint8List.fromList(List.filled(64, 3));
+    final sha = sha256.convert(image).toString();
+    final lib = _ThrowingLibrary();
+    lib.addImage(image, env: 'Xiao_S3_WIO_repeater', version: 'v1.18.0-r4');
+    app.library = lib;
+    app.libraryEntries = await lib.list();
+
+    final problem = await app.restoreResumeSelection(_plan(
+      imageSha256: sha,
+      frameCount: 0,
+      onlineFetch: true,
+      imageSize: 64,
+    ));
+
+    expect(problem, isNull);
+    expect(app.selectedImage, isNull);
+    expect(app.selectedSha256, sha);
+    expect(app.imageError, isNull);
+  });
+
   test('a missing saved image is reported instead of guessed', () async {
     app.library = FakeLibrary();
     app.libraryEntries = const [];
     final problem = await app.restoreResumeSelection(_plan());
     expect(problem, contains('no longer on this device'));
+  });
+
+  test('restoring a plan recovers the node duty and live preset', () async {
+    final image = Uint8List.fromList(List.filled(64, 3));
+    final lib = FakeLibrary();
+    lib.addImage(image, env: 'Xiao_S3_WIO_repeater', version: 'v1.18.0-r4');
+    app.library = lib;
+    app.libraryEntries = await lib.list();
+    const live = LoRaPreset(
+      frequencyHz: 869618000,
+      bandwidthHz: 62500,
+      spreadingFactor: 8,
+      codingRate: 5,
+    );
+
+    final problem = await app.restoreResumeSelection(_plan(
+      imageSha256: sha256.convert(image).toString(),
+      livePreset: live,
+      nodeDutyCycle: 0.1,
+    ));
+
+    expect(problem, isNull);
+    expect(app.nodeDutyCycle, 0.1);
+    expect(app.nodePreset?.frequencyHz, live.frequencyHz);
+    expect(app.nodePreset?.spreadingFactor, 8);
+  });
+
+  test('saving a resume record keeps duty, live preset and arm time', () async {
+    const live = LoRaPreset(
+      frequencyHz: 869618000,
+      bandwidthHz: 62500,
+      spreadingFactor: 8,
+      codingRate: 5,
+    );
+    const temp = LoRaPreset(
+      frequencyHz: 869431000,
+      bandwidthHz: 125000,
+      spreadingFactor: 7,
+      codingRate: 5,
+    );
+    app.nodePreset = live;
+    app.nodeDutyCycle = 0.1;
+    app.radioPlan = const RadioPlan(mode: RadioMode.tempRadio, preset: temp);
+    app.tempRadioRenewal.arm();
+
+    await app.saveResumePlan(
+      t: contact('XiaoS3'),
+      image: Uint8List(64),
+      targetId: 1,
+      frames: <Uint8List>[Uint8List(2)],
+      version: 'v1.18.0-r4',
+    );
+
+    final loaded = await app.resumeStore!.load();
+    expect(loaded?.livePreset?.frequencyHz, live.frequencyHz);
+    expect(loaded?.nodeDutyCycle, 0.1);
+    expect(loaded?.tempArmedAt, isNotNull);
   });
 
   test('saving a resume record writes the op frames', () async {
@@ -208,6 +376,11 @@ void main() {
   test('resuming without a plan fails fast', () async {
     await expectLater(app.resumeTransfer(), throwsStateError);
   });
+}
+
+class _ThrowingLibrary extends FakeLibrary {
+  @override
+  Future<Uint8List> read(entry) async => throw StateError('unreadable');
 }
 
 class _FakeController extends ResumeController {

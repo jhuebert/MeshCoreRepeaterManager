@@ -32,6 +32,43 @@ const otaUnsupportedSlotMessage =
 int otaRouteHopCount(OtaRoute route) =>
     route.path.isEmpty ? 0 : PathUtils.getHashCount(route.encodedPathLen);
 
+/// Parse a `get dutycycle` reply (`> 10.0%`) into a duty fraction
+/// (0..1). The percent is the last whitespace-separated token. Null when
+/// the reply carries no usable percent (a lost read): pacing then falls
+/// back to the companion duty alone.
+double? parseNodeDutyCycle(String? reply) {
+  if (reply == null) return null;
+  final tokens = reply.trim().split(RegExp(r'\s+'));
+  if (tokens.isEmpty || tokens.last.isEmpty) return null;
+  final percent = double.tryParse(tokens.last.replaceAll('%', ''));
+  if (percent == null || !percent.isFinite || percent <= 0 || percent > 100) {
+    return null;
+  }
+  return percent / 100.0;
+}
+
+/// Effective pacing duty for a transfer: the companion's own duty from
+/// [tuning], capped at the 50% firmware default every unreadable relay
+/// runs (multi-hop only; a zero-hop channel has no relay to pace for),
+/// then limited by the target node's own duty cycle when it was read.
+double effectivePacingDutyCycle(
+  TuningParams tuning, {
+  double? nodeDutyCycle,
+  required bool zeroHop,
+}) {
+  var duty = dutyCycleForAirtimeFactorMs(tuning.airtimeFactorMs);
+  final cap = zeroHop ? 1.0 : 0.5;
+  if (duty > cap) duty = cap;
+  if (nodeDutyCycle != null && nodeDutyCycle < duty) duty = nodeDutyCycle;
+  return duty;
+}
+
+/// Whether a transfer to [target] runs zero-hop: the [route] path when one
+/// is being sent, otherwise the contact's stored DIRECT path.
+bool policyIsZeroHop(Contact target, OtaRoute? route) => route != null
+    ? route.path.isEmpty
+    : target.hasDirectRoute && PathUtils.getHashCount(target.outPathLen) == 0;
+
 /// Orchestrates one over-the-air update: login → probe → stage → transfer →
 /// apply → post-reboot verification. App-side "all intelligence": it picks
 /// images and transfer parameters; the node only applies ops and SHA-256s.
@@ -141,17 +178,17 @@ class UpdateFlow {
     final verReply = await _cli(target, 'ota fetch ver $version');
     if (!RegExp(r'^OK - online version set ver=').hasMatch(verReply.trim())) {
       throw UpdateFlowException('could not set the download version',
-          deviceReply: verReply);
+          deviceReply: describeOtaError(OtaCliCommand.fetchVer, verReply));
     }
     final shaReply = await _cli(target, 'ota fetch sha sha256:$shaHex');
     if (!RegExp(r'^OK - online sha set sha=').hasMatch(shaReply.trim())) {
       throw UpdateFlowException('could not set the download SHA-256',
-          deviceReply: shaReply);
+          deviceReply: describeOtaError(OtaCliCommand.fetchSha, shaReply));
     }
     final startReply = await _cli(target, 'ota fetch start');
     if (!RegExp(r'^OK - online fetch armed ver=').hasMatch(startReply.trim())) {
       throw UpdateFlowException('the download was refused',
-          deviceReply: startReply);
+          deviceReply: describeOtaError(OtaCliCommand.fetchStart, startReply));
     }
   }
 
@@ -261,7 +298,8 @@ class UpdateFlow {
     final reply = await _cli(target, 'ota stage ${image.length} $sha $version');
     final parsed = parseStageReply(reply);
     if (parsed == null) {
-      throw UpdateFlowException('staging was refused', deviceReply: reply);
+      throw UpdateFlowException('staging was refused',
+          deviceReply: describeOtaError(OtaCliCommand.stage, reply));
     }
     return parsed;
   }
@@ -281,11 +319,15 @@ class UpdateFlow {
     required List<DeltaOp> ops,
     required OtaRoute route,
     void Function(TransferProgress)? onProgress,
+    void Function(String)? onLog,
     // Awaited between windows (e.g. renewing the repeater's tempradio window).
     Future<void> Function()? onWindowBoundary,
     int? windowSize,
     WireOps? wireOps,
     int resumeFrom = 1,
+    int cumulativeRetries = 0,
+    int cumulativeDuplicateOps = 0,
+    int cumulativeFailedAsks = 0,
     // Overrides the airtime-derived pacing (tests, or a caller that already
     // knows better).
     Duration? opSpacing,
@@ -293,6 +335,12 @@ class UpdateFlow {
     // Route/preset timing from the app. When null the flow derives it from
     // the companion radio and the route itself.
     RouteTimingPolicy? timing,
+    // The target node's own duty cycle from the sign-in probe, when
+    // read; limits the fallback timing derived below.
+    double? nodeDutyCycle,
+    // The node advertises otaFeatSack: ask with OP_ASK_SACK and re-send only
+    // what it lacks.
+    bool selectiveAck = false,
   }) async {
     if (route.manual) {
       try {
@@ -307,8 +355,12 @@ class UpdateFlow {
     // [timing] was derived from; trust the route actually being sent.
     final manualRoute = route.manual || route.path.isNotEmpty;
     final effectiveTiming = manualRoute
-        ? await _policyFor(target, route: route) ?? timing
-        : timing ?? await _policyFor(target, route: route);
+        ? await _policyFor(target,
+                route: route, nodeDutyCycle: nodeDutyCycle) ??
+            timing
+        : timing ??
+            await _policyFor(target,
+                route: route, nodeDutyCycle: nodeDutyCycle);
     final spacing = opSpacing ??
         effectiveTiming?.opSpacing(payloadBytes: otaMaxPayload) ??
         const Duration(milliseconds: 150);
@@ -319,6 +371,9 @@ class UpdateFlow {
       ops: ops,
       prebuiltOps: wireOps,
       resumeFrom: resumeFrom,
+      cumulativeRetries: cumulativeRetries,
+      cumulativeDuplicateOps: cumulativeDuplicateOps,
+      cumulativeFailedAsks: cumulativeFailedAsks,
       windowSize: windowSize,
       maxRetriesPerWindow: 12,
       // Pace to the radio, not to the companion's queue. One maximum-size
@@ -327,6 +382,8 @@ class UpdateFlow {
       opSpacing: spacing,
       timing: effectiveTiming,
       shouldCancel: shouldCancel,
+      selectiveAck: selectiveAck,
+      onLog: onLog,
     );
     final result = await engine.run(
       onProgress: onProgress,
@@ -338,19 +395,31 @@ class UpdateFlow {
   /// Timing from the companion radio and the transfer route. Null when the
   /// radio parameters are unavailable (callers fall back to constants).
   Future<RouteTimingPolicy?> _policyFor(Contact target,
-      {OtaRoute? route}) async {
+      {OtaRoute? route, double? nodeDutyCycle}) async {
     try {
       final p = await link.radioParams();
+      final zeroHop = policyIsZeroHop(target, route);
+      double? duty;
+      try {
+        duty = effectivePacingDutyCycle(
+          await link.tuningParams(),
+          nodeDutyCycle: nodeDutyCycle,
+          zeroHop: zeroHop,
+        );
+      } catch (_) {}
       if (route != null) {
         if (route.path.isEmpty) {
-          return RouteTimingPolicy(radioParams: p, hops: 0);
+          return RouteTimingPolicy(radioParams: p, hops: 0, dutyCycle: duty);
         }
         return RouteTimingPolicy(
           radioParams: p,
           hops: otaRouteHopCount(route),
+          dutyCycle: duty,
+          pathHashSize: PathUtils.getHashSize(route.encodedPathLen),
         );
       }
-      return RouteTimingPolicy.fromContact(contact: target, radioParams: p);
+      return RouteTimingPolicy.fromContact(
+          contact: target, radioParams: p, dutyCycle: duty);
     } catch (_) {
       return null;
     }
@@ -367,7 +436,18 @@ class UpdateFlow {
       Duration interval = const Duration(milliseconds: 500)}) async {
     final deadline = DateTime.now().add(timeout);
     for (;;) {
-      final reply = await _cli(target, 'ota status');
+      String reply;
+      try {
+        reply = await _cli(target, 'ota status');
+      } catch (_) {
+        // A lost reply after a long transfer must not turn a verified
+        // staging into a failed update: poll again until the deadline.
+        if (DateTime.now().isAfter(deadline)) {
+          throw UpdateFlowException('the node did not answer ota status');
+        }
+        await Future<void>.delayed(interval);
+        continue;
+      }
       final status = OtaStatus.parse(reply);
       if (status == null) {
         if (DateTime.now().isAfter(deadline)) {
@@ -417,7 +497,8 @@ class UpdateFlow {
       return false;
     }
     if (!isApplyReply(reply)) {
-      throw UpdateFlowException('apply refused', deviceReply: reply);
+      throw UpdateFlowException('apply refused',
+          deviceReply: describeOtaError(OtaCliCommand.apply, reply));
     }
     return true;
   }
@@ -436,7 +517,8 @@ class UpdateFlow {
       return;
     }
     if (!isRollbackReply(reply)) {
-      throw UpdateFlowException('rollback refused', deviceReply: reply);
+      throw UpdateFlowException('rollback refused',
+          deviceReply: describeOtaError(OtaCliCommand.rollback, reply));
     }
   }
 
@@ -486,8 +568,16 @@ class UpdateFlow {
             // way, the version string is the fallback below.
           }
           final v = (await client.remoteCli(target, 'version')).trim();
-          final token = v.split(RegExp(r'\s+')).first;
-          if (token == expectedVersion) return true;
+          if (v.isEmpty) {
+            // No usable version answer yet; keep polling.
+          } else if (expectedVersion.isEmpty) {
+            // Rollback does not know the previous version string: any valid
+            // version answer proves the node came back on firmware.
+            return true;
+          } else {
+            final token = v.split(RegExp(r'\s+')).first;
+            if (token == expectedVersion) return true;
+          }
         }
       } catch (_) {
         // Still booting — keep polling.
@@ -532,11 +622,40 @@ class UpdateFlow {
             expectedShaPrefix: expectedPrefix,
             expectedSize: expectedSize,
           );
-          if (verdict != ApplyOutcome.unknown) return verdict;
-          // Old firmware may not parse `ota status`; a version match is a
-          // weaker but still explicit answer.
-          final v = (await client.remoteCli(target, 'version')).trim();
-          if (v.contains(expectedVersion)) return ApplyOutcome.verified;
+          if (verdict == ApplyOutcome.verified) return verdict;
+          if (verdict != ApplyOutcome.unknown) {
+            // A single non-verified verdict can be a stale reply: a status
+            // answer generated before the reboot (still `ready`, or still
+            // the old image idle) that arrived late and was consumed by
+            // this poll. Acting on it is how the recovery retry re-applies
+            // a node that already booted the new image (and reports a
+            // successful update as a failure) or gives up on a staged image
+            // that is fine. Confirm with a fresh read; only two agreeing
+            // verdicts settle the outcome. A hash match needs no
+            // confirmation: a stale reply cannot carry the new image's
+            // hash unless the node really booted it.
+            final confirmed = classifyApplyOutcome(
+              await status(target),
+              expectedShaPrefix: expectedPrefix,
+              expectedSize: expectedSize,
+            );
+            if (confirmed == ApplyOutcome.verified) return confirmed;
+            if (confirmed == verdict) return verdict;
+            // The two status reads disagree: one was stale or the node
+            // changed state between them. Neither verdict is safe to act on,
+            // and the node clearly speaks `ota status`, so do not fall
+            // through to the weaker version fallback. Poll again.
+          } else {
+            // Old firmware may not parse `ota status`; a version match is a
+            // weaker but still explicit answer. Compare whole tokens, as
+            // awaitVersion does, so an old `v1.18.0-r4` cannot satisfy
+            // `v1.18.0`, and never match the empty version stamp.
+            final v = (await client.remoteCli(target, 'version')).trim();
+            final token = v.split(RegExp(r'\s+')).first;
+            if (expectedVersion.isNotEmpty && token == expectedVersion) {
+              return ApplyOutcome.verified;
+            }
+          }
         }
       } catch (_) {
         // Still booting — keep polling.

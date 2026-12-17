@@ -68,6 +68,13 @@ void main() {
       origin: 'import',
       fileName: 'my-build.bin',
     );
+    final filterImport = await lib.importBytes(
+      Uint8List.fromList(List<int>.filled(64, 4)),
+      env: 'custom',
+      version: 'my-filter-build',
+      origin: 'import',
+      fileName: 'my-filter-build.bin',
+    );
     final settings = File('${dir.path}/ota_settings.json');
     await settings.writeAsString('{"offline":true}');
 
@@ -76,7 +83,7 @@ void main() {
     expect(removed.map((e) => e.id), [stale.id]);
     expect(
       (await lib.list()).map((e) => e.id),
-      containsAll([current.id, imported.id]),
+      containsAll([current.id, imported.id, filterImport.id]),
     );
     expect((await lib.list()).map((e) => e.id), isNot(contains(stale.id)));
     expect(
@@ -86,7 +93,7 @@ void main() {
     expect(await settings.readAsString(), '{"offline":true}');
 
     expect(await cleanRetiredLibraryEntries(lib), isEmpty);
-    expect(await lib.list(), hasLength(2));
+    expect(await lib.list(), hasLength(3));
   });
 
   test(

@@ -19,7 +19,32 @@ class ReviewScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final app = context.watch<AppState>();
-    final target = app.target!;
+    final target = app.target;
+    if (target == null) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('Review update')),
+        body: ListView(
+          padding: const EdgeInsets.only(bottom: 24),
+          children: const [
+            WizardBar(step: 6, label: 'Review'),
+            Padding(
+              padding: EdgeInsets.all(24),
+              child: Text(
+                'No repeater is selected. Go back to the Connect step, '
+                'connect the companion and pick a repeater first.',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 14, height: 1.5),
+              ),
+            ),
+          ],
+        ),
+        bottomNavigationBar: WizardFooter(
+          label: 'Start update',
+          icon: playIcon,
+          onPressed: null,
+        ),
+      );
+    }
     final status = app.nodeStatus;
     final imageBytes = app.selectedImage?.length ?? 0;
     final plan = app.radioPlan;
@@ -66,6 +91,17 @@ class ReviewScreen extends StatelessWidget {
           InfoRow(
               label: 'Image size', value: formatBytes(imageBytes), mono: false),
           InfoRow(label: 'Update via', value: _methodLabel(app), mono: false),
+          if (app.otaMethod == OtaMethod.ble)
+            const Padding(
+              padding: EdgeInsets.fromLTRB(16, 6, 16, 0),
+              child: Text(
+                'This device connects directly to the repeater over Bluetooth '
+                'for the transfer. The companion starts the update and verifies '
+                'it afterwards.',
+                style: TextStyle(
+                    color: OtaTheme.textMuted, fontSize: 12, height: 1.45),
+              ),
+            ),
           if (usesRadio)
             InfoRow(label: 'Radio', value: _radioLabel(app), mono: false),
           if (usesRadio &&
@@ -99,12 +135,12 @@ class ReviewScreen extends StatelessWidget {
       bottomNavigationBar: WizardFooter(
         label: 'Start update',
         icon: playIcon,
-        onPressed: planProblem != null
+        onPressed: planProblem != null || app.updateRunning
             ? null
             : () => Navigator.of(context).push(
                   MaterialPageRoute(builder: (_) => const TransferScreen()),
                 ),
-        hint: planProblem,
+        hint: app.updateRunning ? 'An update is already running.' : planProblem,
       ),
     );
   }
@@ -121,6 +157,7 @@ class ReviewScreen extends StatelessWidget {
 
   String _methodLabel(AppState app) => switch (app.otaMethod) {
         OtaMethod.lora => 'The mesh, on the channel below',
+        OtaMethod.ble => 'Over Bluetooth',
         OtaMethod.onlineFetch => 'Downloaded by the repeater',
         OtaMethod.dfu => 'Bluetooth DFU (nRF52)',
         OtaMethod.wifi => app.wifiMode == WifiUploadMode.lan

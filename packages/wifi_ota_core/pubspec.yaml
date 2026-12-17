@@ -11,6 +11,8 @@ environment:
 dependencies:
   crypto: ^3.0.3
   http: ^1.2.2
+  ota_core:
+    path: ../ota_core
 
 dev_dependencies:
   test: ^1.25.0

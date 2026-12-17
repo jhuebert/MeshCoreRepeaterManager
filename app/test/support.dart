@@ -15,7 +15,10 @@ import 'package:meshcore_repeater_manager/theme.dart';
 /// Shared fixtures for the app's widget tests. Screens bind to [AppState]
 /// public fields, so a test can build any screen state without a companion.
 Contact contact(String name,
-    {int advType = advTypeRepeater, List<int>? key, int hops = 0}) {
+    {int advType = advTypeRepeater,
+    List<int>? key,
+    int hops = 0,
+    int flags = 0}) {
   final publicKey = key == null
       ? Uint8List.fromList(List.generate(32, (i) => i + 1))
       : Uint8List.fromList(key);
@@ -23,6 +26,7 @@ Contact contact(String name,
     publicKey: publicKey,
     name: name,
     advType: advType,
+    flags: flags,
     outPathLen: hops,
     outPath: Uint8List(hops),
   );

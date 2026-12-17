@@ -158,11 +158,8 @@ void main() {
     app.setOtaMethod(OtaMethod.dfu);
     app.dfuConnectorFactory = FakeDfuConnector(scanDevice: _fakeDevice());
 
-    expect(() => app.runUpdate(version: _version),
-        throwsA(isA<UpdateFlowException>()));
-    try {
-      await app.runUpdate(version: _version);
-    } catch (_) {}
+    await expectLater(
+        app.runUpdate(version: _version), throwsA(isA<UpdateFlowException>()));
     expect(app.dfuProblem, contains('seeded'));
   });
 
@@ -180,11 +177,8 @@ void main() {
     app.setOtaMethod(OtaMethod.dfu);
     app.dfuConnectorFactory = FakeDfuConnector(scanDevice: _fakeDevice());
 
-    expect(() => app.runUpdate(version: _version),
-        throwsA(isA<UpdateFlowException>()));
-    try {
-      await app.runUpdate(version: _version);
-    } catch (_) {}
+    await expectLater(
+        app.runUpdate(version: _version), throwsA(isA<UpdateFlowException>()));
     expect(app.dfuProblem, contains('not seeded'));
   });
 
@@ -198,11 +192,8 @@ void main() {
     app.setOtaMethod(OtaMethod.dfu);
     app.dfuConnectorFactory = FakeDfuConnector(supportedValue: false);
 
-    expect(() => app.runUpdate(version: _version),
-        throwsA(isA<UpdateFlowException>()));
-    try {
-      await app.runUpdate(version: _version);
-    } catch (_) {}
+    await expectLater(
+        app.runUpdate(version: _version), throwsA(isA<UpdateFlowException>()));
     expect(app.dfuPreflight, isTrue);
     expect(app.dfuProblem, AppState.dfuManualFallback);
   });
@@ -221,11 +212,8 @@ void main() {
     );
     app.dfuConnectorFactory = connector;
 
-    expect(() => app.runUpdate(version: _version),
-        throwsA(isA<UpdateFlowException>()));
-    try {
-      await app.runUpdate(version: _version);
-    } catch (_) {}
+    await expectLater(
+        app.runUpdate(version: _version), throwsA(isA<UpdateFlowException>()));
     expect(connector.cliCommands, contains('start ota'));
     expect(app.dfuNeedsButton, isTrue);
     expect(connector.transferCalled, isFalse);

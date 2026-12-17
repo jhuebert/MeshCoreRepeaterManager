@@ -32,6 +32,18 @@ class MeshCoreUuids {
 /// [BluetoothDevice.platformName] after a device has changed its GAP name.
 /// The current name in the advertisement is authoritative; use the platform
 /// name only when the advertisement has no name.
+/// The typed error for a failed GATT write.
+///
+/// A write that fails at the BLE stack (device out of range, link torn
+/// down mid-write) means the companion link is gone, not that the device
+/// refused anything: callers must not see the platform exception raw, or
+/// they cannot tell lost contact from a programming error. The transfer
+/// classifies this kind as lost contact and pauses instead of aborting.
+/// The oversize-frame ArgumentError in the write path is a programming
+/// error and stays untyped.
+DeviceCommandError bleWriteDisconnected(Object error) =>
+    DeviceCommandError.disconnected(message: 'BLE write failed: $error');
+
 String bleCompanionDisplayName(ScanResult result) {
   final advertised = result.advertisementData.advName.trim();
   if (advertised.isNotEmpty) return advertised;
@@ -183,6 +195,7 @@ class BleDeviceLink
     // Stay disconnected while waiting: the UI and the link watcher must not
     // treat an armed OS request as an established link.
     await _cancelSubscriptions();
+    if (!_passiveActive || generation != _attemptGeneration) return;
     _rx = null;
     _tx = null;
     _observePassiveConnection(generation);
@@ -195,8 +208,15 @@ class BleDeviceLink
       // requested after the OS reports the connection.
       await device.connect(autoConnect: true, mtu: null);
     } catch (e) {
-      await stopPassiveConnect();
+      if (generation == _attemptGeneration) await stopPassiveConnect();
       rethrow;
+    }
+    if (!_passiveActive || generation != _attemptGeneration) {
+      // A stop/disconnect raced the OS request: drop the connection it just
+      // completed instead of leaving an armed link nobody is observing.
+      try {
+        await device.disconnect(queue: false);
+      } catch (_) {}
     }
   }
 
@@ -307,6 +327,12 @@ class BleDeviceLink
         await _discardAttempt();
         return;
       }
+      // The OS passive request is fulfilled; the link is now an ordinary
+      // active connection. Clearing _passiveActive lets a later drop arm a
+      // fresh passive request (startPassiveConnect returns early otherwise),
+      // and installing the active observer watches for that next drop.
+      _passiveActive = false;
+      _observeConnection();
       _setState(LinkState.connected);
     } catch (e) {
       onLog?.call('[BleDeviceLink] passive handshake failed: $e');
@@ -318,8 +344,11 @@ class BleDeviceLink
 
   void _handleDrop() {
     onLog?.call('[BleDeviceLink] device disconnected');
+    _passiveActive = false;
     _failAll(
         const DeviceCommandError.disconnected(message: 'BLE disconnected'));
+    _rx = null;
+    _tx = null;
     _cancelNotifySubscription();
     _setState(LinkState.disconnected);
   }
@@ -460,7 +489,15 @@ class BleDeviceLink
         'BLE payload exceeds $maxCompanionPayloadSize bytes',
       );
     }
-    await rx.write(frame, withoutResponse: false);
+    try {
+      await rx.write(frame, withoutResponse: false);
+    } catch (e) {
+      // A GATT write failure means the link is gone, not that the device
+      // refused the command. Move the link state with it so callers waiting
+      // for a reconnect (radio retune) do not see a stale "connected" state.
+      _handleDrop();
+      throw bleWriteDisconnected(e);
+    }
   }
 
   Future<T> _runExclusive<T>(Future<T> Function() action) {
@@ -710,6 +747,11 @@ class BleDeviceLink
   @override
   Future<void> setPathHashMode(int mode) async {
     await _requestOk(DeviceFrames.setPathHashMode(mode));
+  }
+
+  @override
+  Future<void> setFloodScope(List<int>? key) async {
+    await _requestOk(DeviceFrames.setFloodScope(key));
   }
 
   @override

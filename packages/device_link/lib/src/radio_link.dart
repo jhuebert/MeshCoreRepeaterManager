@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:mesh_protocol/mesh_protocol.dart';
@@ -118,6 +119,11 @@ abstract class RadioLink {
   /// Set the device's path-hash mode (`CMD_SET_PATH_HASH_MODE`, fw v10+).
   Future<void> setPathHashMode(int mode);
 
+  /// Scope the companion's next floods to a region (`CMD_SET_FLOOD_SCOPE`):
+  /// [key] is the 16-byte region key (see [floodScopeKeyFor]); null resets
+  /// the companion to its default scope.
+  Future<void> setFloodScope(List<int>? key);
+
   /// Run a CLI command on the device (`CMD_RUN_CLI_COMMAND`, fw v14+).
   ///
   /// Returns the CLI reply text (`RESP_CODE_CLI_REPLY`).
@@ -207,6 +213,12 @@ class DeviceFrames {
         ..writeUInt32Le(params.rxDelayBaseMs)
         ..writeUInt32Le(params.airtimeFactorMs))
       .toBytes();
+
+  static Uint8List setFloodScope(List<int>? key) => Uint8List.fromList([
+        cmdSetFloodScope,
+        0,
+        if (key != null) ...key.take(floodScopeKeySize),
+      ]);
 
   static Uint8List setPathHashMode(int mode) =>
       Uint8List.fromList([cmdSetPathHashMode, 0, mode & 0xFF]);
@@ -300,4 +312,12 @@ class RawRxFrame {
       raw: reader.readRemainingBytes(),
     );
   }
+}
+
+/// The 16-byte flood scope key for a region name, as the firmware derives it:
+/// `sha256("#name")[0..16]`. A leading `#` is optional.
+Uint8List floodScopeKeyFor(String region) {
+  final name = region.trim();
+  final tagged = name.startsWith('#') ? name : '#$name';
+  return CryptoUtils.sha256(utf8.encode(tagged)).sublist(0, floodScopeKeySize);
 }

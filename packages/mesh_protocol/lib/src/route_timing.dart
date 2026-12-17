@@ -23,6 +23,8 @@ class RouteTimingPolicy {
     this.flooded = false,
     this.safetyFactor = 1.25,
     this.opSpacingFloor = const Duration(milliseconds: 150),
+    this.dutyCycle,
+    this.pathHashSize = 1,
   });
 
   /// Radio the exchange runs on (companion preset, or node preset once
@@ -45,6 +47,27 @@ class RouteTimingPolicy {
   /// behaviour.
   final Duration opSpacingFloor;
 
+  /// Sustained TX duty-cycle budget (fraction, 0–1) the pacing must
+  /// respect, or null when unknown (legacy spacing). The firmware budget
+  /// (`Dispatcher`) defers TX once the bucket empties, so offering more
+  /// than `airtime / dutyCycle` per packet builds a queue whose delayed
+  /// replies read as timeouts and multiply retries. See [pacingDutyCycle].
+  final double? dutyCycle;
+
+  /// Bytes of direct-route path each packet carries (`PATH_HASH_SIZE`):
+  /// 1 in most builds, 3 in others. Only shifts the raw packet size used
+  /// for per-frame spacing; the padding boundary is path-independent.
+  final int pathHashSize;
+
+  /// Path bytes on one packet of this route (0 when flooded or zero-hop).
+  int get pathBytesTotal => flooded ? 0 : pathHashSize * (hops ?? 0);
+
+  double? get _effectiveDuty {
+    final d = dutyCycle;
+    if (d == null || d <= 0) return null;
+    return d > 1 ? 1.0 : d;
+  }
+
   /// Whether the route counts as slow: flooded, 2+ hops, or a preset whose
   /// max-packet airtime exceeds 800 ms.
   bool get isSlow =>
@@ -61,16 +84,21 @@ class RouteTimingPolicy {
     required Contact contact,
     required RadioParams radioParams,
     bool zeroHop = false,
+    double? dutyCycle,
   }) {
     if (zeroHop) {
-      return RouteTimingPolicy(radioParams: radioParams, hops: 0);
+      return RouteTimingPolicy(
+          radioParams: radioParams, hops: 0, dutyCycle: dutyCycle);
     }
     if (!contact.hasDirectRoute) {
-      return RouteTimingPolicy(radioParams: radioParams, flooded: true);
+      return RouteTimingPolicy(
+          radioParams: radioParams, flooded: true, dutyCycle: dutyCycle);
     }
     return RouteTimingPolicy(
       radioParams: radioParams,
       hops: PathUtils.getHashCount(contact.outPathLen),
+      dutyCycle: dutyCycle,
+      pathHashSize: PathUtils.getHashSize(contact.outPathLen),
     );
   }
 
@@ -78,8 +106,14 @@ class RouteTimingPolicy {
   factory RouteTimingPolicy.forHops({
     required RadioParams radioParams,
     required int hops,
+    double? dutyCycle,
+    int pathHashSize = 1,
   }) =>
-      RouteTimingPolicy(radioParams: radioParams, hops: hops);
+      RouteTimingPolicy(
+          radioParams: radioParams,
+          hops: hops,
+          dutyCycle: dutyCycle,
+          pathHashSize: pathHashSize);
 
   /// LoRa time-on-air for one frame of [payloadBytes] on this radio.
   Duration airtimeFor(int payloadBytes) => Duration(
@@ -156,14 +190,37 @@ class RouteTimingPolicy {
   /// Zero-hop keeps today's rule (one max-packet airtime + 60 ms commit
   /// margin). Each relay hop adds half an airtime, which matches the
   /// companion-queue + node-commit evidence from the bench (1.5x at 1 hop).
-  Duration opSpacing({required int payloadBytes}) {
-    final air = airtimeFor(payloadBytes);
+  Duration opSpacing({required int payloadBytes}) =>
+      spacingForRawBytes(payloadBytes);
+
+  /// Delay after sending one packet whose raw on-air size is [rawBytes].
+  ///
+  /// Priced per packet, not at the 184-byte worst case: a COPY or ASK
+  /// packet is a fraction of a literal's airtime, and at a duty-capped
+  /// preset the old uniform spacing charged every packet the maximum
+  /// packet's slot (10.5 s for a 0.29 s COPY at UK 10%). The duty floor
+  /// is per-packet airtime over the duty budget, so a mixed stream still
+  /// averages exactly the budget; the pipeline term keeps the measured
+  /// 1.5x-per-hop commit margin. With no duty known this reduces to the
+  /// legacy spacing for that packet size.
+  Duration spacingForRawBytes(int rawBytes) {
+    final air = airtimeFor(rawBytes);
     final stride = flooded ? 1 : (hops ?? 1);
-    final candidate = air +
+    var candidate = air +
         Duration(
           microseconds: (air.inMicroseconds * stride ~/ 2) + 60000,
         );
-    return candidate > opSpacingFloor ? candidate : opSpacingFloor;
+    if (candidate < opSpacingFloor) candidate = opSpacingFloor;
+    final duty = _effectiveDuty;
+    if (duty != null) {
+      // Sustained-rate floor: never offer TX faster than the budget
+      // refills, or the companion/relay queue grows without bound and
+      // delayed replies masquerade as timeouts (the UK 10% snowball).
+      final dutyFloor =
+          Duration(microseconds: (air.inMicroseconds / duty).round());
+      if (dutyFloor > candidate) candidate = dutyFloor;
+    }
+    return candidate;
   }
 
   /// Ops per window so a window fits roughly one [budget] of spacing.
@@ -185,6 +242,21 @@ class RouteTimingPolicy {
     final stride = flooded ? 1 : (hops ?? 1);
     return spacing * (1 + stride) + const Duration(milliseconds: 100);
   }
+}
+
+/// Sustained duty fraction for a firmware airtime factor sent scaled by
+/// 1000 (`TuningParams.airtimeFactorMs`): duty = 1/(1+factor). Factor 0
+/// means 100% (no firmware limit).
+double dutyCycleForAirtimeFactorMs(int airtimeFactorMs) =>
+    1.0 / (1.0 + airtimeFactorMs / 1000.0);
+
+/// Duty the pacing should respect for a companion with [tuning]: its own
+/// airtime-factor duty, capped at the 50% firmware default every relay
+/// and target runs (their factors are not readable from here, and every
+/// packet is forwarded by a relay whenever hops > 0).
+double pacingDutyCycle(TuningParams tuning) {
+  final duty = dutyCycleForAirtimeFactorMs(tuning.airtimeFactorMs);
+  return duty > 0.5 ? 0.5 : duty;
 }
 
 /// Companion-authoritative timeout: `RESP_CODE_SENT.estTimeoutMs` already

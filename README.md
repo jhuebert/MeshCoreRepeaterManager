@@ -82,8 +82,13 @@ no longer need.
 
 ![Pick a repeater](docs/images/02-repeater.png)
 
-The **Repeaters** tab lists repeaters your companion knows. For one that is
-not in its list, use the **Public key** tab and paste its 64-character key.
+The **Repeaters** tab lists repeaters your companion knows. Use the search
+box to narrow the list by repeater name or public key. Repeaters the
+companion marks as favourites appear first with a star; the star is read-only
+here, so manage favourites in the companion app. The refresh button reloads
+the companion's contact list, for example after auto-add has learned a new
+repeater. For one that is not in the list, use the **Public key** tab and
+paste its 64-character key.
 
 ### 3. Sign in
 
@@ -131,11 +136,22 @@ First choose how the update reaches the repeater:
 
 - **Over the mesh** sends the image on the channel you choose below. This is
   the default and needs no WiFi.
+- **Over Bluetooth** connects this device directly to a repeater that
+  advertises the fork's Bluetooth update service (nRF52 OTA builds and ESP32
+  repeaters and observers). The companion starts the service with
+  `start ota ble`, then the phone sends the same verified update over
+  Bluetooth and waits for the same Commit step. New firmware is diffed and
+  compressed first; older firmware receives the full image. No radio plan
+  applies. If the companion is connected over Bluetooth, the app releases it
+  during the transfer and reconnects it before commit; a TCP companion stays
+  connected.
 - **Over WiFi** uses the repeater's WiFi. The app decides from read-only
   answers whether it will be on a `MeshCore-OTA` hotspot or on the repeater's
   own WiFi network. Only one of those is offered at a time. Recent fork
   firmware sends the same verified op stream as over the mesh, with resume
-  and a Commit step, and the app prefers that automatically. Older firmware
+  and a Commit step, and the app prefers that automatically. Newer firmware
+  also runs the running-image comparison and compression before sending;
+  older firmware receives the full image. Older firmware
   and stock repeaters use the built-in update page as a fallback. On Android
   the app shows one system dialog to join the hotspot instead of manual
   settings steps; on desktop it tries to join for you. The first join also
@@ -208,9 +224,11 @@ whole-image hash; the app then sends short fingerprints of blocks of the new
 image: up to twelve per exchange: and the repeater replies with the offsets
 where each block already exists. Because matches are found by content, a code
 change that shifts every later byte does not force a full upload, and you do
-**not** need the old firmware on this device. On repeaters that advertise
-DEFLATE (ESP32), new bytes are compressed before they are sent and expanded
-by the repeater as they arrive. nRF52 repeaters send the new bytes as-is. If
+**not** need the old firmware on this device. Newer firmware runs the same
+comparison over WiFi ops and Bluetooth too; older firmware falls back to a
+full-image stream. On repeaters that advertise DEFLATE (ESP32 and nRF52 OTA
+builds), new bytes are compressed before they are sent and expanded by the
+repeater as they arrive. Builds that report no codec send raw literals. If
 the repeater already runs exactly this image, the transfer stops here without
 staging anything. You can stop the comparison at any time; nothing has been
 sent.
@@ -222,8 +240,9 @@ on how fast the transfer is actually going**. It takes longer than the radio
 speed alone suggests, because the repeater pauses to write each batch to its
 storage. **Pause** is available at any time: it stops the upload but keeps the
 part the repeater already received, so you can continue later from the Connect
-screen without sending it again. Nothing is applied until you explicitly
-commit.
+screen without sending it again. If contact with the repeater is lost, or the
+companion link drops, the transfer pauses in the same way instead of failing.
+Nothing is applied until you explicitly commit.
 
 ### 8. Commit and verify
 
@@ -349,10 +368,10 @@ a wrong file cannot be installed by mistake.
 | "login rejected" | The password is wrong and this companion is not approved as an administrator. Try the password, or approve the companion on the repeater. |
 | "logged in, but not as admin" | The companion is approved only as a guest. Give it administrator rights on the repeater. |
 | "No saved route" | The companion does not know a path to the repeater. Set a direct path on the radio step, or use a private channel. |
-| "battery gate active; staging refused" | The repeater's battery is low. Charge or power it. |
-| "the node refused ... radio2" | radio2 cannot use that channel (it is too close to your live channel or cannot be scanned). Pick another frequency. |
+| "battery gate active" | The repeater's battery is low. Charge or power it. |
+| "the node refused ... radio2" | radio2 cannot use that channel because it conflicts with the repeater's radio settings or cannot be scanned. Pick another frequency, or turn off the conflicting setting named in the error. |
 | "the image did not pass verification" | The app could not match the repeater's current firmware to a file in your library (or the file is damaged). Pick the file the repeater runs, or send the whole file. |
-| The transfer stalls | A lost reply, not necessarily a lost update. Wait for the retry, or cancel and retry; the partial transfer is discarded safely. |
+| The transfer stalls | A lost reply, not necessarily a lost update. Wait for the retry. If contact is lost for good, the transfer pauses and keeps the part the repeater received: reconnect and continue from the Connect screen. |
 | The repeater does not answer after the update | It may be switching back. Check again with the app; if it is back on the old version, the new firmware failed to start. |
 | "The repeater has no WiFi update page" | The board or build does not serve the update page, or WiFi update is disabled. Use the mesh method. |
 | "Join MeshCore-OTA in your device settings" | The repeater opened its hotspot. Join that network and tap Retry. To use your own network instead, go back to the Radio step and choose again. |

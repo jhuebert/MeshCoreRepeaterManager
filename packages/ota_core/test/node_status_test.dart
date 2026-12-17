@@ -90,6 +90,8 @@ void main() {
     expect(status.written, 1024);
     expect(status.nextExpected, 5);
     expect(status.supportsCodec(otaCodecDeflate), isTrue);
+    expect(otaCodecDeflate4k, 0x04,
+        reason: 'mirrors OTA_CODEC_DEFLATE_4K in OtaUpdate.h');
     expect(status.supports(otaFeatStagedHash), isTrue);
     expect(status.supports(otaFeatPing), isTrue);
   });

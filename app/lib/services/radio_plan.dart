@@ -73,6 +73,14 @@ class LoRaPreset {
         codingRate: codingRate ?? this.codingRate,
       );
 
+  /// Whether [other] tunes exactly the same channel. Presets have no
+  /// value equality, so channel comparisons go through here.
+  bool samePreset(LoRaPreset other) =>
+      frequencyHz == other.frequencyHz &&
+      bandwidthHz == other.bandwidthHz &&
+      spreadingFactor == other.spreadingFactor &&
+      codingRate == other.codingRate;
+
   /// Whether [other] tunes a band that overlaps this one. The firmware's
   /// radio2 rule: half of each bandwidth plus a 6 kHz guard.
   bool overlaps(LoRaPreset other) {
@@ -171,6 +179,16 @@ class RadioPlan {
   static bool shouldRenewTempRadio(Duration elapsed) =>
       elapsed >= const Duration(minutes: tempRadioRenewAfterMinutes);
 
+  /// When a temporary window armed at [armedAtMs] (epoch milliseconds)
+  /// switches itself back: one chunk after the arm.
+  static DateTime tempRevertsAt(int armedAtMs) =>
+      DateTime.fromMillisecondsSinceEpoch(armedAtMs)
+          .add(const Duration(minutes: tempRadioChunkMinutes));
+
+  /// `HH:MM` local clock form for user-facing revert times.
+  static String clockOf(DateTime t) =>
+      '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
+
   /// `tempradio <freq>,<bw>,<sf>,<cr>,<mins>` — one automatic chunk.
   String get tempRadioCommand =>
       'tempradio ${preset!.cli},$tempRadioChunkMinutes';
@@ -225,4 +243,30 @@ class RadioPlan {
   /// The preset to restore the companion to after the transfer: the live
   /// preset it was on before the plan moved it.
   static LoRaPreset restorePreset(LoRaPreset live) => live;
+}
+
+/// The radio2 command whose refusal reply is being described.
+enum Radio2Command { preset, policy, advert }
+
+/// Translate the compact radio2 failure categories into operator-facing
+/// detail. Descriptive replies from older firmware pass through unchanged.
+String describeRadio2Error(String reply,
+    {Radio2Command command = Radio2Command.preset}) {
+  final raw = reply.trim();
+  final detail = switch ((command, raw.toLowerCase())) {
+    (_, 'err - state') =>
+      'radio2 conflicts with the repeater radio settings: turn off '
+          'radio.rxps or extra.sf, or move the preset so it does not overlap '
+          'the live radio',
+    (Radio2Command.preset, 'err - value') =>
+      'the radio2 preset is malformed or cannot be scanned without degrading '
+          'the live radio',
+    (Radio2Command.policy, 'err - value') =>
+      'the radio2 policy must be same, other, both, or drop',
+    (Radio2Command.advert, 'err - value') =>
+      'the radio2 advert must be primary or both',
+    (_, 'err - usage') => 'the repeater did not understand the radio2 command',
+    _ => null,
+  };
+  return detail ?? raw;
 }

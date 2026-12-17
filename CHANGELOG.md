@@ -6,6 +6,366 @@ All notable changes to MeshCoreRepeaterManager are documented here. The format f
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-17
+
+later
+
+### Added
+
+- **Updates over Bluetooth directly to nRF52 and ESP32 repeaters.** When a repeater advertises the fork's BLE OTA ops feature (`OTA_FEAT_BLE_OTA`), the Radio step offers **Over Bluetooth**. The companion starts the repeater's BLE update service with `start ota ble`, then this device connects directly to the repeater and sends the same verified update op stream used over WiFi, with resume and a Commit step. On ESP32 observers the BLE service starts without changing the WiFi station or MQTT slots, so the observer keeps reporting. The companion is released while a Bluetooth companion link would conflict with the direct connection and brought back before apply; apply and hash verification stay on the companion. The method is hidden on platforms without Bluetooth support.
+- **WiFi and Bluetooth updates send only changed blocks.** When newer firmware advertises `OTA_FEAT_OPS_QUERY`, the app reads the running image's hashes over the WiFi ops or BLE link, plans the delta against the new image (or a verified local base when available) and compresses literal runs or stream blocks with the codecs the node reports. Older firmware keeps the full-image stream. Progress totals and logs show how much was reused and compressed; comparison cancellation and a compressed full-image fallback work on both transports.
+- **Repeater search, refresh and companion favourites.** The Repeaters step now has a search box that narrows the list by name or public key, and a refresh button that reloads the companion's contacts, for example after auto-add learns a new repeater. The star now shows the companion's own favourite flag, is read-only, and lists those repeaters first; MCRM no longer keeps a local favourites list. Non-repeater contacts are no longer offered.
+
+### Fixed
+
+- **Bluetooth op windows no longer fail while an ESP32 repeater is writing flash.** A tiny delta can put a whole-image stream block in one window; the repeater may take tens of seconds to reconstruct and stage it before answering. OPS batches now use a longer timeout than CLI/query exchanges, so the update waits for the verified image instead of timing out and resending.
+- **Companion contacts are no longer dropped or silently truncated.** A repeater whose stored name was cut in the middle of an emoji or UTF-8 character, or whose route or GPS bytes were unexpected, was left out of the Repeaters step. Names are now repaired for display while the original bytes are kept for route updates, and an invalid route or location no longer hides the contact. A contact list that arrives short is fetched once more, repeated records are merged, and a list that is still short says how many contacts are missing and offers a reload instead of silently showing a partial list. A failed refresh keeps the last good list, and overlapping refreshes share one fetch.
+- **Transfer progress stays consistent with the repeater.** The progress line now uses one fixed total and no longer counts re-sends as progress, so it cannot grow from 8 KB to 9 KB or claim everything is sent while the bar is still low. When all data is out but the repeater has not confirmed it yet, the line says it is waiting for confirmation with no countdown. The bar also shows 100% and the status line stops showing transfer counts once the update moves to the next step, even if the final progress update did not reach 100%.
+- **Compact repeater refusals still explain what to fix.** Newer fork firmware reports failures as compact categories (`Err - battery`, `Err - state`, `Err - range`, and so on). The app now translates those replies for OTA staging, apply, rollback, online fetch setup, and radio2 setup into the specific reason (battery gate, staging busy, invalid size or SHA-256, overlapping radio settings, and so on), while descriptive replies from older firmware are shown unchanged.
+
+## [1.5.3] - 2026-12-15
+
+## MeshCoreRepeaterManager 1.5.3
+
+Patch release: an update paused by a dropped companion link now resumes coherently. The repeater can be found again if it stayed on its temporary channel, resumed transfers keep the node's own duty-cycle pacing, and the progress total shows the size of the update actually being sent. The app version is also visible on the Connect step and at the top of every update log, so a pasted log names the exact build that ran it.
+
+### Added
+
+- **The app version is visible for support reports.** The Connect step now shows the app version at the bottom of the screen, and every update's log starts with the app version and build commit when there is one, so a pasted log identifies the exact build that ran it.
+
+### Fixed
+
+- **A repeater left on its temporary channel can be reached again on resume.** When a transfer paused because the companion link dropped, the app tried to send the repeater back to its live channel once, into the dead link, and never mentioned it: the repeater stayed on the temporary channel until its window expired and looked broken. The restore now waits for the companion to return before asking, and logs plainly when the repeater did not acknowledge switching back. Checking a saved update first tunes the companion to the saved temporary preset when the repeater does not answer on the live channel (and back to the live preset when the repeater has already reverted), and when neither answers it says the repeater may still be on the temporary channel and names the time it switches back. Arming a temporary channel likewise retries on that channel when the repeater does not answer on live.
+- **Resumed transfers keep the node's duty-cycle pacing.** The node's duty cycle was only read at sign-in and kept in memory, so after a reconnect or an app restart a resumed transfer paced by the companion's duty alone (for example 50% where the node allows 10%), with wider windows and stalls to match. It is now saved with the update record, restored on resume, and re-read when the session does not have it.
+- **A resumed transfer shows the size of the update being sent.** The progress total fell back to the full image size on resume, so a delta showed hundreds of KB remaining at a high percentage. It now totals the saved op stream, the same basis as the bytes already sent.
+
+### Install and compatibility
+
+- Signed APKs install in place over 1.5.2. Check `SHA256SUMS.txt` after downloading.
+- No new repeater firmware is required. The companion stays stock. Desktop bundles (Linux, macOS and Windows) are unsigned: confirm the first launch past SmartScreen/Gatekeeper.
+
+### Added
+
+- **The app version is visible for support reports.** The Connect step now shows `MeshCoreRepeaterManager <version>` at the bottom of the screen, and every update's log starts with the app version and build commit when there is one, so a pasted log names the exact build that ran it.
+
+### Fixed
+
+- **A repeater left on its temporary channel can be reached again on resume.** When a transfer paused because the companion link dropped, the app tried to send the repeater back to its live channel once, into the dead link, and never mentioned it: the repeater stayed on the temporary channel until its window expired and looked broken. The restore now waits for the companion to return before asking, and logs plainly when the repeater did not acknowledge switching back. Checking a saved update first tunes the companion to the saved temporary preset when the repeater does not answer on the live channel (and back to the live preset when the repeater has already reverted), and when neither answers it says the repeater may still be on the temporary channel and names the time it switches back. Arming a temporary channel likewise retries on that channel when the repeater does not answer on live.
+- **Resumed transfers keep the node's duty-cycle pacing.** The node's airtime factor was only read at sign-in and kept in memory, so after a reconnect or an app restart a resumed transfer paced by the companion's duty alone (for example 50% where the node allows 10%), with wider windows and stalls to match. It is now saved with the update record, restored on resume, and re-read when the session does not have it.
+- **A resumed transfer shows the size of the update being sent.** The progress total fell back to the full image size on resume, so a delta showed hundreds of KB remaining at a high percentage. It now totals the saved op stream, the same basis as the bytes already sent.
+
+## [1.5.2] - 2026-12-15
+
+## MeshCoreRepeaterManager 1.5.2
+
+Reliability release: companion message queues can no longer bury command replies, a dropped BLE companion link is recovered in place without losing your place in the wizard, transfers settle below a stalled window instead of sawtoothing, and a sweep of recovery-path fixes (rollback reporting, back-navigation guards, pause handling, WiFi cleanup, download feedback).
+
+### Fixed
+
+- **Companion message backlogs no longer stall updates or scramble replies.** A companion that queued messages while no client was syncing could bury CLI replies behind them, so calls timed out and late replies were consumed by later commands. The sync pump now reads through any queued backlog (including channel-data frames), a timed-out call releases the pump immediately, and connecting or reconnecting drains the stale queue within a bounded time. Observer downloads poll less often (`ota net` every 5 seconds, falling back to `ota status`), and the post-reboot verdict is confirmed with a second status read before any retry, so one stale reply can no longer make a successful update report as failed.
+- **A dropped companion link is recovered in place.** If the BLE link drops around a radio retune, the app arms the OS-level passive reconnect, waits for the companion to return, and verifies its preset before continuing. After a failed update, "Reconnect companion" on the Transfer, Verify and Connect screens reconnects and retries with your target, firmware selection and radio plan intact, instead of only offering Back and Disconnect. The old link is released before its replacement connects, so a BLE reconnect cannot tear down its own fresh connection.
+- **Transfers settle below a stalled window.** After a stall, the window no longer sprints back to the policy size in consecutive clean windows only to stall there again; growth above the fast recovery zone stays gentle, and the ceiling relaxes after twelve clean windows above it.
+- **Roll back reports success when the repeater answers.** The post-rollback check compared against an empty expected version and always reported failure after two minutes.
+- **Back navigation is blocked during an active transfer or apply** (with a short notice), Start is disabled while an update runs, and a second concurrent update cannot be started.
+- **Starting a different update from recovery with no connection returns to Connect** instead of stranding the wizard with no repeater selected.
+- **Pause tapped during staging is honored**, and a manual direct-path override is now applied before comparison, ping and staging rather than only at transfer time.
+- **Switching from Live mesh to a private channel seeds a preset clear of the live band**, instead of leaving the live frequency in the fields.
+- **Lost status replies after a completed transfer are retried** instead of failing the update; WiFi verification polling retries transient failures and honors Pause, and a failed WiFi preflight releases the joined hotspot binding so online lookups work without restarting the app.
+- **Startup cleanup leaves user imports alone**: the retired-name check now matches only actual `filter-v*` / `-filter-<hash>` GitHub releases, so a custom image with "filter" in its name is kept.
+- **Saving a firmware version reports offline/busy/failure truthfully** (instead of "already saved"), shows progress on the downloading row, and blocks concurrent saves. Block-hash lookups retry lost replies and always close their subscription.
+
+### Install and compatibility
+
+- Signed APKs install in place over 1.5.1. Check `SHA256SUMS.txt` after downloading.
+- No new repeater firmware is required. The companion stays stock. Desktop bundles (Linux, macOS and Windows) are unsigned: confirm the first launch past SmartScreen/Gatekeeper.
+
+### Fixed
+
+- **Roll back now reports success when the repeater answers.** The
+  post-rollback check compared the node's version against an empty
+  expected version, so it always waited two minutes and reported failure
+  even when the rollback worked.
+- **Update steps can no longer be started concurrently or left by
+  accident.** System back is blocked while a transfer or apply is
+  deciding (with a short notice), Start is disabled while an update is
+  already running, and a second update/apply call is refused.
+- **Starting a different update from recovery with no connection returns
+  to Connect** instead of skipping the wizard to firmware selection,
+  which left Review with no selected repeater. Review also shows a safe
+  message if it is ever reached without a target.
+- **Pause during the staging phase is honored** instead of being cleared
+  just before the transfer started.
+- **A direct path override is applied before comparison, ping and
+  staging**, not only when the transfer begins, so an override can
+  replace a dead saved route.
+- **Switching from Live mesh to a private channel seeds a preset clear of
+  the live band**, instead of leaving the live frequency in the fields
+  (which ran the "private" transfer on the public channel and tripped the
+  radio2 overlap check).
+- **A lost `ota status` reply while checking a staged image is retried**
+  until the deadline instead of failing an update whose transfer
+  completed; WiFi ops verification polling likewise retries and honors
+  Pause.
+- **A failed WiFi preflight releases the joined hotspot binding**, so
+  online lookups work again instead of failing until the app restarts.
+- **Startup cleanup leaves user imports alone.** The retired-name check
+  now matches the actual `filter-v*` / `-filter-<hash>` release shapes
+  and only applies to GitHub entries, so a custom image named with
+  "filter" is no longer deleted.
+- **Saving a version reports failure/busy/offline truthfully** instead of
+  saying "already saved", shows a progress indicator on the downloading
+  row, and disables other saves while one download runs.
+- **Block-hash metadata and lookups retry lost replies** (including
+  transient device errors), and the block-hash subscription is closed even
+  when a comparison fails.
+- **A companion link that drops during a radio retune no longer strands
+  the update.** Arming a private channel retunes the companion, and that
+  could drop the BLE link (a reboot, or a reply that timed out and tore
+  the link down). TCP redials by itself, but BLE never reconnected, so
+  every later request failed with "BLE not connected". An unexpected drop
+  now arms the OS-level passive reconnect for the same link, and the
+  radio change waits for the companion to return, verifies its preset,
+  and only then continues.
+- Arm and compare failures are now written to the update log, not only
+  shown as an on-screen error, so a copied log carries the exact failure.
+- **Recovering a dropped companion link no longer costs the whole
+  workflow.** A failed update now offers "Reconnect companion" on the
+  Transfer screen (reconnect, then try again, staying on the screen), on
+  the Verify screen while apply/verification is still deciding, and on
+  the Connect card, instead of only Back and Disconnect. Disconnect
+  remains the deliberate fresh start; reconnecting keeps the target,
+  firmware selection and radio plan. Online-fetch and WiFi failures get
+  the same in-place reconnect, and the old link is released before the
+  replacement connects so a BLE reconnect cannot tear down its own fresh
+  connection. Overlapping reconnect requests share one attempt.
+- **A passive reconnect during a radio retune keeps the live preset
+  truthful.** The companion can report the temporary private preset while
+  recovering; that is no longer stored as the companion's live preset,
+  and a successful restore records the live preset again so the next
+  off-mesh update restores the mesh rather than the private channel.
+- **A failed update publishes its failed state only after the radios are
+  restored.** Retry/Reconnect could previously be tapped while cleanup
+  was still running, starting a second update and stopping the first
+  one's foreground service. Retry is also guarded against a double tap.
+- **The transfer window settles instead of sawtoothing back to the policy
+  ceiling.** After a stall the window probed gently back toward the size
+  that stalled, but one clean window above that size forgot the ceiling
+  entirely and sprinted back to the policy window to stall there again
+  (visible in field logs as a repeating climb and halving on a fast
+  direct link). The ceiling now stays: growth above the fast recovery
+  zone remains one step per three clean windows, while beating the ceiling
+  still releases the widened spacing floor. After twelve clean windows
+  above the ceiling the link is treated as recovered: the ceiling is
+  relaxed and growth proceeds at two clean windows per step instead of
+  staying pinned forever (or sprinting back at one per window).
+- **Updates through a companion with a queued message backlog no longer
+  stall or misreport.** A companion that queued messages while no client
+  was syncing (66 were found queued on a MeshChameleon virtual companion)
+  buried CLI replies behind them: the sync pump stopped after a handful of
+  messages and left the reply queued, so calls timed out and late replies
+  were consumed by later exchanges. The pump now reads through any queued
+  backlog (including channel-data frames) until the reply arrives or the
+  queue empties, a timed-out CLI call releases the pump immediately, and
+  connecting or an automatic reconnect drains the stale queue within a
+  bounded time. An observer download polls only `ota net` every 5 seconds
+  (falling back to `ota status` if `ota net` is unavailable) instead of
+  two commands every 2 seconds, and stopping during the wait lands
+  promptly. The post-reboot verdict is confirmed with a second status
+  read before any retry, so one stale pre-reboot reply can no longer make
+  a successful update report as failed or a rolled-back node look
+  verified.
+
+## [1.5.1] - 2026-12-14
+
+later
+
+### Fixed
+
+- **Updates over a private channel or the second preset now work when
+  the repeater is reached through relays on the live mesh.** The app
+  temporarily sets the companion's route to the repeater to zero-hop
+  while the radios are off the live mesh, and puts the saved route
+  back afterwards.
+- **Renewing the temporary channel no longer stalls the next window.** When
+  a long update renewed its temporary private channel partway through, the
+  next chunk was sent while the repeater was still retuning, so it had to be
+  sent again and again. The app now waits for the retune to finish, as it
+  already did when the channel was first armed.
+- **Re-send counts now cover the whole update across pauses and resumes.**
+  Pausing an update and continuing it later no longer restarts the re-send
+  counts at zero for the new session, so the totals at the end of a resumed
+  update cover every session of that update.
+- **A downloaded update can be recovered after losing the connection.**
+  If the connection is lost after the repeater downloaded and verified an
+  update itself, reconnecting now offers to apply the staged image instead
+  of stranding it.
+
+### Added
+
+- **Starting points for a private preset.** On the Radio step, the private
+  preset fields can start from Fast (SF7, 125 kHz), Balanced (SF8, 125 kHz)
+  or Long range (the repeater's live settings). The frequency stays as it
+  was, and every field can still be changed afterwards.
+
+### Changed
+
+- **Transfers now also respect the target repeater's own duty-cycle
+  setting.** During sign-in the app reads the repeater's airtime factor
+  (`get af`) and paces transfers by the lower of the companion's duty and
+  the repeater's own, so a repeater set to 10% duty is no longer paced at
+  the old 50% relay cap. On a direct zero-hop channel with no repeater
+  duty limit read, that arbitrary 50% cap no longer applies either. The
+  channel log line now says "pacing duty" and names the repeater duty
+  when it was read.
+
+## [1.5.0] - 2026-12-12
+
+later
+
+### Fixed
+
+- **A lost transfer start no longer strands the update.** If the first
+  packet of a transfer is lost, the repeater stays idle and answers
+  nothing. The app now sends the start again after a couple of unanswered
+  checks; a repeater that is already staging ignores the repeat.
+- **Stopping works during local delta planning too.** Pressing Stop while
+  the app is finding or verifying the on-device copy of the repeater's
+  firmware now cancels the update before anything is staged, instead of
+  being ignored until the transfer started.
+- **A repeatedly lost final packet no longer ends a transfer early.**
+  If the last packet of an update was lost a few times in a row, the app
+  could mistake the repeater for very old firmware and finish without
+  it. It now retries the final packet for the full resend budget before
+  drawing that conclusion.
+
+### Added
+
+- **Compressed transfers to nRF52 repeaters on the matching firmware.**
+  Dual-slot nRF52 repeaters running the updated firmware can inflate
+  compressed update data (small-window DEFLATE), so their updates run
+  shorter. Repeaters on older firmware, and QSPI models, are unchanged
+  and still take raw updates; nothing to choose or configure.
+- **Local delta planning when the running image is on hand.** When the app
+  holds the exact firmware the repeater is running (same SHA-256, from the
+  firmware library or a one-time download), it plans the update on the
+  device and skips the long on-air comparison against the repeater's flash.
+  Anything else (offline with nothing saved, a custom build, a hash
+  mismatch) falls back to the repeater comparison exactly as before. No new
+  screens and no choices: the transfer log says which path ran.
+
+## [1.4.0] - 2026-12-09
+
+later
+
+### Added
+
+- **Searchable, sorted board pickers.** The dialogs that ask which image to
+  install on an unrecognized repeater board, and which board a generic image
+  is for, now list the boards alphabetically and carry a search bar. Typing
+  narrows the list to the boards whose name contains the text, ignoring case.
+- **Path hash size.** The connected card shows the companion's path hash
+  size, and the repeater step warns when it is 1-byte, with a button to
+  switch the companion to 3-byte. Routes learned from 1-byte floods are
+  ambiguous, and repeaters that filter 1-byte paths drop every packet sent
+  on them. Nothing changes unless the button is pressed.
+- **Favourites.** A star on each repeater on the repeater step. Starred
+  repeaters are listed first and remembered between launches.
+- **Flood scope (opt-in).** A region on the sign-in step (e.g. `sco`) that
+  the app scopes its own floods to. Meshes whose repeaters refuse unscoped
+  floods (`region denyf *`) drop a sign-in with no saved route at the first
+  hop. The scope is applied only around the app's flooded requests and the
+  companion is put back to its default scope afterwards. Blank keeps today's
+  behaviour.
+- **Find a new route.** After a sign-in gets no answer, the sign-in step
+  offers to clear the companion's saved route and sign in by flood. A
+  repeater replies on the route it last learned back to this companion; when
+  a relay on it has gone, every reply is lost. The flood sign-in makes it
+  learn a fresh route, and the companion learns one to it. The step now also
+  shows the saved route.
+
+### Changed
+
+- **LoRa transfers ease off under loss and speed back up when it clears.**
+  The sender now watches for unanswered asks and stalled windows. When asks
+  go unanswered or a window has to be re-sent, it sends smaller windows with
+  wider spacing and spaces repeated asks out, so a busy mesh is not flooded.
+  Clean windows grow the window back toward the radio plan. The transfer log
+  notes each window change. If the final frame is lost, the sender now
+  re-sends it instead of mistaking the report for completion. A clean, fast
+  link is unchanged.
+- **Transfers respect the companion's duty-cycle limit.** On slow presets
+  the sender could offer packets faster than the companion (and any relay)
+  may legally transmit, so the radio queue grew until replies timed out
+  and retries snowballed — the failure mode reported on UK 10% duty-cycle
+  setups through a repeater. Op spacing is now floored at the sustained
+  budget rate derived from the companion's airtime factor (capped at the
+  50% firmware default relays run), so queueing never builds up in the
+  first place. This makes slow multi-hop transfers slower but steady
+  instead of stalling out partway.
+- **Transfers settle at a sustainable window instead of sawtoothing.**
+  When a window stalled, the sender halved the window and then climbed
+  straight back to the same size at full speed, stalling again every few
+  minutes. It now remembers the size that stalled (the log line says
+  `ceiling`), recovers quickly to three quarters of it, and probes upward
+  one step per three clean windows, so a constrained link cruises below
+  the failing size. Small windows step down by one on a stall instead of
+  halving, spacing widened by a stall decays only on cleans that grow
+  the window and then only down to the widened level until the window
+  beats the stalled size, and slow or multi-hop transfers open at a
+  small window
+  instead of the ceiling.
+- **Transfer logs start with the channel facts.** Each LoRa transfer now
+  logs its preset, route, spacing, window, duty cycle and the node's
+  running version up front, and ends with packet, re-send and failed-ask
+  counts, so a pasted log can be triaged on its own.
+
+### Fixed
+
+- **Copied transfer logs keep their line feeds.** The log is now a single
+  selectable text joined with newlines, so copying it no longer runs every
+  line together (the pasted logs users share for support were unreadable
+  walls of text). The log also holds up to 2000 lines instead of 300, so
+  the opening lines of a long transfer are not evicted mid-run.
+
+- **A TCP companion now reconnects after an unexpected drop.** Suspending a
+  laptop, a WiFi reassociation or a companion reboot used to leave the app
+  reporting the companion as disconnected until the operator reconnected by
+  hand. The app now redials on its own with a growing delay between attempts,
+  including after a request times out against a companion that has gone
+  silent, and refreshes its companion details on the new connection, so a
+  paused transfer can be resumed on the re-established link. An intentional
+  disconnect still stays disconnected.
+- **The Transfer step now shows as active during a fresh LoRa update.** The
+  transfer phase was never set on a fresh update, so the step stayed unchecked
+  while the progress bar advanced. It now appears once sending starts, as it
+  already did after a pause and resume.
+- **Losing contact mid-transfer now pauses instead of failing.** If the
+  repeater stops answering, a window is never acknowledged, or the companion
+  link drops (TCP or Bluetooth), the transfer pauses with the staged part
+  kept on the repeater and the plan saved on this device. Reconnect and
+  continue from the Connect screen: only the missing part is sent, and
+  nothing is applied until you commit. A definite refusal by the repeater
+  still fails the transfer as before.
+- **The transfer log is easier to read and can be copied.** The Transfer
+  screen's log now uses a larger, whole-number font size so the text renders
+  crisply, and its lines can be selected and copied on every platform.
+- **An update over a lossy relay no longer stops at "does not support
+  comparing".** The capability check before the comparison is now tried
+  three times instead of twice. Over a weak relay about one reply in three
+  can be lost, so two lost answers in a row were common, and the app then
+  blamed the firmware. When the repeater never answers, the error now says
+  so; "does not support comparing" is kept for a repeater that answers
+  without the feature.
+- **The comparison survives a lossy relay.** Each block-hash exchange is now
+  tried up to eight times instead of three. A comparison is dozens of
+  exchanges, so over a relay that loses about one reply in three it used to
+  fail with "no answer from the node" most of the way through.
+
+
+## [1.3.0] - 2026-12-08
+
+later
+
 ### Added
 
 - **WiFi update methods on the Radio step.** An operator can now send the

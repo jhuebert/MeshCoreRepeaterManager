@@ -265,6 +265,9 @@ class _SharedRadioLinkView implements RadioLink {
   Future<void> setPathHashMode(int mode) => _hub.base.setPathHashMode(mode);
 
   @override
+  Future<void> setFloodScope(List<int>? key) => _hub.base.setFloodScope(key);
+
+  @override
   Future<String> runCliCommand(String command) =>
       _hub.base.runCliCommand(command);
 

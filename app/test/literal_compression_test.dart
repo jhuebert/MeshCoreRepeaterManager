@@ -36,6 +36,53 @@ void main() {
     test('an advertised DEFLATE codec allows compression', () {
       expect(supportsDeflate(capsWith(otaCodecDeflate)), isTrue);
     });
+
+    test('a small-window-only codec also allows compression', () {
+      // Dual-slot nRF52 (vendored uzlib) advertises only the 4K bit, so
+      // older apps see no DEFLATE there and stay raw; this app must
+      // recognize the small-window bit on its own.
+      expect(
+          supportsDeflate(capsWith(otaCodecDeflate4k | otaCodecLz124)), isTrue);
+    });
+  });
+
+  group('deflateWindowBits', () {
+    test('a small-window node gets windowBits 12', () {
+      expect(deflateWindowBits(capsWith(otaCodecDeflate4k)), 12);
+    });
+
+    test('a full-window node keeps windowBits 15', () {
+      expect(deflateWindowBits(capsWith(otaCodecDeflate)), 15);
+    });
+
+    test('unknown capabilities default to the full window', () {
+      expect(deflateWindowBits(null), 15);
+      expect(deflateWindowBits(capsWith(0)), 15);
+    });
+  });
+
+  test('windowBits 12 cannot use matches beyond the small window', () {
+    // A repeat of the first 3000 bytes sits 6000 bytes back: a 32K
+    // window encodes it as matches, a 4K window must spell it out.
+    var x = 0x12345678;
+    int nextByte() {
+      x ^= (x << 13) & 0xFFFFFFFF;
+      x ^= x >> 17;
+      x ^= (x << 5) & 0xFFFFFFFF;
+      return x & 0xFF;
+    }
+
+    final block =
+        Uint8List.fromList(List<int>.generate(6000, (_) => nextByte()));
+    final data = Uint8List.fromList([...block, ...block.sublist(0, 3000)]);
+    expect(rawDeflate(data).length, lessThan(7000));
+    expect(rawDeflate(data, windowBits: 12).length, greaterThan(8000));
+  });
+
+  test('a small-window run still compresses', () {
+    final data = Uint8List.fromList(List<int>.filled(8192, 0x5A));
+    final ops = compressLiteralRuns([LiteralOp(data)], windowBits: 12);
+    expect(ops.single, isA<CompressedLiteralOp>());
   });
   test('a compressible literal run becomes one compressed op', () {
     final data = Uint8List.fromList(List<int>.filled(8192, 0x5A));

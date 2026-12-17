@@ -468,6 +468,15 @@ class FakeDeviceLink
   TuningParams _tuning =
       const TuningParams(rxDelayBaseMs: 0, airtimeFactorMs: 0);
 
+  @override
+  Future<void> setFloodScope(List<int>? key) async {
+    calls.add('setFloodScope');
+    floodScopes.add(key == null ? null : Uint8List.fromList(key));
+  }
+
+  /// Every scope set via [setFloodScope], in order (null = reset).
+  final List<Uint8List?> floodScopes = [];
+
   /// Last path-hash mode set via [setPathHashMode].
   int pathHashMode = 0;
 

@@ -39,6 +39,13 @@ void _bigView(WidgetTester tester) {
   addTearDown(tester.view.reset);
 }
 
+/// The board labels the open picker dialog shows, top to bottom.
+List<String> _pickerLabels(WidgetTester tester) => tester
+    .widgetList<ListTile>(find.descendant(
+        of: find.byType(AlertDialog), matching: find.byType(ListTile)))
+    .map((tile) => (tile.title! as Text).data!)
+    .toList();
+
 void main() {
   testWidgets('the picker shows versions, not devices', (tester) async {
     _bigView(tester);
@@ -466,5 +473,138 @@ void main() {
       ),
     );
     expect(saved.onPressed, isNull);
+  });
+
+  testWidgets('the board picker sorts boards and filters them by search',
+      (tester) async {
+    _bigView(tester);
+    final app = AppState();
+    app.library = FakeLibrary();
+    // Mixed-case names: a case-sensitive sort would put the capitals first.
+    app.catalog = catalog([
+      release('v1.1.0-rc5', images: [
+        asset('heltec_v3_repeater', 'v1.1.0-rc5', size: 1024),
+        asset('RAK_4631_repeater', 'v1.1.0-rc5', size: 1024),
+        asset('Xiao_S3_WIO_repeater', 'v1.1.0-rc5', size: 1024),
+      ]),
+    ]);
+    app.nodeInfo = null;
+
+    await tester.pumpWidget(wrap(app, const FirmwareScreen()));
+    await tester.pump();
+    await tester.tap(find.text('v1.1.0-rc5'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Pick the image for your repeater'), findsOneWidget);
+    expect(_pickerLabels(tester), [
+      'heltec_v3_repeater',
+      'RAK_4631_repeater',
+      'Xiao_S3_WIO_repeater',
+    ]);
+
+    // The filter is a case-insensitive substring match.
+    await tester.enterText(find.byKey(const Key('board-search')), 'rak');
+    await tester.pump();
+    expect(_pickerLabels(tester), ['RAK_4631_repeater']);
+
+    // The clear button restores the full list.
+    await tester.tap(find.byTooltip('Clear search'));
+    await tester.pump();
+    expect(_pickerLabels(tester).length, 3);
+
+    // A query with no match says so instead of showing an empty list.
+    await tester.enterText(find.byKey(const Key('board-search')), 'zzz');
+    await tester.pump();
+    expect(find.text('No boards match "zzz".'), findsOneWidget);
+    expect(_pickerLabels(tester), isEmpty);
+  });
+
+  testWidgets('cancelling the board picker selects nothing', (tester) async {
+    _bigView(tester);
+    final app = _app();
+    app.nodeInfo = null;
+
+    await tester.pumpWidget(wrap(app, const FirmwareScreen()));
+    await tester.pump();
+    await tester.tap(find.text('v1.1.0-rc5'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Pick the image for your repeater'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Pick the image for your repeater'), findsNothing);
+    expect(app.selectedAsset, isNull);
+  });
+
+  testWidgets('the image board dialog searches and sorts as well',
+      (tester) async {
+    _bigView(tester);
+    final app = _app();
+    final lib = app.library as FakeLibrary;
+    lib.addImage(Uint8List.fromList(List.filled(64, 5)),
+        env: 'custom',
+        version: 'custom',
+        fileName: 'firmware.bin',
+        origin: 'import');
+    app.nodeInfo = null; // no OP_INFO answer on sign-in
+    app.libraryEntries = await lib.list();
+
+    await tester.pumpWidget(wrap(app, const FirmwareScreen()));
+    await tester.pump();
+    await tester.tap(find.text('Imported'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('firmware.bin'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Choose board'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Which board is this image for?'), findsOneWidget);
+    expect(_pickerLabels(tester), ['RAK_4631_repeater', _board]);
+    await tester.enterText(find.byKey(const Key('board-search')), 'xiao');
+    await tester.pump();
+    expect(_pickerLabels(tester), [_board]);
+    await tester.tap(find.text(_board));
+    await tester.pumpAndSettle();
+
+    expect(app.selectedBoardOverride, _board);
+    final next = tester.widget<FilledButton>(
+      find.widgetWithText(FilledButton, 'Radio settings'),
+    );
+    expect(next.onPressed, isNotNull);
+  });
+
+  testWidgets('the board picker fits a short screen with many boards',
+      (tester) async {
+    // A short phone in portrait: with forty boards the dialog must scroll
+    // its list instead of overflowing. (The keyboard-up case is the same
+    // code path: the dialog is scrollable, so it can only ever clip.)
+    tester.view.physicalSize = const Size(360, 540);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    final app = AppState();
+    app.library = FakeLibrary();
+    app.catalog = catalog([
+      release('v9.9.9', images: [
+        for (var i = 0; i < 40; i++)
+          asset('board_${i.toString().padLeft(2, '0')}_repeater', 'v9.9.9',
+              size: 1024),
+      ]),
+    ]);
+    app.nodeInfo = null;
+
+    await tester.pumpWidget(wrap(app, const FirmwareScreen()));
+    await tester.pump();
+    await tester.tap(find.text('v9.9.9'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Pick the image for your repeater'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    await tester.enterText(find.byKey(const Key('board-search')), 'board_39');
+    await tester.pump();
+    expect(_pickerLabels(tester), ['board_39_repeater']);
+    expect(tester.takeException(), isNull);
   });
 }

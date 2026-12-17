@@ -40,6 +40,25 @@ class CompressedLiteralOp extends DeltaOp {
   String toString() => 'COMPRESSED len=$originalLength -> ${compressed.length}';
 }
 
+/// One block-atomic delta-stream block: a token program (COPY/PATCH/LIT)
+/// compressed as a single raw-DEFLATE stream. The node buffers the whole
+/// block, inflates it (at most `otaStreamBlockMax` plain bytes) into RAM,
+/// then applies the tokens. Resume is at block granularity in the node
+/// and at chunk granularity in the report (`next_expected` counts
+/// chunks), so a paused transfer inside a block resumes mid-block
+/// against the node's buffered compressed bytes.
+class StreamBlockOp extends DeltaOp {
+  const StreamBlockOp(this.compressed, this.originalLength);
+
+  /// Raw DEFLATE payload (no gzip header or trailer).
+  final Uint8List compressed;
+  final int originalLength;
+
+  @override
+  String toString() =>
+      'STREAM-BLOCK len=$originalLength -> ${compressed.length}';
+}
+
 /// Result of [computeDelta]: the op stream in emission order (which is also
 /// application order) plus sizes for display.
 class DeltaResult {
@@ -71,8 +90,111 @@ const int _rollingPrime = 0x00000100000001B3;
 /// regardless of phase, and are emitted as COPYs (the "compression" for an
 /// adjacent-build firmware). Deterministic; never wrong — a bug here is caught
 /// at OP_END by the device's SHA-256 gate.
-DeltaResult computeDelta(Uint8List base, Uint8List target) {
-  const block = deltaBlockSize;
+DeltaResult computeDelta(Uint8List base, Uint8List target) =>
+    _computeDelta(base, target, seed: deltaBlockSize, byteExtend: false);
+
+/// Cost-aware local planning (the Tier 1 planner): finer seed and match
+/// extension than [computeDelta], then post-processed for the wire's actual
+/// packet prices. A COPY op costs a whole packet whatever its length, so
+/// copies shorter than [foldCopyBelowBytes] are folded into the surrounding
+/// literal run (a copy shorter than the breakeven costs more airtime than
+/// the literal bytes it saves); adjacent copies and literals are coalesced.
+/// The breakeven defaults to 80 bytes: at the slow UK preset a COPY packet
+/// costs ~0.29 s of airtime while a literal byte costs ~0.007 s deflated,
+/// and folding also lets DEFLATE see across the join. Measured on a real
+/// 1.5 MB observer pair (v1.19.0 -> v1.19.0-dev.2, 1 hop): fold 80 with
+/// trial compression of runs >= 128 B estimates 5255 s of bottleneck TX
+/// airtime vs 6282 s for [computeDelta] with >= 2048 B runs. Callers that
+/// cannot compress may pass a lower value (raw literals break even sooner).
+/// Output reassembles [target] exactly, like [computeDelta].
+DeltaResult planLocalDelta(
+  Uint8List base,
+  Uint8List target, {
+  int seedSize = 32,
+  int foldCopyBelowBytes = 80,
+}) {
+  final raw = _computeDelta(base, target, seed: seedSize, byteExtend: true);
+  return postProcessPlannedOps(raw.ops, target,
+      foldCopyBelowBytes: foldCopyBelowBytes);
+}
+
+/// Fold-and-coalesce pass over a planned op stream: copies shorter than
+/// [foldCopyBelowBytes] become literal bytes (sliced from [target] at
+/// their output position), adjacent copies and literals merge, compressed
+/// and stream ops pass through untouched. Split out of [planLocalDelta]
+/// so the fold/coalesce pricing can be tested on crafted op streams;
+/// [planLocalDelta]'s own matcher rarely emits adjacent copies, but other
+/// planners (and future ones) may.
+DeltaResult postProcessPlannedOps(
+  List<DeltaOp> rawOps,
+  Uint8List target, {
+  int foldCopyBelowBytes = 80,
+}) {
+  final ops = <DeltaOp>[];
+  var literalBytes = 0;
+  var copyBytes = 0;
+  var outPos = 0;
+  int? litStart;
+  int? litEnd;
+
+  void flushLiteral() {
+    if (litStart == null) return;
+    ops.add(LiteralOp(Uint8List.sublistView(target, litStart!, litEnd!)));
+    literalBytes += litEnd! - litStart!;
+    litStart = null;
+    litEnd = null;
+  }
+
+  void addLiteral(int start, int end) {
+    litStart ??= start;
+    litEnd = end;
+  }
+
+  for (final op in rawOps) {
+    switch (op) {
+      case CopyOp(:final baseOffset, :final length):
+        if (length < foldCopyBelowBytes) {
+          addLiteral(outPos, outPos + length);
+        } else {
+          flushLiteral();
+          final prev = ops.isEmpty ? null : ops.last;
+          if (prev is CopyOp &&
+              prev.baseOffset + prev.length == baseOffset &&
+              prev.length + length <= 0xFFFF) {
+            ops[ops.length - 1] = CopyOp(prev.baseOffset, prev.length + length);
+          } else {
+            ops.add(CopyOp(baseOffset, length));
+          }
+          copyBytes += length;
+        }
+        outPos += length;
+      case LiteralOp(:final data):
+        addLiteral(outPos, outPos + data.length);
+        outPos += data.length;
+      case CompressedLiteralOp(:final compressed, :final originalLength):
+        flushLiteral();
+        ops.add(op);
+        literalBytes += compressed.length;
+        outPos += originalLength;
+      case StreamBlockOp(:final compressed, :final originalLength):
+        flushLiteral();
+        ops.add(op);
+        literalBytes += compressed.length;
+        outPos += originalLength;
+    }
+  }
+  flushLiteral();
+  return DeltaResult(
+      ops: ops, literalBytes: literalBytes, copyBytes: copyBytes);
+}
+
+DeltaResult _computeDelta(
+  Uint8List base,
+  Uint8List target, {
+  required int seed,
+  required bool byteExtend,
+}) {
+  final block = seed;
   final ops = <DeltaOp>[];
   int literalBytes = 0;
   int copyBytes = 0;
@@ -162,6 +284,16 @@ DeltaResult computeDelta(Uint8List base, Uint8List target) {
         _bytesEqual(base, matchBase + length, target, i + length, block)) {
       length += block;
     }
+    if (byteExtend) {
+      // Byte-wise tail: the block loop stops up to `seed - 1` bytes short
+      // of the true match end, and those bytes would otherwise be a
+      // literal (or a fresh, folded copy) for no reason.
+      while (i + length < nT &&
+          matchBase + length < base.length &&
+          base[matchBase + length] == target[i + length]) {
+        length++;
+      }
+    }
     emitCopy(matchBase, length);
     final newI = i + length;
     literalStart = newI;
@@ -193,6 +325,9 @@ Uint8List applyDelta(Uint8List base, List<DeltaOp> ops,
       case CompressedLiteralOp():
         throw UnsupportedError(
             'applyDelta cannot inflate compressed literals; use the node');
+      case StreamBlockOp():
+        throw UnsupportedError(
+            'applyDelta cannot apply stream blocks; use the node');
     }
   }
   final bytes = out.toBytes();

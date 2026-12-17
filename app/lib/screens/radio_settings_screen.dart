@@ -9,6 +9,10 @@ import '../widgets/common.dart';
 import '../widgets/wizard.dart';
 import 'review_screen.dart';
 
+/// Starting points for the private preset fields. They only fill the
+/// bandwidth, spreading factor and coding rate; the frequency stays as is.
+enum _PresetStartingPoint { fast, balanced, longRange }
+
 /// Step 5: where the transfer runs.
 ///
 /// The live mesh stays untouched in a temporary-preset or radio2 transfer;
@@ -58,6 +62,8 @@ class _RadioSettingsScreenState extends State<RadioSettingsScreen> {
     } else if (_method == OtaMethod.onlineFetch &&
         !app.onlineFetchSelectionIsRelease) {
       _method = app.wifiUploadSupported ? OtaMethod.wifi : OtaMethod.lora;
+    } else if (_method == OtaMethod.ble && !app.bleOtaSupported) {
+      _method = app.wifiUploadSupported ? OtaMethod.wifi : OtaMethod.lora;
     }
     _mode = app.radioPlan.mode;
     final suggested =
@@ -106,6 +112,14 @@ class _RadioSettingsScreenState extends State<RadioSettingsScreen> {
                     'Over the mesh',
                     'Send the image on the channel chosen below.',
                   ),
+                if (app.bleOtaSupported)
+                  _methodTile(
+                    OtaMethod.ble,
+                    'Over Bluetooth',
+                    'Send the image directly to the repeater over Bluetooth. '
+                        'The companion starts and verifies the update. '
+                        'nRF52 and ESP32 update-enabled builds.',
+                  ),
                 if (app.wifiUploadSupported)
                   _methodTile(
                     OtaMethod.wifi,
@@ -141,15 +155,20 @@ class _RadioSettingsScreenState extends State<RadioSettingsScreen> {
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16),
               child: Text(
-                _method == OtaMethod.wifi
-                    ? 'The radio plan below does not apply. The upload goes '
-                        'over WiFi and the repeater reboots when it finishes.'
-                    : _method == OtaMethod.dfu
-                        ? 'The radio plan below does not apply. The image goes '
-                            'over Bluetooth DFU, and the repeater reboots when '
-                            'it finishes.'
-                        : 'The radio plan below does not apply. The repeater '
-                            'downloads and verifies the image before you commit it.',
+                switch (_method) {
+                  OtaMethod.wifi => 'The radio plan below does not apply. The '
+                      'upload goes over WiFi and the repeater reboots when it '
+                      'finishes.',
+                  OtaMethod.ble => 'The radio plan below does not apply. This '
+                      'device connects directly to the repeater over Bluetooth. '
+                      'The companion is only used to start the update and to '
+                      'verify it.',
+                  OtaMethod.dfu => 'The radio plan below does not apply. The '
+                      'image goes over Bluetooth DFU, and the repeater reboots '
+                      'when it finishes.',
+                  _ => 'The radio plan below does not apply. The repeater '
+                      'downloads and verifies the image before you commit it.',
+                },
                 style: const TextStyle(
                     color: OtaTheme.textMuted, fontSize: 12, height: 1.4),
               ),
@@ -170,7 +189,7 @@ class _RadioSettingsScreenState extends State<RadioSettingsScreen> {
             const SectionHeader('Where the update runs'),
             RadioGroup<RadioMode>(
               groupValue: _mode,
-              onChanged: (value) => setState(() => _mode = value ?? _mode),
+              onChanged: (value) => _selectMode(app, value ?? _mode),
               child: Column(
                 children: [
                   _modeTile(
@@ -248,6 +267,38 @@ class _RadioSettingsScreenState extends State<RadioSettingsScreen> {
                                 color: OtaTheme.accent, fontSize: 12),
                           ),
                         ] else ...[
+                          SegmentedButton<_PresetStartingPoint>(
+                            showSelectedIcon: false,
+                            segments: [
+                              const ButtonSegment(
+                                value: _PresetStartingPoint.fast,
+                                label: Text('Fast'),
+                              ),
+                              const ButtonSegment(
+                                value: _PresetStartingPoint.balanced,
+                                label: Text('Balanced'),
+                              ),
+                              ButtonSegment(
+                                value: _PresetStartingPoint.longRange,
+                                label: const Text('Long range'),
+                                enabled: live != null,
+                              ),
+                            ],
+                            selected: _selectedStartingPoint(live),
+                            emptySelectionAllowed: true,
+                            onSelectionChanged: (selection) {
+                              if (selection.isEmpty) return;
+                              _applyStartingPoint(selection.first, live);
+                            },
+                          ),
+                          const SizedBox(height: 6),
+                          const Text(
+                            'Starting points only. A faster preset finishes '
+                            'sooner but needs a clear signal.',
+                            style: TextStyle(
+                                color: OtaTheme.textMuted, fontSize: 11),
+                          ),
+                          const SizedBox(height: 10),
                           TextField(
                             controller: _frequency,
                             keyboardType: const TextInputType.numberWithOptions(
@@ -480,6 +531,42 @@ class _RadioSettingsScreenState extends State<RadioSettingsScreen> {
     );
   }
 
+  Set<_PresetStartingPoint> _selectedStartingPoint(LoRaPreset? live) {
+    if (live != null &&
+        _bandwidthHz == live.bandwidthHz &&
+        _spreadingFactor == live.spreadingFactor &&
+        _codingRate == live.codingRate) {
+      return {_PresetStartingPoint.longRange};
+    }
+    final selected = <_PresetStartingPoint>{};
+    if (_bandwidthHz == 125000 && _codingRate == 5) {
+      if (_spreadingFactor == 7) selected.add(_PresetStartingPoint.fast);
+      if (_spreadingFactor == 8) selected.add(_PresetStartingPoint.balanced);
+    }
+    return selected;
+  }
+
+  void _applyStartingPoint(_PresetStartingPoint point, LoRaPreset? live) {
+    setState(() {
+      switch (point) {
+        case _PresetStartingPoint.fast:
+          _bandwidthHz = 125000;
+          _spreadingFactor = 7;
+          _codingRate = 5;
+        case _PresetStartingPoint.balanced:
+          _bandwidthHz = 125000;
+          _spreadingFactor = 8;
+          _codingRate = 5;
+        case _PresetStartingPoint.longRange:
+          if (live != null) {
+            _bandwidthHz = live.bandwidthHz;
+            _spreadingFactor = live.spreadingFactor;
+            _codingRate = live.codingRate;
+          }
+      }
+    });
+  }
+
   List<int> _bandwidthItems() {
     final values = [..._bandwidths];
     if (!values.contains(_bandwidthHz)) values.add(_bandwidthHz);
@@ -512,6 +599,42 @@ class _RadioSettingsScreenState extends State<RadioSettingsScreen> {
     Navigator.of(context).push(
       MaterialPageRoute(builder: (_) => const ReviewScreen()),
     );
+  }
+
+  void _selectMode(AppState app, RadioMode mode) {
+    if (mode == _mode) return;
+    final live = app.livePreset;
+    final previous = _mode;
+    setState(() {
+      _mode = mode;
+      // Switching from the live mesh for the first time leaves the fields on
+      // the public live frequency. Seed the private bands clear of it so the
+      // operator does not run a "private" transfer on the live channel.
+      if (previous == RadioMode.liveMesh &&
+          mode != RadioMode.liveMesh &&
+          live != null &&
+          _fieldsMatch(live) &&
+          !(mode == RadioMode.radio2 &&
+              app.radio2Enabled == true &&
+              app.radio2Preset != null)) {
+        final suggested = mode == RadioMode.radio2
+            ? RadioPlan.suggestRadio2(live)
+            : RadioPlan.suggestTempRadio(live);
+        _frequency.text = _fmt(suggested.frequencyMhz);
+        _bandwidthHz = suggested.bandwidthHz;
+        _spreadingFactor = suggested.spreadingFactor;
+        _codingRate = suggested.codingRate;
+      }
+    });
+  }
+
+  bool _fieldsMatch(LoRaPreset preset) {
+    final mhz = double.tryParse(_frequency.text.trim());
+    if (mhz == null) return false;
+    return (mhz * 1e6).round() == preset.frequencyHz &&
+        _bandwidthHz == preset.bandwidthHz &&
+        _spreadingFactor == preset.spreadingFactor &&
+        _codingRate == preset.codingRate;
   }
 
   static String _fmt(double value) {

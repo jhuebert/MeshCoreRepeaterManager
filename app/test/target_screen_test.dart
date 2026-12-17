@@ -142,7 +142,7 @@ void main() {
     expect(button.onPressed, isNull);
   });
 
-  testWidgets('show all contacts reveals non-repeaters', (tester) async {
+  testWidgets('non-repeater contacts are never shown', (tester) async {
     final app = AppState();
     app.contacts = [
       contact('riley'),
@@ -151,12 +151,92 @@ void main() {
     await tester.pumpWidget(wrap(app, const TargetScreen()));
     await tester.pump();
 
-    await tester.tap(find.text('Show all contacts'));
+    expect(find.text('chatty companion'), findsNothing);
+    expect(find.text('Show all contacts'), findsNothing);
+    expect(find.text('Show repeaters only'), findsNothing);
+  });
+
+  testWidgets('search filters repeaters by name and public key and clears',
+      (tester) async {
+    final app = AppState();
+    app.contacts = [
+      contact('riley'),
+      contact('harper', key: keyOf(2)),
+      contact('chatty companion', advType: advTypeChat, key: keyOf(3)),
+    ];
+    await tester.pumpWidget(wrap(app, const TargetScreen()));
     await tester.pump();
 
-    expect(find.text('chatty companion'), findsOneWidget);
-    expect(find.text('Show repeaters only'), findsOneWidget);
+    final search = find.byKey(const Key('repeater-search'));
+    await tester.enterText(search, 'har');
+    await tester.pump();
+    expect(find.text('harper'), findsOneWidget);
+    expect(find.text('riley'), findsNothing);
+    expect(find.text('chatty companion'), findsNothing);
+
+    await tester.tap(find.byTooltip('Clear search'));
+    await tester.pump();
+    expect(find.text('riley'), findsOneWidget);
+    expect(find.text('harper'), findsOneWidget);
+
+    await tester.enterText(search, 'zzz');
+    await tester.pump();
+    expect(find.text('No repeaters match "zzz".'), findsOneWidget);
+
+    final keyPrefix = contact('x', key: keyOf(2)).publicKeyHex.substring(0, 8);
+    await tester.enterText(search, keyPrefix);
+    await tester.pump();
+    expect(find.text('harper'), findsOneWidget);
+    expect(find.text('riley'), findsNothing);
   });
+
+  testWidgets('a short contact list shows the counts and offers a reload',
+      (tester) async {
+    final app = _RefreshCountingAppState()
+      ..contacts = [contact('riley')]
+      ..contactsReportedTotal = 3;
+    await tester.pumpWidget(wrap(app, const TargetScreen()));
+    await tester.pump();
+
+    expect(find.text('The companion reported 3 contacts, but 1 arrived.'),
+        findsOneWidget);
+    await tester.tap(find.widgetWithText(TextButton, 'Reload contacts'));
+    await tester.pump();
+    expect(app.refreshCalls, 1);
+  });
+
+  testWidgets('the refresh action is available with a populated list',
+      (tester) async {
+    final app = _RefreshCountingAppState()..contacts = [contact('riley')];
+    await tester.pumpWidget(wrap(app, const TargetScreen()));
+    await tester.pump();
+
+    await tester.tap(find.byKey(const Key('repeater-refresh')));
+    await tester.pump();
+    expect(app.refreshCalls, 1);
+  });
+
+  testWidgets('a refresh error keeps the loaded repeaters visible',
+      (tester) async {
+    final app = AppState()
+      ..contacts = [contact('riley')]
+      ..contactsError = 'Could not load contacts from the companion.';
+    await tester.pumpWidget(wrap(app, const TargetScreen()));
+    await tester.pump();
+
+    expect(find.text('Could not load contacts from the companion.'),
+        findsOneWidget);
+    expect(find.text('riley'), findsOneWidget);
+  });
+}
+
+class _RefreshCountingAppState extends AppState {
+  int refreshCalls = 0;
+
+  @override
+  Future<void> refreshContacts() async {
+    refreshCalls++;
+  }
 }
 
 /// A distinct 32-byte key for a fixture contact.

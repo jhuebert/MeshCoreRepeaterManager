@@ -34,6 +34,13 @@ class ResumePlan {
     required this.bleDeviceId,
     this.nextExpected = 1,
     this.sessionId = 0,
+    this.onlineFetch = false,
+    this.cumulativeRetries = 0,
+    this.cumulativeDuplicateOps = 0,
+    this.cumulativeFailedAsks = 0,
+    this.livePreset,
+    this.tempArmedAt,
+    this.nodeDutyCycle,
   });
 
   final int createdAt;
@@ -65,7 +72,58 @@ class ResumePlan {
   /// restarted and the staged bytes are gone. Zero is the legacy value.
   final int sessionId;
 
+  /// True when the repeater downloaded the image itself (observer fetch)
+  /// rather than receiving an op stream from the app. Such a plan carries
+  /// no frames: it only records which verified image the node is staging,
+  /// so a reconnect can offer the apply without any local image bytes.
+  final bool onlineFetch;
+
+  /// Re-send counters for the whole update, kept across pause and resume so
+  /// a resumed run does not restart them at zero. Zero in records saved
+  /// before they existed.
+  final int cumulativeRetries;
+  final int cumulativeDuplicateOps;
+  final int cumulativeFailedAsks;
+
+  /// The repeater's live preset when the radio plan was armed. A resume
+  /// check that tunes the companion to the saved private preset needs this
+  /// to put the companion (and the repeater) back on the mesh channel.
+  /// Null in records saved before it existed.
+  final LoRaPreset? livePreset;
+
+  /// Epoch milliseconds of the last successful `tempradio` arm or renewal.
+  /// The window switches back one chunk after this, which is what a resume
+  /// check reports when the repeater does not answer yet.
+  final int? tempArmedAt;
+
+  /// The node's duty cycle (fraction 0..1) as read at sign-in. A resumed
+  /// transfer paces by it exactly like the fresh run did; a refresh at
+  /// resume time replaces it when the node answers.
+  final double? nodeDutyCycle;
+
   static const int format = 1;
+
+  static Map<String, dynamic>? _presetToJson(LoRaPreset? preset) =>
+      preset == null
+          ? null
+          : {
+              'f': preset.frequencyHz,
+              'b': preset.bandwidthHz,
+              's': preset.spreadingFactor,
+              'c': preset.codingRate,
+            };
+
+  /// Null when [value] is absent or malformed.
+  static LoRaPreset? _presetFromJson(dynamic value) {
+    if (value is! Map<String, dynamic>) return null;
+    final f = value['f'];
+    final b = value['b'];
+    final s = value['s'];
+    final c = value['c'];
+    if (f is! int || b is! int || s is! int || c is! int) return null;
+    return LoRaPreset(
+        frequencyHz: f, bandwidthHz: b, spreadingFactor: s, codingRate: c);
+  }
 
   Map<String, dynamic> toJson() => {
         'v': format,
@@ -78,14 +136,7 @@ class ResumePlan {
         'tid': targetId,
         'run': runningSha256,
         'mode': radioMode,
-        'preset': radioPreset == null
-            ? null
-            : {
-                'f': radioPreset!.frequencyHz,
-                'b': radioPreset!.bandwidthHz,
-                's': radioPreset!.spreadingFactor,
-                'c': radioPreset!.codingRate,
-              },
+        'preset': _presetToJson(radioPreset),
         'dur': radioDurationMinutes,
         'r2': enabledRadio2ForUpdate,
         'path': manualRoutePath,
@@ -95,6 +146,13 @@ class ResumePlan {
         'ble': bleDeviceId,
         'next': nextExpected,
         'sid': sessionId,
+        'fetch': onlineFetch,
+        'ret': cumulativeRetries,
+        'dup': cumulativeDuplicateOps,
+        'fask': cumulativeFailedAsks,
+        'live': _presetToJson(livePreset),
+        'tarm': tempArmedAt,
+        'duty': nodeDutyCycle,
       };
 
   static ResumePlan? fromJson(
@@ -103,16 +161,27 @@ class ResumePlan {
     final preset = json['preset'];
     LoRaPreset? radioPreset;
     if (preset is Map<String, dynamic>) {
-      final f = preset['f'];
-      final b = preset['b'];
-      final s = preset['s'];
-      final c = preset['c'];
-      if (f is! int || b is! int || s is! int || c is! int) return null;
-      radioPreset = LoRaPreset(
-          frequencyHz: f, bandwidthHz: b, spreadingFactor: s, codingRate: c);
+      radioPreset = _presetFromJson(preset);
+      if (radioPreset == null) return null;
     } else if (preset != null) {
       return null;
     }
+    // The live preset follows the same rule as the plan preset: present
+    // but malformed means the record is corrupt.
+    final live = json['live'];
+    LoRaPreset? livePreset;
+    if (live is Map<String, dynamic>) {
+      livePreset = _presetFromJson(live);
+      if (livePreset == null) return null;
+    } else if (live != null) {
+      return null;
+    }
+    // Old records predate the live preset, the arm time and the duty cycle.
+    final tarm = json['tarm'];
+    final tempArmedAt = tarm is int ? tarm : null;
+    final duty = json['duty'];
+    final nodeDutyCycle =
+        duty is num && duty > 0 && duty <= 1 ? duty.toDouble() : null;
     final at = json['at'];
     final size = json['size'];
     final tid = json['tid'];
@@ -131,6 +200,16 @@ class ResumePlan {
     if (next is! int) return null;
     final sid = json['sid'];
     final sessionId = sid is int ? sid : 0; // old records had no session id
+    // Old records predate observer downloads and have no fetch flag.
+    final onlineFetch = json['fetch'] == true;
+    final ret = json['ret'];
+    final cumulativeRetries = ret is int && ret > 0
+        ? ret
+        : 0; // old records had no counters; negatives are corrupt
+    final dup = json['dup'];
+    final cumulativeDuplicateOps = dup is int && dup > 0 ? dup : 0;
+    final fask = json['fask'];
+    final cumulativeFailedAsks = fask is int && fask > 0 ? fask : 0;
     String? str(String key) => json[key] is String ? json[key] as String : null;
     final pub = str('pub');
     final sha = str('sha');
@@ -156,6 +235,13 @@ class ResumePlan {
       bleDeviceId: str('ble'),
       nextExpected: next,
       sessionId: sessionId,
+      onlineFetch: onlineFetch,
+      cumulativeRetries: cumulativeRetries,
+      cumulativeDuplicateOps: cumulativeDuplicateOps,
+      cumulativeFailedAsks: cumulativeFailedAsks,
+      livePreset: livePreset,
+      tempArmedAt: tempArmedAt,
+      nodeDutyCycle: nodeDutyCycle,
     );
   }
 }

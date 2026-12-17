@@ -48,6 +48,9 @@ accurate.
   injectable HTTP client, MD5 helper and multipart upload. Original work, MIT.
 - `packages/dfu_core/` — pure-Dart Nordic Secure DFU init-packet builder and
   framer with an injectable BLE transport. Original work, MIT.
+- `packages/ble_ota_core/` — pure-Dart BLE GATT transport client for the
+  fork's BLE OTA ops service: chunk framing, request/response exchange and
+  ops batches with an injectable transport. Original work, MIT.
 - `packages/mesh_protocol/` — pure-Dart protocol constants, codecs, identity,
   crypto, packet models/builders (MeshChameleon subtree).
 - `packages/device_link/` — pure-Dart `RadioLink` SPI, TCP/BLE/fake transports,
@@ -74,20 +77,33 @@ and `ota rollback`. The app also carries a version-based offline library, a
 three-way radio plan (live mesh / temporary private preset / the repeater's
 radio2). The diff is computed by the repeater hashing its own running image;
 no previous image is needed on the device. Release version strings are labels
-for the offline library only, never diff inputs. `FirmwareLibrary.findBaseForSha`
-and `findBaseFor` are legacy helpers with no production caller; do not
-reintroduce a base picker or base matching.
+for the offline library only, never diff inputs. As a bonus tier on top of
+the repeater-side comparison, the app may plan the delta locally when it
+holds the node's exact running image (SHA-256 equality with the `OP_INFO`
+running hash, from the library or a catalog download); that path is
+automatic and picker-free, and any miss falls back to the repeater
+comparison unchanged. `FirmwareLibrary.findBaseFor` remains a legacy helper
+with no production caller; do not reintroduce a base picker or loose
+(version/board) base matching.
 
-The Radio step also chooses among four update paths: LoRa (the original
-pipeline), the ESP32 update page over WiFi, a direct download performed by
-an observer repeater, and BLE DFU for nRF52. WiFi modes are mutually exclusive and are decided from
-read-only facts before `start ota` is sent, so the sign-in probe never opens a
+The Radio step chooses among update paths: LoRa (the original pipeline), a
+direct BLE GATT transfer to an nRF52 repeater (`OTA_FEAT_BLE_OTA`), BLE DFU
+for nRF52, the ESP32 update page over WiFi, and a direct download performed
+by an observer repeater. WiFi modes are mutually exclusive and are decided
+from read-only facts before `start ota` is sent, so the sign-in probe never
+opens a
 web server. A stock ESP32 repeater can take a WiFi hotspot update after a
 fallback sign-in that skips the OTA handshake; its result is a version match,
 not a hash match. When a fork repeater advertises `OTA_FEAT_WIFI_OTA`,
 the app prefers the same LoRa op stream over WiFi HTTP (one window per POST
 to the port 8080 server) and falls back to the update page when the feature
-is missing. Observer downloads use `ota fetch ver/sha/start` and `ota
+is missing. When it advertises `OTA_FEAT_BLE_OTA`, `start ota` opens the BLE
+GATT update service instead of `BLEDfu`; the app connects directly to the
+repeater, sends the same full-image ops in windows, and uses the companion
+again for apply and verification. BLE OTA is offered on the platforms with a
+`flutter_blue_plus` implementation (Android, iOS, macOS and Linux); a BLE
+companion link is released during the direct transfer and reconnected for
+commit. Observer downloads use `ota fetch ver/sha/start` and `ota
 net`, then converge on the same `ota apply` commit as LoRa. BLE DFU is
 nRF52 only: the probe decides seeded versus plain from read-only facts,
 the app enters DFU mode with `start ota` (CLI first, BOOT/reset button
@@ -165,11 +181,15 @@ spec.
   `OP_BLOCK_FIND` (0x0B/0x0C) locates up to twelve 64-bit rolling fingerprints
   in one scan of a window of it. Matches are found by content, not offset.
   `OP_LITERAL_Z` (0x0D) carries a chunked raw-DEFLATE stream of new bytes;
-  the node inflates it with ESP32 ROM miniz into the staged slot. The app
-  compresses at level 9 with `dart:io`'s GZipCodec minus its wrapper.
-  nRF52 builds advertise no codec by design (no ROM miniz on the platform)
-  and refuse `OP_LITERAL_Z`, so the app sends them raw literals; the codec
-  gate must stay explicit, never a compress-on-unknown fallback.
+  the node inflates it into the staged slot (ESP32 ROM miniz, host zlib, or
+  the vendored uzlib on dual-slot nRF52). The app compresses at level 9
+  with `dart:io`'s GZipCodec minus its wrapper. Dual-slot nRF52 builds
+  advertise `OTA_CODEC_DEFLATE_4K` (0x04) instead of `OTA_CODEC_DEFLATE`:
+  a 4 KiB window only, so the app encodes `windowBits=12` streams for
+  them, and older apps (which check only the 32 KiB bit) keep sending
+  raw literals. QSPI nRF52 builds advertise no codec and refuse
+  `OP_LITERAL_Z`, so the app sends them raw literals. The codec gate
+  must stay explicit, never a compress-on-unknown fallback.
   All zeros means "cannot tell" (no readable image).
 - `target id` is the **build environment** id (`sha256(pio_env)[0..3]`), not a
   hardware id. The app maps it back to an environment by hashing the names it
@@ -191,6 +211,18 @@ spec.
   `0x01..0x09` range (`0x08` is upstream's `subscribe`). Keep the app's
   `reqTypeOta` in sync with the repeater's constant; changing one alone breaks
   every update session.
+- BLE OTA ops mirror the firmware's `BleOtaOpsPolicy.h` in
+  `packages/ble_ota_core`: feature bit `OTA_FEAT_BLE_OTA = 0x400` in
+  `OP_INFO`/`OP_STATUS`, service `4f544f00-424c-454f-5441-000000000001`,
+  request characteristic `...0002` (write), response characteristic `...0003`
+  (notify). Request chunks are `[cmd][seq][flags][payload]`, response chunks
+  are `[seq][flags][payload]`; `cmd 1` is a CLI subcommand without the `ota `
+  prefix, `cmd 2` is the raw length-prefixed ops batch shared with WiFi. One
+  exchange at a time, sequence echoed, ATT MTU up to 247, 2048-byte request
+  cap, 192-byte response cap. `start ota` arms the service (`OK - mac: ...`)
+  and it stops on abort, apply/reboot or 120 s idle; staged bytes survive a
+  service timeout. Keep the app's eligibility gated on the feature bit, not
+  board inference.
 - Unknown ops are dropped silently; a stray unknown op **inside a staged
   stream aborts staging** — that is deliberate.
 - Don't reintroduce transport bindings ("wire v2") in docs/comments: nodes in
@@ -258,7 +290,10 @@ accounted for (e.g. `radio2`, `tempradio` on the node CLI itself).
   including radio2's preset when enabled, and there is no duration input:
   the repeater's temporary window is renewed in fixed chunks. Show the plan's
   validation before the Next action, and never continue with an invalid one.
-  Tempradio warns that an enabled radio2 is paused for the transfer.
+  Tempradio warns that an enabled radio2 is paused for the transfer. Method
+  order is Over the mesh, Over Bluetooth, Over WiFi, Download on the repeater;
+  Over Bluetooth is shown only when the node advertises `OTA_FEAT_BLE_OTA` and
+  the platform supports BLE, and no radio plan applies to it.
 - **Review**: a summary of everything selected before the update — companion
   and how it is connected, repeater name and board, current firmware, the
   firmware to install, image size, and the radio choice. No transfer time is
@@ -365,6 +400,15 @@ every platform target (Android, macOS, Windows) with one command:
   the wire, while bandwidth is in **Hz**. `RadioParams.frequencyHz` is
   normalized to Hz; the CLI (`get radio`, `tempradio`, `radio2`) uses MHz and
   kHz strings. Convert only at the boundaries.
+- Node duty cycle is read with **`get dutycycle`** (a percent reply like
+  `> 10.0%`), never `get af`. The firmware stores one value behind both
+  commands (`af` is deprecated in favour of duty cycle; duty% =
+  100/(af+1)), and new app code must use duty-cycle names, CLI and units
+  throughout. The one exception is the companion wire: stock companion
+  `SELF_INFO` tuning still reports an airtime-factor millisecond field
+  (`TuningParams.airtimeFactorMs` in the `mesh_protocol` subtree, kept for
+  upstream compatibility); convert it to a duty fraction at the boundary
+  (`dutyCycleForAirtimeFactorMs`) and do not spread the old name further.
 - `CMD_DEVICE_QUERY` reports `max_contacts / 2` in one byte; the client clamps
   its reported contacts.
 - `app_target_ver >= 3` selects the V3 direct/channel message response layout;

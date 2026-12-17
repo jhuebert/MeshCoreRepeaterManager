@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 
 import '../app_state.dart';
 import '../theme.dart';
+import '../widgets/path_hash_banner.dart';
 import '../widgets/wizard.dart';
 import 'login_screen.dart';
 
@@ -19,12 +20,14 @@ class TargetScreen extends StatefulWidget {
 }
 
 class _TargetScreenState extends State<TargetScreen> {
-  bool _showAll = false;
+  String _search = '';
   String _manualKey = '';
+  final _searchController = TextEditingController();
   final _manualController = TextEditingController();
 
   @override
   void dispose() {
+    _searchController.dispose();
     _manualController.dispose();
     super.dispose();
   }
@@ -72,101 +75,205 @@ class _TargetScreenState extends State<TargetScreen> {
   Widget _buildRepeaterTab(AppState app, Contact? selected) {
     final repeaters =
         app.contacts.where((c) => c.advType == advTypeRepeater).toList();
-    final visible = _showAll ? app.contacts : repeaters;
+    final query = _search.trim().toLowerCase();
+    final matches = query.isEmpty
+        ? repeaters
+        : repeaters.where((c) {
+            return c.name.toLowerCase().contains(query) ||
+                c.publicKeyHex.toLowerCase().contains(query);
+          }).toList();
+    final visible = app.favouritesFirst(matches);
+    final missing = app.contactsMissingCount;
 
-    return ListView(
-      padding: const EdgeInsets.only(bottom: 16),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (app.contactsLoading)
-          const Padding(
-            padding: EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                LinearProgressIndicator(minHeight: 2),
-                SizedBox(height: 8),
-                Text(
-                  'Loading contacts from the companion…',
-                  style: TextStyle(
-                      color: OtaTheme.textMuted, fontSize: 12, height: 1.4),
+        const PathHashBanner(),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 10, 8, 4),
+          child: Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  key: const Key('repeater-search'),
+                  controller: _searchController,
+                  decoration: InputDecoration(
+                    labelText: 'Search repeaters',
+                    prefixIcon: const Icon(Icons.search),
+                    isDense: true,
+                    suffixIcon: _search.isEmpty
+                        ? null
+                        : IconButton(
+                            tooltip: 'Clear search',
+                            icon: const Icon(Icons.clear),
+                            onPressed: () {
+                              _searchController.clear();
+                              setState(() => _search = '');
+                            },
+                          ),
+                  ),
+                  autocorrect: false,
+                  enableSuggestions: false,
+                  onChanged: (value) => setState(() => _search = value),
                 ),
-              ],
-            ),
-          )
-        else if (app.contactsError != null)
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  app.contactsError!,
-                  style: const TextStyle(
-                      color: OtaTheme.textMuted, fontSize: 12, height: 1.4),
-                ),
-                TextButton.icon(
-                  onPressed: () => app.refreshContacts(),
-                  icon: const Icon(Icons.refresh, size: 18),
-                  label: const Text('Reload contacts'),
-                ),
-              ],
-            ),
-          )
-        else if (visible.isEmpty)
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'No repeater contacts on this companion yet. Advertise from '
-                  'the repeater (or wait for its periodic advert), or use the '
-                  'Public key tab.',
-                  style: TextStyle(
-                      color: OtaTheme.textMuted, fontSize: 12, height: 1.4),
-                ),
-                TextButton.icon(
-                  onPressed: () => app.refreshContacts(),
-                  icon: const Icon(Icons.refresh, size: 18),
-                  label: const Text('Reload contacts'),
-                ),
-              ],
-            ),
-          ),
-        ...visible.map(
-          (c) => Card(
-            color: _sameKey(selected, c) ? OtaTheme.surfaceHigh : null,
-            child: ListTile(
-              leading: Icon(
-                c.advType == advTypeRepeater
-                    ? Icons.cell_tower
-                    : Icons.device_hub_outlined,
-                color: OtaTheme.accent,
               ),
-              title: Text(c.name.isNotEmpty ? c.name : '(unnamed)'),
-              subtitle: Text(
-                _pathLabel(c),
-                style: const TextStyle(color: OtaTheme.textMuted, fontSize: 11),
+              IconButton(
+                key: const Key('repeater-refresh'),
+                tooltip: 'Reload contacts',
+                onPressed:
+                    app.contactsLoading ? null : () => app.refreshContacts(),
+                icon: app.contactsLoading
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.refresh),
               ),
-              trailing: _sameKey(selected, c)
-                  ? const Icon(Icons.radio_button_checked,
-                      color: OtaTheme.accent)
-                  : null,
-              onTap: () => app.selectTarget(c),
-            ),
+            ],
           ),
         ),
-        if (repeaters.length != app.contacts.length)
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: TextButton.icon(
-              onPressed: () => setState(() => _showAll = !_showAll),
-              icon: Icon(_showAll ? Icons.expand_less : Icons.expand_more),
-              label:
-                  Text(_showAll ? 'Show repeaters only' : 'Show all contacts'),
-            ),
+        Expanded(
+          child: ListView(
+            padding: const EdgeInsets.only(bottom: 16),
+            children: [
+              if (app.contactsLoading)
+                const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      LinearProgressIndicator(minHeight: 2),
+                      SizedBox(height: 8),
+                      Text(
+                        'Loading contacts from the companion…',
+                        style: TextStyle(
+                            color: OtaTheme.textMuted,
+                            fontSize: 12,
+                            height: 1.4),
+                      ),
+                    ],
+                  ),
+                ),
+              if (!app.contactsLoading && app.contactsError != null)
+                Padding(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        app.contactsError!,
+                        style: const TextStyle(
+                            color: OtaTheme.textMuted,
+                            fontSize: 12,
+                            height: 1.4),
+                      ),
+                      TextButton.icon(
+                        onPressed: () => app.refreshContacts(),
+                        icon: const Icon(Icons.refresh, size: 18),
+                        label: const Text('Reload contacts'),
+                      ),
+                    ],
+                  ),
+                ),
+              if (!app.contactsLoading &&
+                  app.contactsError == null &&
+                  missing > 0)
+                Padding(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'The companion reported ${app.contactsReportedTotal} '
+                        'contacts, but ${app.contacts.length} arrived.',
+                        style: const TextStyle(
+                            color: OtaTheme.warn, fontSize: 12, height: 1.4),
+                      ),
+                      TextButton.icon(
+                        onPressed: () => app.refreshContacts(),
+                        icon: const Icon(Icons.refresh, size: 18),
+                        label: const Text('Reload contacts'),
+                      ),
+                    ],
+                  ),
+                ),
+              if (!app.contactsLoading &&
+                  app.contactsError == null &&
+                  missing == 0 &&
+                  repeaters.isEmpty)
+                Padding(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'No repeater contacts on this companion yet. Advertise '
+                        'from the repeater (or wait for its periodic advert), or '
+                        'use the Public key tab.',
+                        style: TextStyle(
+                            color: OtaTheme.textMuted,
+                            fontSize: 12,
+                            height: 1.4),
+                      ),
+                      TextButton.icon(
+                        onPressed: () => app.refreshContacts(),
+                        icon: const Icon(Icons.refresh, size: 18),
+                        label: const Text('Reload contacts'),
+                      ),
+                    ],
+                  ),
+                ),
+              if (!app.contactsLoading &&
+                  repeaters.isNotEmpty &&
+                  visible.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                  child: Text(
+                    'No repeaters match "$_search".',
+                    style: const TextStyle(
+                        color: OtaTheme.textMuted, fontSize: 12, height: 1.4),
+                  ),
+                ),
+              ...visible.map((c) => _repeaterCard(app, selected, c)),
+            ],
           ),
+        ),
       ],
+    );
+  }
+
+  Widget _repeaterCard(AppState app, Contact? selected, Contact c) {
+    final favourite = app.isFavourite(c);
+    final current = _sameKey(selected, c);
+    final trailing = <Widget>[
+      if (favourite)
+        const Icon(
+          Icons.star,
+          color: OtaTheme.accent,
+          semanticLabel: 'Favourite on the companion',
+        ),
+      if (favourite && current) const SizedBox(width: 6),
+      if (current)
+        const Icon(Icons.radio_button_checked, color: OtaTheme.accent),
+    ];
+    return Card(
+      color: current ? OtaTheme.surfaceHigh : null,
+      child: ListTile(
+        leading: const Icon(Icons.cell_tower, color: OtaTheme.accent),
+        title: Text(c.name.isNotEmpty ? c.name : '(unnamed)'),
+        subtitle: Text(
+          _pathLabel(c),
+          style: const TextStyle(color: OtaTheme.textMuted, fontSize: 11),
+        ),
+        trailing: trailing.isEmpty
+            ? null
+            : Row(mainAxisSize: MainAxisSize.min, children: trailing),
+        onTap: () => app.selectTarget(c),
+      ),
     );
   }
 

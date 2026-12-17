@@ -64,7 +64,8 @@ Actions → **Release** → Run workflow from `main`:
   commit, tag, push, or publish. Use this for the first run of a new pipeline.
 
 The workflow: reserves the build number → bumps `app/pubspec.yaml` +
-`CHANGELOG.md` on a `release/vX.Y.Z` branch → runs the full check suite →
+`CHANGELOG.md` (and the version fallback in `app/lib/build_info.dart`) on a
+`release/vX.Y.Z` branch → runs the full check suite →
 builds universal + per-ABI release APKs → re-signs all four with the app
 signing key → verifies signatures, zip alignment, and version codes →
 fast-forwards `main`, tags `vX.Y.Z` → creates the GitHub Release with the
@@ -76,6 +77,10 @@ attaches Linux (`linux-x64.tar.gz`), Windows (`windows-x64.zip`) and macOS
 signed or notarized**; Windows SmartScreen and macOS Gatekeeper require the
 user to confirm the first launch. If one platform fails, re-run only that
 failed job from the Actions UI — the published APK release is untouched.
+Re-running reuses the workflow definition from the release run, so a
+workflow fix landed afterwards does not apply to a rerun; in that case fix
+it on `main`, then rebuild the bundle from the tag and attach it to the
+release manually.
 
 Version codes: the universal APK uses `BUILD_NUMBER`; split APKs get the
 Flutter ABI offsets (+1000 v7a, +2000 arm64, +4000 x86_64) — Android update

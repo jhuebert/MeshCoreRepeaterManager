@@ -63,6 +63,19 @@ Uint8List _rangeReport(List<BlockHashRange> ranges, Uint8List running,
   return buildOp(op, body: body);
 }
 
+class _FlakySendLink extends FakeDeviceLink {
+  _FlakySendLink() : super(snr: 6.0, rssi: -70);
+
+  List<Object> failures = [];
+
+  @override
+  Future<BinaryRequestSent> sendBinaryRequest(
+      Contact contact, List<int> reqData) async {
+    if (failures.isNotEmpty) throw failures.removeAt(0);
+    return super.sendBinaryRequest(contact, reqData);
+  }
+}
+
 void main() {
   test('query frame is compact and batches four ranges', () {
     final query = buildBlockHashQuery(const [
@@ -211,6 +224,105 @@ void main() {
     await client.close();
   });
 
+  test('metadata query retries a dropped reply', () async {
+    final running =
+        Uint8List.fromList(List<int>.generate(128, (i) => i & 0xFF));
+    final link = FakeDeviceLink(snr: 6.0, rssi: -70);
+    var calls = 0;
+    link.binaryRequestHandler = (contact, reqData, tag) async {
+      calls++;
+      if (calls == 1) return; // first metadata exchange is lost
+      link.simulatePush(_push(
+          tag,
+          _metaReport(running.length, const [ImageSegment(32, 64)],
+              Uint8List.fromList(sha256.convert(running).bytes))));
+    };
+    final client = BlockHashClient(
+      link: link,
+      contact: testContact,
+      timeout: const Duration(milliseconds: 100),
+      retries: 2,
+    );
+    final info = await client.metadata();
+    expect(calls, 2);
+    expect(info.size, running.length);
+    await client.close();
+  });
+
+  test('a transient device error is retried; a definite one is not', () async {
+    final running = Uint8List.fromList(List<int>.generate(64, (i) => i));
+    final link = _FlakySendLink();
+    link.binaryRequestHandler = (contact, reqData, tag) async {
+      link.simulatePush(_push(
+          tag,
+          _metaReport(running.length, const [],
+              Uint8List.fromList(sha256.convert(running).bytes))));
+    };
+    link.failures = [
+      const DeviceCommandError.timeout(message: 'lost'),
+    ];
+    final client = BlockHashClient(
+      link: link,
+      contact: testContact,
+      timeout: const Duration(milliseconds: 100),
+      retries: 2,
+    );
+    final info = await client.metadata();
+    expect(info.size, running.length);
+    await client.close();
+
+    link.failures = [
+      const DeviceCommandError.disabled(message: 'off'),
+    ];
+    final refusing = BlockHashClient(
+      link: link,
+      contact: testContact,
+      timeout: const Duration(milliseconds: 100),
+      retries: 2,
+    );
+    await expectLater(refusing.metadata(), throwsA(isA<DeviceCommandError>()));
+    await refusing.close();
+  });
+
+  test('find retries transient device errors and rethrows definite ones',
+      () async {
+    final link = _FlakySendLink();
+    final report = buildOp(otaOpBlockFindReport, body: const [1, 0]);
+    link.binaryRequestHandler = (contact, reqData, tag) async {
+      link.simulatePush(_push(tag, report));
+    };
+    link.failures = [
+      const DeviceCommandError.timeout(message: 'lost'),
+    ];
+    final client = BlockHashClient(
+      link: link,
+      contact: testContact,
+      timeout: const Duration(milliseconds: 100),
+      retries: 2,
+    );
+    expect(
+      await client
+          .find(length: 4, start: 0, end: 4, fingerprints: const [0x11]),
+      hasLength(1),
+    );
+    await client.close();
+
+    link.failures = [
+      const DeviceCommandError.disabled(message: 'off'),
+    ];
+    final refusing = BlockHashClient(
+      link: link,
+      contact: testContact,
+      timeout: const Duration(milliseconds: 100),
+      retries: 2,
+    );
+    await expectLater(
+      refusing.find(length: 4, start: 0, end: 4, fingerprints: const [0x11]),
+      throwsA(isA<DeviceCommandError>()),
+    );
+    await refusing.close();
+  });
+
   test('staged hash query uses its own op but the same compact body', () {
     final running = buildStagedHashQuery(const [BlockHashRange(0, 1024)]);
     final staged = buildBlockHashQuery(const [BlockHashRange(0, 1024)]);
@@ -230,6 +342,60 @@ void main() {
     expect(parsed.results.single.sha256,
         sha256.convert(staged.sublist(0, 16)).bytes);
     expect(parseBlockHashReport(report), isNull); // wrong op must not parse
+  });
+
+  test('direct oracle parses exact report frames and finds blocks', () async {
+    final hash = Uint8List.fromList(List<int>.generate(32, (i) => i + 5));
+    final meta = _metaReport(4096, const [ImageSegment(32, 400)], hash);
+    final find = buildOp(otaOpBlockFindReport, body: [1, 1, ..._le32(123)]);
+    final seen = <int>[];
+    final oracle = DirectBlockHashOracle(queryFrame: (frame) async {
+      final unwrapped = unwrapFrame(frame)!;
+      seen.add(unwrapped[2]);
+      if (unwrapped[2] == otaOpBlockHash) return meta;
+      if (unwrapped[2] == otaOpBlockFind) return find;
+      throw Exception('unexpected query');
+    });
+    final info = await oracle.metadata();
+    expect(info.size, 4096);
+    expect(info.sha256, hash);
+    expect(parseBlockHashFrame(meta)!.metadata!.size, 4096);
+    expect(parseBlockHashReport([...meta, 0, 0]), isNotNull);
+    final hits = await oracle
+        .find(length: 4, start: 0, end: 100, fingerprints: const [7]);
+    expect(hits.single, [123]);
+    expect(seen, [otaOpBlockHash, otaOpBlockFind]);
+    await oracle.close();
+  });
+
+  test('direct oracle stops retrying once cancelled', () async {
+    var calls = 0;
+    final oracle = DirectBlockHashOracle(
+      retries: 3,
+      shouldCancel: () => true,
+      queryFrame: (frame) async {
+        calls++;
+        return Uint8List(0);
+      },
+    );
+    await expectLater(oracle.metadata(), throwsA(isA<BlockHashException>()));
+    expect(calls, 0);
+    await oracle.close();
+  });
+
+  test('direct oracle retries then reports a bad report', () async {
+    var calls = 0;
+    final oracle = DirectBlockHashOracle(
+      retries: 2,
+      queryFrame: (frame) async {
+        calls++;
+        if (calls == 1) throw Exception('lost');
+        return Uint8List.fromList([0x4F, 0x54, 0x08, 0, 0]);
+      },
+    );
+    await expectLater(oracle.metadata(), throwsA(isA<BlockHashException>()));
+    expect(calls, 2);
+    await oracle.close();
   });
 
   test('staged hash client reads the written prefix', () async {

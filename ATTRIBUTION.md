@@ -18,7 +18,8 @@ MeshChameleon's own MIT notice and upstream attributions are retained in
 `packages/mesh_protocol/` and `packages/device_link/` via history.
 
 MeshCoreRepeaterManager's new code (the `companion_client`, `ota_core`,
-`dfu_core` and `wifi_ota_core` packages, the `app/` Flutter application) is original to this repository, MIT, same author.
+`ble_ota_core`, `dfu_core` and `wifi_ota_core` packages, the `app/` Flutter
+application) is original to this repository, MIT, same author.
 
 MeshCore is a project of meshcore-dev (<https://github.com/meshcore-dev/MeshCore>),
 MIT-licensed; OTA firmware images consumed by this app are built by
