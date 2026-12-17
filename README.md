@@ -131,17 +131,22 @@ First choose how the update reaches the repeater:
 
 - **Over the mesh** sends the image on the channel you choose below. This is
   the default and needs no WiFi.
-- **Over Bluetooth** connects this device directly to an nRF52 repeater that
-  advertises the fork's Bluetooth update service. The companion starts the
-  service, then the phone sends the same verified full-image update over
-  Bluetooth and waits for the same Commit step. No radio plan applies. If the
-  companion is connected over Bluetooth, the app releases it during the
-  transfer and reconnects it before commit; a TCP companion stays connected.
+- **Over Bluetooth** connects this device directly to a repeater that
+  advertises the fork's Bluetooth update service (nRF52 OTA builds and ESP32
+  repeaters and observers). The companion starts the service with
+  `start ota ble`, then the phone sends the same verified update over
+  Bluetooth and waits for the same Commit step. New firmware is diffed and
+  compressed first; older firmware receives the full image. No radio plan
+  applies. If the companion is connected over Bluetooth, the app releases it
+  during the transfer and reconnects it before commit; a TCP companion stays
+  connected.
 - **Over WiFi** uses the repeater's WiFi. The app decides from read-only
   answers whether it will be on a `MeshCore-OTA` hotspot or on the repeater's
   own WiFi network. Only one of those is offered at a time. Recent fork
   firmware sends the same verified op stream as over the mesh, with resume
-  and a Commit step, and the app prefers that automatically. Older firmware
+  and a Commit step, and the app prefers that automatically. Newer firmware
+  also runs the running-image comparison and compression before sending;
+  older firmware receives the full image. Older firmware
   and stock repeaters use the built-in update page as a fallback. On Android
   the app shows one system dialog to join the hotspot instead of manual
   settings steps; on desktop it tries to join for you. The first join also
@@ -204,9 +209,11 @@ whole-image hash; the app then sends short fingerprints of blocks of the new
 image: up to twelve per exchange: and the repeater replies with the offsets
 where each block already exists. Because matches are found by content, a code
 change that shifts every later byte does not force a full upload, and you do
-**not** need the old firmware on this device. On repeaters that advertise
-DEFLATE (ESP32), new bytes are compressed before they are sent and expanded
-by the repeater as they arrive. nRF52 repeaters send the new bytes as-is. If
+**not** need the old firmware on this device. Newer firmware runs the same
+comparison over WiFi ops and Bluetooth too; older firmware falls back to a
+full-image stream. On repeaters that advertise DEFLATE (ESP32 and nRF52 OTA
+builds), new bytes are compressed before they are sent and expanded by the
+repeater as they arrive. Builds that report no codec send raw literals. If
 the repeater already runs exactly this image, the transfer stops here without
 staging anything. You can stop the comparison at any time; nothing has been
 sent.

@@ -26,6 +26,11 @@ const bleOtaMaxResponseBody = 192;
 /// Arduino headers into the pure policy.
 const bleOtaMaxCliBody = 184;
 
+/// Maximum raw query frame body (one read-only OTA frame). The largest query
+/// is an OP_BLOCK_FIND with 12 blocks (114 bytes); the firmware accepts more
+/// but a report never exceeds the response cap.
+const bleOtaMaxQueryFrame = 192;
+
 /// Firmware idle timeout for an armed BLE OTA session.
 const bleOtaIdleTimeout = Duration(milliseconds: 120000);
 
@@ -35,8 +40,10 @@ const bleOtaFlagMask = bleOtaFlagStart | bleOtaFlagEnd;
 
 const bleOtaCmdCli = 1;
 const bleOtaCmdOps = 2;
+const bleOtaCmdQuery = 3;
 
-bool bleOtaValidCmd(int cmd) => cmd == bleOtaCmdCli || cmd == bleOtaCmdOps;
+bool bleOtaValidCmd(int cmd) =>
+    cmd == bleOtaCmdCli || cmd == bleOtaCmdOps || cmd == bleOtaCmdQuery;
 
 /// Middle chunks carry no start/end bit; only unknown bits are invalid.
 bool bleOtaValidFlags(int flags) => flags & ~bleOtaFlagMask == 0;

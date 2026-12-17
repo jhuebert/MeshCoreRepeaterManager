@@ -112,7 +112,7 @@ bool _sameHash(List<int> a, List<int> b) {
 /// exchange and yields a COPY from the exact offset — including after an edit
 /// has shifted every following byte, which same-offset comparison cannot do.
 Future<RemoteDiffResult> computeRemoteDiff({
-  required BlockHashClient client,
+  required BlockHashOracle client,
   required Uint8List image,
   // 1 KB blocks: four times fewer find queries than 256 B (the node-side
   // scan, not airtime, dominates Compare) while keeping reuse within ~4% of
@@ -276,6 +276,7 @@ Future<RemoteDiffResult> computeRemoteDiff({
       progress();
     }
 
+    if (cancel()) throw const RemoteDiffException('cancelled');
     return RemoteDiffResult(
       ops: ops,
       literalBytes: toSend,

@@ -261,6 +261,34 @@ void main() {
     );
   });
 
+  test('cancellation during the final find still stops', () async {
+    final image = _image(1024, 1);
+    var cancelled = false;
+    final meta = buildOp(otaOpBlockHashReport, body: [
+      ..._le32(1024),
+      0,
+      0,
+      ...List<int>.filled(blockHashMaxSegments * 8, 0),
+      ...List<int>.filled(32, 0),
+    ]);
+    final find = buildOp(otaOpBlockFindReport, body: [1, 1, ..._le32(0)]);
+    final oracle = DirectBlockHashOracle(queryFrame: (frame) async {
+      final op = unwrapFrame(frame)![2];
+      if (op == otaOpBlockHash) return meta;
+      cancelled = true;
+      return find;
+    });
+    await expectLater(
+      computeRemoteDiff(
+        client: oracle,
+        image: image,
+        blockSize: 1024,
+        shouldCancel: () => cancelled,
+      ),
+      throwsA(isA<RemoteDiffException>()),
+    );
+  });
+
   test('ESP segment parsing mirrors the node header layout', () {
     final image = Uint8List(24 + 8 + 400 + 1);
     image[0] = 0xE9;

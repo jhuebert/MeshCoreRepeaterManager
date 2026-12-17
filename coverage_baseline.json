@@ -2,20 +2,24 @@
   "format": 1,
   "files": {
     "app/lib/app_state.dart": {
-      "covered": 1690,
-      "total": 1957
+      "covered": 1806,
+      "total": 2119
+    },
+    "app/lib/build_info.dart": {
+      "covered": 6,
+      "total": 6
     },
     "app/lib/main.dart": {
       "covered": 4,
       "total": 14
     },
     "app/lib/screens/connect_screen.dart": {
-      "covered": 124,
-      "total": 167
+      "covered": 150,
+      "total": 193
     },
     "app/lib/screens/firmware_screen.dart": {
-      "covered": 390,
-      "total": 439
+      "covered": 393,
+      "total": 442
     },
     "app/lib/screens/login_screen.dart": {
       "covered": 89,
@@ -26,8 +30,8 @@
       "total": 258
     },
     "app/lib/screens/resume_screen.dart": {
-      "covered": 78,
-      "total": 84
+      "covered": 81,
+      "total": 87
     },
     "app/lib/screens/review_screen.dart": {
       "covered": 70,
@@ -38,16 +42,16 @@
       "total": 97
     },
     "app/lib/screens/transfer_screen.dart": {
-      "covered": 310,
-      "total": 326
+      "covered": 336,
+      "total": 347
     },
     "app/lib/screens/verify_screen.dart": {
-      "covered": 56,
-      "total": 87
+      "covered": 82,
+      "total": 113
     },
     "app/lib/services/ble_device_link.dart": {
-      "covered": 2,
-      "total": 337
+      "covered": 169,
+      "total": 346
     },
     "app/lib/services/ble_ota_connector.dart": {
       "covered": 94,
@@ -70,28 +74,40 @@
       "total": 143
     },
     "app/lib/services/literal_compression.dart": {
-      "covered": 37,
-      "total": 37
+      "covered": 43,
+      "total": 43
     },
-    "app/lib/services/radio_plan.dart": {
-      "covered": 72,
-      "total": 73
-    },
-    "app/lib/services/resume_controller.dart": {
-      "covered": 42,
+    "app/lib/services/local_oracle.dart": {
+      "covered": 40,
       "total": 42
     },
+    "app/lib/services/ops_planner.dart": {
+      "covered": 23,
+      "total": 23
+    },
+    "app/lib/services/radio_plan.dart": {
+      "covered": 90,
+      "total": 91
+    },
+    "app/lib/services/resume_controller.dart": {
+      "covered": 78,
+      "total": 78
+    },
     "app/lib/services/resume_store.dart": {
-      "covered": 127,
-      "total": 127
+      "covered": 152,
+      "total": 152
+    },
+    "app/lib/services/stream_planner.dart": {
+      "covered": 99,
+      "total": 102
     },
     "app/lib/services/temp_radio_renewal.dart": {
-      "covered": 15,
-      "total": 15
+      "covered": 16,
+      "total": 16
     },
     "app/lib/services/update_flow.dart": {
-      "covered": 141,
-      "total": 157
+      "covered": 180,
+      "total": 190
     },
     "app/lib/services/wifi_connector.dart": {
       "covered": 47,
@@ -126,16 +142,16 @@
       "total": 43
     },
     "packages/ble_ota_core/lib/src/ble_ota_client.dart": {
-      "covered": 69,
-      "total": 71
+      "covered": 80,
+      "total": 82
     },
     "packages/ble_ota_core/lib/src/ble_ota_policy.dart": {
-      "covered": 51,
-      "total": 51
+      "covered": 52,
+      "total": 52
     },
     "packages/companion_client/lib/src/companion_client.dart": {
-      "covered": 136,
-      "total": 146
+      "covered": 175,
+      "total": 184
     },
     "packages/device_link/lib/src/backoff.dart": {
       "covered": 15,
@@ -222,8 +238,8 @@
       "total": 13
     },
     "packages/mesh_protocol/lib/src/route_timing.dart": {
-      "covered": 69,
-      "total": 69
+      "covered": 73,
+      "total": 73
     },
     "packages/mesh_protocol/lib/src/telemetry_codec.dart": {
       "covered": 29,
@@ -238,44 +254,44 @@
       "total": 20
     },
     "packages/ota_core/lib/src/block_hash.dart": {
-      "covered": 172,
-      "total": 177
+      "covered": 194,
+      "total": 199
     },
     "packages/ota_core/lib/src/delta.dart": {
-      "covered": 123,
-      "total": 130
+      "covered": 178,
+      "total": 178
     },
     "packages/ota_core/lib/src/node_info.dart": {
-      "covered": 50,
-      "total": 50
+      "covered": 51,
+      "total": 51
     },
     "packages/ota_core/lib/src/node_status.dart": {
       "covered": 73,
       "total": 79
     },
     "packages/ota_core/lib/src/ops_batch.dart": {
-      "covered": 25,
-      "total": 25
+      "covered": 44,
+      "total": 44
     },
     "packages/ota_core/lib/src/ota_status.dart": {
-      "covered": 57,
-      "total": 57
+      "covered": 73,
+      "total": 73
     },
     "packages/ota_core/lib/src/remote_diff.dart": {
-      "covered": 108,
-      "total": 115
+      "covered": 110,
+      "total": 117
     },
     "packages/ota_core/lib/src/transfer.dart": {
-      "covered": 296,
-      "total": 297
+      "covered": 469,
+      "total": 470
     },
     "packages/ota_core/lib/src/wifi_ota_status.dart": {
       "covered": 19,
       "total": 19
     },
     "packages/ota_core/lib/src/wire.dart": {
-      "covered": 105,
-      "total": 105
+      "covered": 136,
+      "total": 136
     },
     "packages/test_support/lib/fake_scheduler.dart": {
       "covered": 29,
@@ -290,8 +306,8 @@
       "total": 61
     },
     "packages/wifi_ota_core/lib/src/ops_client.dart": {
-      "covered": 93,
-      "total": 96
+      "covered": 102,
+      "total": 112
     }
   }
 }

@@ -34,14 +34,8 @@ Uri wifiOpsBase(Uri elegantBase) {
 
 /// Encode one window as the batch the firmware expects: each frame as a
 /// uint16 LE length prefix plus the frame bytes, hex encoded.
-String encodeOpsBatch(List<Uint8List> frames) {
-  final batch = ota.encodeOpsBatchBytes(frames);
-  final sb = StringBuffer();
-  for (final b in batch) {
-    sb.write(b.toRadixString(16).padLeft(2, '0'));
-  }
-  return sb.toString();
-}
+String encodeOpsBatch(List<Uint8List> frames) =>
+    ota.encodeHexBytes(ota.encodeOpsBatchBytes(frames));
 
 /// The firmware's window caps (`OtaOpsPolicy.h`): one POST carries at most
 /// [wifiOpsMaxFrames] length-prefixed frames, and the decoded batch fits
@@ -132,6 +126,37 @@ class WifiOtaOpsClient {
       );
     }
     return parseOpsReply(response.body);
+  }
+
+  /// Send one raw read-only OTA query frame to the ops server and return the
+  /// raw report frame. Old firmware without `/ota/query` answers 404.
+  Future<Uint8List> query(Uri base, Uint8List frame) async {
+    final uri = base.resolve('ota/query');
+    final http.Response response;
+    try {
+      response = await _client.post(
+        uri,
+        body: {'frame': ota.encodeHexBytes(frame)},
+      ).timeout(timeout);
+    } on http.ClientException catch (e) {
+      throw WifiOtaOpsException('Could not reach WiFi OTA: ${e.message}');
+    } on TimeoutException {
+      throw WifiOtaOpsException('Could not reach WiFi OTA: timed out');
+    }
+    if (response.statusCode == 404) {
+      throw WifiOtaOpsException('WiFi OTA query not found', statusCode: 404);
+    }
+    if (response.statusCode != 200) {
+      throw WifiOtaOpsException(
+        'Query was refused (${response.statusCode}: ${response.body.trim()})',
+        statusCode: response.statusCode,
+      );
+    }
+    final report = ota.decodeHexBytes(response.body.trim());
+    if (report == null || report.length < 5) {
+      throw const WifiOtaOpsException('WiFi OTA returned a malformed report');
+    }
+    return report;
   }
 
   Future<String> status(Uri base) async {

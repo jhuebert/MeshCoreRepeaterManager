@@ -150,16 +150,13 @@ Uint8List buildBlockHashQuery(List<BlockHashRange> ranges) =>
 Uint8List buildStagedHashQuery(List<BlockHashRange> ranges) =>
     _buildHashQuery(otaOpStagedHash, ranges);
 
-/// Parse a report frame recovered from a PUSH_CODE_BINARY_RESPONSE. Both hash
-/// ops share the exact report layout, so the only difference is the op code.
-BlockHashReport? _parseHashReport(List<int> payload, int expectedOp) {
-  // unpadFrame finds the shortest valid framed prefix; unwrapFrame then
-  // removes its CRC (parseInfoReport/parseReport do the same two steps).
-  final framed = unpadFrame(payload);
-  final frame = framed == null ? null : unwrapFrame(framed);
-  if (frame == null || frame.length < 3) return null;
-  if (frame[2] != expectedOp) return null;
-  final body = frame.sublist(3);
+/// Parse an exact report frame (magic, op, body, CRC; no zero padding).
+BlockHashReport? parseBlockHashFrame(List<int> frame, {bool staged = false}) {
+  final expectedOp = staged ? otaOpStagedHashReport : otaOpBlockHashReport;
+  final bodyFrame = unwrapFrame(frame);
+  if (bodyFrame == null || bodyFrame.length < 3) return null;
+  if (bodyFrame[2] != expectedOp) return null;
+  final body = bodyFrame.sublist(3);
   if (body.length < 5) return null;
   final runningSize = _le32(body, 0);
   final count = body[4];
@@ -198,6 +195,17 @@ BlockHashReport? _parseHashReport(List<int> payload, int expectedOp) {
     ));
   }
   return BlockHashReport(runningSize, results);
+}
+
+/// Parse a report frame recovered from a PUSH_CODE_BINARY_RESPONSE. Both hash
+/// ops share the exact report layout, so the only difference is the op code.
+BlockHashReport? _parseHashReport(List<int> payload, int expectedOp) {
+  // unpadFrame finds the shortest valid framed prefix; unwrapFrame then
+  // removes its CRC (parseInfoReport/parseReport do the same two steps).
+  final framed = unpadFrame(payload);
+  if (framed == null) return null;
+  return parseBlockHashFrame(framed,
+      staged: expectedOp == otaOpStagedHashReport);
 }
 
 BlockHashReport? parseBlockHashReport(List<int> payload) =>
@@ -273,10 +281,26 @@ class BlockHashException implements Exception {
   String toString() => 'BlockHashException: $message';
 }
 
+/// The operations a remote-diff planner needs from a hash oracle. The
+/// companion-mesh client and the direct BLE/WiFi query transport both
+/// implement it so `computeRemoteDiff` has one code path.
+abstract class BlockHashOracle {
+  Future<RunningImageInfo> metadata();
+
+  Future<List<List<int>>> find({
+    required int length,
+    required int start,
+    required int end,
+    required List<int> fingerprints,
+  });
+
+  Future<void> close();
+}
+
 /// One request/response client for the hash oracle. Like OP_ASK, the reply
 /// arrives as a PUSH_CODE_BINARY_RESPONSE scoped to the contact's pubkey and
 /// the request tag; only one query is in flight at a time.
-class BlockHashClient {
+class BlockHashClient implements BlockHashOracle {
   BlockHashClient({
     required this.link,
     required this.contact,
@@ -326,6 +350,7 @@ class BlockHashClient {
     throw last ?? const BlockHashException('no answer from the node');
   }
 
+  @override
   Future<RunningImageInfo> metadata() async {
     final report = await query(const []);
     final info = report.metadata;
@@ -334,6 +359,7 @@ class BlockHashClient {
   }
 
   /// Locate up to [blockFindMaxBlocks] blocks in one flash scan.
+  @override
   Future<List<List<int>>> find({
     required int length,
     required int start,
@@ -454,8 +480,67 @@ class BlockHashClient {
     waiter.complete(report);
   }
 
+  @override
   Future<void> close() async {
     await _sub?.cancel();
     _sub = null;
   }
+}
+
+/// Hash oracle over an already-open direct ops transport (BLE GATT or WiFi
+/// HTTP). Each request is one raw OTA frame and each reply is one exact
+/// read-only report frame, with no crypto padding to strip.
+class DirectBlockHashOracle implements BlockHashOracle {
+  DirectBlockHashOracle({
+    required this.queryFrame,
+    this.retries = 3,
+    this.shouldCancel,
+  });
+
+  final Future<Uint8List> Function(Uint8List frame) queryFrame;
+  final int retries;
+  final bool Function()? shouldCancel;
+
+  Future<Uint8List> _query(Uint8List frame) async {
+    Object? last;
+    for (var attempt = 0; attempt < retries; attempt++) {
+      if (shouldCancel?.call() ?? false) {
+        throw const BlockHashException('cancelled');
+      }
+      try {
+        final reply = await queryFrame(frame);
+        if (reply.isNotEmpty) return reply;
+        last = const BlockHashException('empty query reply');
+      } catch (e) {
+        last = e;
+      }
+    }
+    if (last is BlockHashException) throw last;
+    throw BlockHashException('no answer from the node: $last');
+  }
+
+  @override
+  Future<RunningImageInfo> metadata() async {
+    final reply = await _query(buildBlockHashQuery(const []));
+    final info = parseBlockHashFrame(reply)?.metadata;
+    if (info == null) throw const BlockHashException('bad metadata report');
+    return info;
+  }
+
+  @override
+  Future<List<List<int>>> find({
+    required int length,
+    required int start,
+    required int end,
+    required List<int> fingerprints,
+  }) async {
+    final reply = await _query(buildBlockFindQuery(
+        length: length, start: start, end: end, fingerprints: fingerprints));
+    final parsed = parseBlockFindReport(reply);
+    if (parsed == null) throw const BlockHashException('bad find report');
+    return parsed;
+  }
+
+  @override
+  Future<void> close() async {}
 }
