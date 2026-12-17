@@ -802,6 +802,36 @@ void main() {
     expect(find.textContaining('50% sent'), findsOneWidget);
   });
 
+  testWidgets('query-capable BLE and WiFi steps show the compare step',
+      (tester) async {
+    _bigView(tester);
+    final app = _app();
+    app.nodeInfo = nodeInfo(
+      features: otaFeatDelta |
+          otaFeatApply |
+          otaFeatBlockHash |
+          otaFeatWifiOta |
+          otaFeatBleOta |
+          otaFeatOpsQuery,
+    );
+    app.updatePhase = UpdatePhase.comparing;
+    app.compareProgress = const RemoteDiffProgress(
+      queries: 2,
+      rangesHashed: 2,
+      bytesReused: 1024,
+      bytesToSend: 0,
+      shiftProbeBatches: 0,
+    );
+    for (final method in [OtaMethod.ble, OtaMethod.wifi]) {
+      app.otaMethod = method;
+      await tester.pumpWidget(wrap(app, const TransferScreen()));
+      await tester.pump();
+      expect(find.text('Compare with repeater'), findsOneWidget);
+      expect(
+          find.textContaining('Comparing the running image'), findsOneWidget);
+    }
+  });
+
   testWidgets('BLE ready shows verified commit', (tester) async {
     _bigView(tester);
     final app = _app();

@@ -32,6 +32,9 @@ class _FakeSession implements BleOtaSession {
   Future<ota_core.OtaOpsReply> postOps(List<Uint8List> frames) async =>
       const ota_core.OtaOpsReply(nextExpected: null, status: '');
   @override
+  Future<Uint8List> query(Uint8List frame) async =>
+      throw const BleOtaOpsException('query not available');
+  @override
   Future<void> close() async {
     closed = true;
   }

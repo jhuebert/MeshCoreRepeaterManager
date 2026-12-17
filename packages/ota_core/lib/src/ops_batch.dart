@@ -7,6 +7,38 @@ import 'dart:typed_data';
 const otaOpsMaxBatchBytes = 2048;
 const otaOpsMaxFrames = 16;
 
+const _hexDigits = '0123456789abcdef';
+
+/// Lowercase hex for one binary field (query frame or report).
+String encodeHexBytes(List<int> bytes) {
+  final sb = StringBuffer();
+  for (final b in bytes) {
+    sb.write(_hexDigits[(b >> 4) & 0x0F]);
+    sb.write(_hexDigits[b & 0x0F]);
+  }
+  return sb.toString();
+}
+
+/// Decode a whole hex string. Returns null on odd length or invalid digits.
+Uint8List? decodeHexBytes(String hex) {
+  if (hex.length.isOdd) return null;
+  final out = Uint8List(hex.length ~/ 2);
+  int nibble(int c) {
+    if (c >= 0x30 && c <= 0x39) return c - 0x30;
+    if (c >= 0x61 && c <= 0x66) return c - 0x61 + 10;
+    if (c >= 0x41 && c <= 0x46) return c - 0x41 + 10;
+    return -1;
+  }
+
+  for (var i = 0; i < out.length; i++) {
+    final hi = nibble(hex.codeUnitAt(i * 2));
+    final lo = nibble(hex.codeUnitAt(i * 2 + 1));
+    if (hi < 0 || lo < 0) return null;
+    out[i] = (hi << 4) | lo;
+  }
+  return out;
+}
+
 /// Encode one window as the raw batch both ops transports carry: each frame
 /// is a uint16 little-endian length prefix followed by the frame bytes.
 Uint8List encodeOpsBatchBytes(List<Uint8List> frames) {

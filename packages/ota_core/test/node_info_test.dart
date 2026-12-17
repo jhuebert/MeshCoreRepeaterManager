@@ -99,7 +99,8 @@ void main() {
             otaFeatPing |
             otaFeatOnlineFetch |
             otaFeatWifiOta |
-            otaFeatBleOta))!;
+            otaFeatBleOta |
+            otaFeatOpsQuery))!;
     expect(info.supportsDelta, isTrue);
     expect(info.supportsApply, isTrue);
     expect(info.supportsBlockHash, isTrue);
@@ -109,16 +110,26 @@ void main() {
     expect(info.supportsOnlineFetch, isTrue);
     expect(info.supportsWifiOta, isTrue);
     expect(info.supportsBleOta, isTrue);
+    expect(info.supportsOpsQuery, isTrue);
   });
 
   test('supportsBleOta reflects only the BLE OTA bit', () {
     final without = parseInfoReport(_cannedInfoReport(
         features: otaFeatDelta | otaFeatApply | otaFeatWifiOta))!;
     expect(without.supportsBleOta, isFalse);
+    expect(without.supportsOpsQuery, isFalse);
     final withBle = parseInfoReport(_cannedInfoReport(
         features: otaFeatDelta | otaFeatApply | otaFeatBleOta))!;
     expect(withBle.supportsBleOta, isTrue);
     expect(withBle.supportsWifiOta, isFalse);
+    expect(withBle.supportsOpsQuery, isFalse);
+  });
+
+  test('supportsOpsQuery reflects only the query bit', () {
+    final withQuery = parseInfoReport(_cannedInfoReport(
+        features: otaFeatDelta | otaFeatBleOta | otaFeatOpsQuery))!;
+    expect(withQuery.supportsOpsQuery, isTrue);
+    expect(otaFeatOpsQuery, 0x00000800);
   });
 
   test('parseInfoReport tolerates crypto-layer zero padding', () {

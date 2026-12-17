@@ -54,6 +54,7 @@ class _FakeFirmware {
   final _FakeTransport transport;
   String Function(String command)? onCli;
   String Function(List<int> batch)? onOps;
+  List<int> Function(List<int> frame)? onQuery;
   bool emitWrongSeqFirst = false;
   bool emitGarbageFirst = false;
   bool omitResponse = false;
@@ -63,6 +64,7 @@ class _FakeFirmware {
   final List<int> _payload = [];
   final List<String> commands = [];
   final List<List<int>> batches = [];
+  final List<List<int>> queries = [];
 
   void receive(List<int> chunk) {
     final parsed = parseBleOtaRequestChunk(chunk);
@@ -79,20 +81,22 @@ class _FakeFirmware {
 
   void _handle() {
     final body = List<int>.from(_payload);
-    String reply;
+    List<int> bytes;
     if (_cmd == bleOtaCmdCli) {
       final command = utf8.decode(body);
       commands.add(command);
-      reply = onCli?.call(command) ?? 'OK';
+      bytes = utf8.encode(onCli?.call(command) ?? 'OK');
     } else if (_cmd == bleOtaCmdOps) {
       batches.add(body);
-      reply = onOps?.call(body) ??
-          'next=-1\nrunning=v1 sha=0000000000000000 state=idle size=0 off=0 err=0';
+      bytes = utf8.encode(onOps?.call(body) ??
+          'next=-1\nrunning=v1 sha=0000000000000000 state=idle size=0 off=0 err=0');
+    } else if (_cmd == bleOtaCmdQuery) {
+      queries.add(body);
+      bytes = onQuery?.call(body) ?? utf8.encode('Err - query failed');
     } else {
-      reply = 'Err - unknown BLE OTA request';
+      bytes = utf8.encode('Err - unknown BLE OTA request');
     }
     if (omitResponse) return;
-    final bytes = utf8.encode(reply);
     final capacity = bleOtaResponseChunkCapacity(transport.mtu);
     if (emitWrongSeqFirst) {
       transport.emit([(_seq! + 1) & 0xFF, 3, ...utf8.encode('stale')]);
@@ -202,6 +206,50 @@ void main() {
       expect(result.nextExpected, isNull);
       expect(firmware.batches.single, encodeOpsBatchBytes(frames));
       expect(transport.writes.length, greaterThan(1));
+    });
+
+    test('query sends one raw frame and returns raw report bytes', () async {
+      final transport = _FakeTransport(mtu: 23);
+      final firmware = _FakeFirmware(transport);
+      transport.firmware = firmware;
+      final report = <int>[
+        0x4F,
+        0x54,
+        0x08,
+        ...List<int>.generate(40, (i) => i)
+      ];
+      firmware.onQuery = (frame) {
+        expect(frame, [0x4F, 0x54, 0x07, 0x00, 0x00]);
+        return report;
+      };
+      final client = BleOtaOpsClient(transport: transport);
+      final reply = await client
+          .query(Uint8List.fromList([0x4F, 0x54, 0x07, 0x00, 0x00]));
+      expect(reply, report);
+      expect(firmware.queries.single, [0x4F, 0x54, 0x07, 0x00, 0x00]);
+      expect(transport.writes.first[0], bleOtaCmdQuery);
+      expect(transport.writes.length, 1);
+    });
+
+    test('query turns an ASCII error reply into a friendly failure', () async {
+      final transport = _FakeTransport(mtu: 247);
+      final firmware = _FakeFirmware(transport);
+      transport.firmware = firmware;
+      firmware.onQuery = (_) => utf8.encode('Err - query failed');
+      final client = BleOtaOpsClient(transport: transport);
+      await expectLater(
+        client.query(Uint8List.fromList([0x4F, 0x54, 0x07, 0, 0])),
+        throwsA(isA<BleOtaOpsException>()
+            .having((e) => e.friendly, 'friendly', contains('query failed'))),
+      );
+      await expectLater(
+        client.query(Uint8List.fromList([1, 2, 3, 4])),
+        throwsA(isA<BleOtaOpsException>()),
+      );
+      await expectLater(
+        client.query(Uint8List(bleOtaMaxQueryFrame + 1)),
+        throwsA(isA<BleOtaOpsException>()),
+      );
     });
 
     test('postOps treats an Err reply as a refused window', () async {

@@ -40,6 +40,9 @@ abstract class BleOtaSession {
   /// Send a batch of OTA frames as one OPS request.
   Future<OtaOpsReply> postOps(List<Uint8List> frames);
 
+  /// Send one raw read-only OTA query frame and return the raw report frame.
+  Future<Uint8List> query(Uint8List frame);
+
   Future<String> status();
   Future<String> stage({
     required int size,
@@ -95,7 +98,10 @@ class BleOtaOpsClient implements BleOtaSession {
     if (body.contains(0)) {
       throw const BleOtaOpsException('command is malformed.');
     }
-    return _serial(() => _request(bleOtaCmdCli, body));
+    return _serial(() async {
+      final reply = await _requestBytes(bleOtaCmdCli, body);
+      return utf8.decode(reply, allowMalformed: true);
+    });
   }
 
   @override
@@ -125,16 +131,33 @@ class BleOtaOpsClient implements BleOtaSession {
       throw const BleOtaOpsException('ops window is too large.');
     }
     return _serial(() async {
-      final reply = await _request(bleOtaCmdOps, batch);
-      final trimmed = reply.trim();
+      final reply = await _requestBytes(bleOtaCmdOps, batch);
+      final text = utf8.decode(reply, allowMalformed: true);
+      final trimmed = text.trim();
       if (trimmed.toLowerCase().startsWith('err')) {
         throw BleOtaOpsException(trimmed);
       }
-      return parseOtaOpsReply(reply);
+      return parseOtaOpsReply(text);
     });
   }
 
-  Future<String> _request(int cmd, List<int> payload) async {
+  @override
+  Future<Uint8List> query(Uint8List frame) async {
+    if (frame.length < 5 || frame.length > bleOtaMaxQueryFrame) {
+      throw const BleOtaOpsException('query frame is too large or too small.');
+    }
+    return _serial(() async {
+      final reply = await _requestBytes(bleOtaCmdQuery, frame);
+      if (reply.length < 5 || reply[0] != otaMagic0 || reply[1] != otaMagic1) {
+        final text = utf8.decode(reply, allowMalformed: true).trim();
+        throw BleOtaOpsException(
+            text.isNotEmpty ? text : 'Bluetooth query was not answered.');
+      }
+      return reply;
+    });
+  }
+
+  Future<Uint8List> _requestBytes(int cmd, List<int> payload) async {
     if (bleOtaRequestChunkCapacity(transport.mtu) <= 0) {
       throw const BleOtaOpsException(
           'Bluetooth link packet size is too small.');
@@ -148,7 +171,7 @@ class BleOtaOpsClient implements BleOtaSession {
       attMtu: transport.mtu,
     );
 
-    final done = Completer<String>();
+    final done = Completer<Uint8List>();
     final buffer = <int>[];
     var started = false;
     late final StreamSubscription<List<int>> sub;
@@ -172,7 +195,7 @@ class BleOtaOpsClient implements BleOtaSession {
         }
         buffer.addAll(parsed.payload);
         if (isEnd) {
-          done.complete(utf8.decode(buffer, allowMalformed: true));
+          done.complete(Uint8List.fromList(buffer));
         }
       },
       onError: (Object error) {

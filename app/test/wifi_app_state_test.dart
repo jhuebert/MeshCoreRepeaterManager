@@ -125,6 +125,77 @@ Future<void> _selectImage(AppState app, String env, String version,
 String _sha16(Uint8List bytes) =>
     bytesToHex(AppState.sha256List(bytes).sublist(0, 8));
 
+List<int> _le16(int v) => [v & 0xFF, (v >> 8) & 0xFF];
+List<int> _le32(int v) =>
+    [v & 0xFF, (v >> 8) & 0xFF, (v >> 16) & 0xFF, (v >> 24) & 0xFF];
+
+List<int> _identityBody({
+  required int targetId,
+  required int slotSize,
+  required int features,
+  required List<int> sha,
+  int maxLiteral = 173,
+  String version = 'v1',
+}) {
+  final ver = List<int>.filled(32, 0);
+  final name = version.codeUnits;
+  ver.setRange(0, name.length > 32 ? 32 : name.length, name);
+  return [
+    otaWireVersion,
+    ..._le32(targetId),
+    ..._le32(slotSize),
+    ..._le16(maxLiteral),
+    ..._le32(features),
+    ...ver,
+    ...sha,
+  ];
+}
+
+Uint8List _infoReport({
+  required int targetId,
+  required int slotSize,
+  required int features,
+  required List<int> sha,
+}) =>
+    buildOp(otaOpInfoReport, body: [
+      ..._identityBody(
+          targetId: targetId, slotSize: slotSize, features: features, sha: sha),
+    ]);
+
+Uint8List _statusReport({
+  required int targetId,
+  required int slotSize,
+  required int features,
+  required List<int> sha,
+}) =>
+    buildOp(otaOpStatusReport, body: [
+      ..._identityBody(
+          targetId: targetId, slotSize: slotSize, features: features, sha: sha),
+      ..._le32(0),
+      0,
+      0,
+      ..._le32(0),
+      ..._le32(0),
+      ..._le16(0),
+      0,
+      ..._le16(0),
+    ]);
+
+Uint8List _metaHashReport(int size, List<int> sha) =>
+    buildOp(otaOpBlockHashReport, body: [
+      ..._le32(size),
+      0,
+      0,
+      ...List<int>.filled(blockHashMaxSegments * 8, 0),
+      ...sha,
+    ]);
+
+Uint8List _findReport(List<int> offsets) =>
+    buildOp(otaOpBlockFindReport, body: [
+      offsets.length,
+      for (final off in offsets) ...[1, ..._le32(off)],
+    ]);
+
 /// Answer the OP_INFO handshake on the fake link, so a probe does not wait
 /// out the capability timeout.
 void _answerNodeInfo(AppState app, int targetId) {
@@ -164,31 +235,44 @@ void _answerNodeInfo(AppState app, int targetId) {
 
 class _FakeOpsHttp extends http.BaseClient {
   final String statusLine;
+  final String? preStageStatusLine;
+  final List<int> Function(Uint8List frame)? onQuery;
+  final List<Uint8List> queryFrames = [];
   int opsCalls = 0;
+  int stageCalls = 0;
 
-  _FakeOpsHttp(this.statusLine);
+  _FakeOpsHttp(this.statusLine, {this.preStageStatusLine, this.onQuery});
+
+  http.StreamedResponse _text(String body, [int code = 200]) =>
+      http.StreamedResponse(Stream.value(utf8.encode(body)), code);
 
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
     final path = request.url.path;
     if (request.method == 'GET' && path == '/ota/status') {
-      return http.StreamedResponse(Stream.value(utf8.encode(statusLine)), 200);
+      return _text(
+          stageCalls == 0 ? (preStageStatusLine ?? statusLine) : statusLine);
     }
     if (request.method == 'POST' && path == '/ota/stage') {
-      return http.StreamedResponse(
-        Stream.value(
-            utf8.encode('OK - staging armed (size=16) token=deadbeef')),
-        200,
-      );
+      stageCalls++;
+      return _text('OK - staging armed (size=16) token=deadbeef');
     }
     if (request.method == 'POST' && path == '/ota/ops') {
       opsCalls++;
-      return http.StreamedResponse(
-        Stream.value(utf8.encode('next=3\n$statusLine')),
-        200,
-      );
+      return _text('next=3\n$statusLine');
     }
-    return http.StreamedResponse(Stream.value(utf8.encode('OK')), 200);
+    if (request.method == 'POST' && path == '/ota/query') {
+      final body = request is http.Request ? request.body : '';
+      final frameHex = Uri.splitQueryString(body)['frame'];
+      final frame = frameHex == null ? null : decodeHexBytes(frameHex);
+      final handler = onQuery;
+      if (frame == null || handler == null) {
+        return _text('Err - query not found', 404);
+      }
+      queryFrames.add(frame);
+      return _text(encodeHexBytes(handler(frame)));
+    }
+    return _text('OK');
   }
 }
 
@@ -1293,6 +1377,75 @@ void main() {
     expect(app.updatePhase, UpdatePhase.readyToApply);
     expect(app.wifiOpsActive, isTrue);
     expect(app.wifiProgress, 1.0);
+  });
+
+  test('query-capable WiFi ops diffs the running image before staging',
+      () async {
+    const version = 'v1.18.0-r4';
+    final running = Uint8List.fromList(List<int>.generate(16, (i) => i));
+    final runningSha = AppState.sha256List(running);
+    final target = targetIdForEnvironment('xiao_s3_wio');
+    final features = otaFeatDelta |
+        otaFeatApply |
+        otaFeatBlockHash |
+        otaFeatStagedHash |
+        otaFeatStatus |
+        otaFeatPing |
+        otaFeatWifiOta |
+        otaFeatOpsQuery;
+    final app = await _appWithFlow({
+      'start ota': 'Started: http://192.168.4.1/update',
+    });
+    app.nodeInfo = nodeInfo(
+      targetId: target,
+      features: features,
+      runningSha256: runningSha,
+    );
+    await _selectImage(app, 'xiao_s3_wio', version);
+    app.offlineMode = true;
+    app.setOtaMethod(OtaMethod.wifi);
+    app.wifiConnectorFactory = FakeWifiConnector();
+    app.wifiClientFactory =
+        WifiOtaClient(client: _FakeHttp('{"id":"Roof","hardware":"ESP32"}'));
+    final readyLine =
+        'running=$version sha=0000000000000000 state=ready size=16 off=16 err=0';
+    final idleLine =
+        'running=$version sha=0000000000000000 state=idle size=0 off=0 err=0';
+    final ops = _FakeOpsHttp(
+      readyLine,
+      preStageStatusLine: idleLine,
+      onQuery: (frame) {
+        final f = unwrapFrame(frame)!;
+        switch (f[2]) {
+          case otaOpInfo:
+            return _infoReport(
+                targetId: target,
+                slotSize: 0x200000,
+                features: features,
+                sha: runningSha);
+          case otaOpStatus:
+            return _statusReport(
+                targetId: target,
+                slotSize: 0x200000,
+                features: features,
+                sha: runningSha);
+          case otaOpBlockHash:
+            return _metaHashReport(running.length, runningSha);
+          case otaOpBlockFind:
+            return _findReport([0]);
+        }
+        throw StateError('unexpected query ${f[2]}');
+      },
+    );
+    app.wifiOpsClientFactory = WifiOtaOpsClient(client: ops);
+
+    await app.runUpdate(version: version);
+    expect(app.updatePhase, UpdatePhase.readyToApply);
+    expect(app.remoteDiff, isNotNull);
+    expect(app.remoteDiff!.copyBytes, 16);
+    expect(ops.queryFrames, isNotEmpty);
+    expect(ops.opsCalls, 1);
+    expect(app.log.join('\n'), contains('bytes reused'));
   });
 
   test('WiFi ops reports a staged verification error', () async {

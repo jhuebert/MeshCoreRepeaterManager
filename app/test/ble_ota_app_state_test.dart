@@ -80,6 +80,8 @@ class _FakeBleSession implements BleOtaSession {
 
   final List<String> cliCalls = [];
   final List<List<Uint8List>> batches = [];
+  final List<Uint8List> queryFrames = [];
+  List<int> Function(Uint8List frame)? queryHandler;
   int statusCalls = 0;
   int stageCalls = 0;
   int opsCalls = 0;
@@ -129,6 +131,16 @@ class _FakeBleSession implements BleOtaSession {
       throw const BleOtaOpsException('window lost');
     }
     return opsReply;
+  }
+
+  @override
+  Future<Uint8List> query(Uint8List frame) async {
+    queryFrames.add(Uint8List.fromList(frame));
+    final handler = queryHandler;
+    if (handler == null) {
+      throw const BleOtaOpsException('query not available');
+    }
+    return Uint8List.fromList(handler(frame));
   }
 
   @override
@@ -203,6 +215,89 @@ Future<void> _selectImage(AppState app, String env, String version) async {
   await app.selectLibraryEntryForUpdate(entry);
 }
 
+List<int> _le16(int v) => [v & 0xFF, (v >> 8) & 0xFF];
+List<int> _le32(int v) =>
+    [v & 0xFF, (v >> 8) & 0xFF, (v >> 16) & 0xFF, (v >> 24) & 0xFF];
+
+List<int> _identityBody({
+  required int targetId,
+  required int slotSize,
+  required int features,
+  required List<int> sha,
+  int maxLiteral = 173,
+  String version = 'v1',
+}) {
+  final ver = List<int>.filled(32, 0);
+  final name = version.codeUnits;
+  ver.setRange(0, name.length > 32 ? 32 : name.length, name);
+  return [
+    otaWireVersion,
+    ..._le32(targetId),
+    ..._le32(slotSize),
+    ..._le16(maxLiteral),
+    ..._le32(features),
+    ...ver,
+    ...sha,
+  ];
+}
+
+Uint8List _infoReport({
+  required int targetId,
+  required int slotSize,
+  required int features,
+  required List<int> sha,
+  int maxLiteral = 173,
+}) =>
+    buildOp(otaOpInfoReport, body: [
+      ..._identityBody(
+          targetId: targetId,
+          slotSize: slotSize,
+          features: features,
+          sha: sha,
+          maxLiteral: maxLiteral),
+    ]);
+
+Uint8List _statusReport({
+  required int targetId,
+  required int slotSize,
+  required int features,
+  required List<int> sha,
+  int codecs = 0,
+  int maxLiteral = 173,
+}) =>
+    buildOp(otaOpStatusReport, body: [
+      ..._identityBody(
+          targetId: targetId,
+          slotSize: slotSize,
+          features: features,
+          sha: sha,
+          maxLiteral: maxLiteral),
+      ..._le32(0), // session id
+      // state idle, no error, no image or progress yet, ext len 0.
+      0, // state idle
+      0, // error
+      ..._le32(0), // image size
+      ..._le32(0), // written
+      ..._le16(0), // next expected
+      codecs,
+      ..._le16(0), // ext len
+    ]);
+
+Uint8List _metaHashReport(int size, List<int> sha) =>
+    buildOp(otaOpBlockHashReport, body: [
+      ..._le32(size),
+      0, // metadata marker
+      0, // zero segments
+      ...List<int>.filled(blockHashMaxSegments * 8, 0),
+      ...sha,
+    ]);
+
+Uint8List _findReport(List<int> offsets) =>
+    buildOp(otaOpBlockFindReport, body: [
+      offsets.length,
+      for (final off in offsets) ...[1, ..._le32(off)],
+    ]);
+
 const _env = 't114_repeater_ota';
 const _version = 'v1.19.0-r4';
 int get _bleFeatures =>
@@ -212,16 +307,17 @@ Future<AppState> _bleApp({
   _FakeBleSession? session,
   _FakeBleConnector? connector,
   Map<String, String> replies = const {
-    'start ota': 'OK - mac: A1:B2:C3:D4:E5:F6',
+    'start ota ble': 'OK - mac: A1:B2:C3:D4:E5:F6',
   },
   int slotSize = 0x200000,
+  int? features,
   List<FakeDeviceLink>? createdLinks,
 }) async {
   final app = await _appWithFlow(replies, createdLinks: createdLinks);
   app.nodeInfo = nodeInfo(
     targetId: targetIdForEnvironment(_env),
     slotSize: slotSize,
-    features: _bleFeatures,
+    features: features ?? _bleFeatures,
   );
   await _selectImage(app, _env, _version);
   app.setOtaMethod(OtaMethod.ble);
@@ -267,16 +363,16 @@ void main() {
     expect(session.stageCalls, 1);
     expect(session.opsCalls, greaterThanOrEqualTo(1));
     expect(session.closed, isTrue);
-    expect((app.client as _ScriptedClient).commands, contains('start ota'));
+    expect((app.client as _ScriptedClient).commands, contains('start ota ble'));
   });
 
-  test('start ota refusal fails before connecting', () async {
+  test('start ota ble refusal fails before connecting', () async {
     final session = _FakeBleSession();
     final connector = _FakeBleConnector(session);
     final app = await _bleApp(
       session: session,
       connector: connector,
-      replies: const {'start ota': 'Err - unsupported'},
+      replies: const {'start ota ble': 'Err - unsupported'},
     );
     await expectLater(
       app.runUpdate(version: _version),
@@ -289,8 +385,8 @@ void main() {
     expect(app.bleOtaProblem, contains('could not start'));
   });
 
-  test('lost start ota reply reports an unknown outcome', () async {
-    final app = await _bleApp(replies: const {'start ota': '__timeout__'});
+  test('lost start ota ble reply reports an unknown outcome', () async {
+    final app = await _bleApp(replies: const {'start ota ble': '__timeout__'});
     await expectLater(
       app.runUpdate(version: _version),
       throwsA(isA<UpdateFlowException>()
@@ -300,7 +396,8 @@ void main() {
   });
 
   test('a non-OK start reply is refused', () async {
-    final app = await _bleApp(replies: const {'start ota': 'Started: nope'});
+    final app =
+        await _bleApp(replies: const {'start ota ble': 'Started: nope'});
     await expectLater(
       app.runUpdate(version: _version),
       throwsA(isA<UpdateFlowException>()
@@ -328,7 +425,7 @@ void main() {
     expect(session.closed, isFalse);
   });
 
-  test('an unsupported connector is refused after start ota', () async {
+  test('an unsupported connector is refused after start ota ble', () async {
     final connector =
         _FakeBleConnector(_FakeBleSession(), supportedValue: false);
     final app = await _bleApp(connector: connector);
@@ -538,6 +635,167 @@ void main() {
     expect(created, hasLength(2));
     expect(app.linkDown, isFalse);
     expect(app.updatePhase, UpdatePhase.failed);
+  });
+
+  test('query-capable BLE OTA reports up to date without staging', () async {
+    final image = Uint8List.fromList('a firmware image'.codeUnits);
+    final sha = AppState.sha256List(image);
+    final features = _bleFeatures | otaFeatOpsQuery | otaFeatBlockHash;
+    final session = _FakeBleSession();
+    session.queryHandler = (frame) {
+      final f = unwrapFrame(frame)!;
+      if (f[2] == otaOpInfo) {
+        return _infoReport(
+          targetId: targetIdForEnvironment(_env),
+          slotSize: 0x200000,
+          features: features,
+          sha: sha,
+        );
+      }
+      throw StateError('unexpected query ${f[2]}');
+    };
+    final app = await _bleApp(session: session, features: features);
+    app.offlineMode = true;
+    await app.runUpdate(version: _version);
+    expect(app.updatePhase, UpdatePhase.upToDate);
+    expect(session.stageCalls, 0);
+    expect(session.opsCalls, 0);
+    expect(session.queryFrames, isNotEmpty);
+    expect(session.closed, isTrue);
+  });
+
+  test('query-capable BLE OTA diffs the running image before staging',
+      () async {
+    final running = Uint8List.fromList(List<int>.generate(16, (i) => i));
+    final runningSha = AppState.sha256List(running);
+    final target = targetIdForEnvironment(_env);
+    final features = otaFeatDelta |
+        otaFeatApply |
+        otaFeatBlockHash |
+        otaFeatStagedHash |
+        otaFeatStatus |
+        otaFeatPing |
+        otaFeatBleOta |
+        otaFeatOpsQuery;
+    final session = _FakeBleSession();
+    session.queryHandler = (frame) {
+      final f = unwrapFrame(frame)!;
+      switch (f[2]) {
+        case otaOpInfo:
+          return _infoReport(
+              targetId: target,
+              slotSize: 0x200000,
+              features: features,
+              sha: runningSha,
+              maxLiteral: 173);
+        case otaOpStatus:
+          return _statusReport(
+              targetId: target,
+              slotSize: 0x200000,
+              features: features,
+              sha: runningSha,
+              maxLiteral: 173);
+        case otaOpBlockHash:
+          return _metaHashReport(running.length, runningSha);
+        case otaOpBlockFind:
+          return _findReport([0]);
+      }
+      throw StateError('unexpected query ${f[2]}');
+    };
+    final app = await _bleApp(session: session, features: features);
+    app.offlineMode = true;
+    await app.runUpdate(version: _version);
+    expect(app.updatePhase, UpdatePhase.readyToApply);
+    expect(app.remoteDiff, isNotNull);
+    expect(app.remoteDiff!.copyBytes, 16);
+    expect(app.remoteDiff!.literalBytes, 0);
+    expect(session.stageCalls, 1);
+    expect(session.opsCalls, 1);
+    expect(app.log.join('\n'), contains('bytes reused'));
+    expect(session.closed, isTrue);
+  });
+
+  test('a failed capability query falls back to the legacy full image',
+      () async {
+    final features = _bleFeatures | otaFeatOpsQuery;
+    final session = _FakeBleSession();
+    session.queryHandler =
+        (_) => throw const BleOtaOpsException('query unavailable');
+    final app = await _bleApp(session: session, features: features);
+    await app.runUpdate(version: _version);
+    expect(app.updatePhase, UpdatePhase.readyToApply);
+    expect(app.remoteDiff, isNull);
+    expect(session.stageCalls, 1);
+    expect(session.opsCalls, 1);
+    expect(session.queryFrames, hasLength(3));
+    expect(app.log.join('\n'), contains('compare unavailable'));
+  });
+
+  test('a failed comparison falls back to a full-image stream', () async {
+    final running = Uint8List.fromList(List<int>.generate(16, (i) => i));
+    final runningSha = AppState.sha256List(running);
+    final target = targetIdForEnvironment(_env);
+    final features = _bleFeatures | otaFeatOpsQuery | otaFeatStatus;
+    final session = _FakeBleSession();
+    session.queryHandler = (frame) {
+      final f = unwrapFrame(frame)!;
+      switch (f[2]) {
+        case otaOpInfo:
+          return _infoReport(
+              targetId: target,
+              slotSize: 0x200000,
+              features: features,
+              sha: runningSha);
+        case otaOpStatus:
+          return _statusReport(
+              targetId: target,
+              slotSize: 0x200000,
+              features: features,
+              sha: runningSha);
+        case otaOpBlockHash:
+          throw const BleOtaOpsException('block query failed');
+      }
+      throw StateError('unexpected query ${f[2]}');
+    };
+    final app = await _bleApp(session: session, features: features);
+    app.offlineMode = true;
+    await app.runUpdate(version: _version);
+    expect(app.updatePhase, UpdatePhase.readyToApply);
+    expect(app.remoteDiff, isNotNull);
+    expect(app.remoteDiff!.copyBytes, 0);
+    expect(app.remoteDiff!.literalBytes, 16);
+    expect(app.log.join('\n'), contains('compare failed'));
+    expect(session.stageCalls, 1);
+    expect(session.opsCalls, 1);
+  });
+
+  test('stopping during the BLE comparison leaves nothing staged', () async {
+    final running = Uint8List.fromList(List<int>.generate(16, (i) => i));
+    final runningSha = AppState.sha256List(running);
+    final target = targetIdForEnvironment(_env);
+    final features = _bleFeatures | otaFeatOpsQuery;
+    final session = _FakeBleSession();
+    late AppState app;
+    session.queryHandler = (frame) {
+      final f = unwrapFrame(frame)!;
+      if (f[2] == otaOpInfo) {
+        app.stopComparison();
+        return _infoReport(
+            targetId: target,
+            slotSize: 0x200000,
+            features: features,
+            sha: runningSha);
+      }
+      throw StateError('unexpected query ${f[2]}');
+    };
+    app = await _bleApp(session: session, features: features);
+    await expectLater(app.runUpdate(version: _version),
+        throwsA(isA<UpdateComparisonCancelledException>()));
+    expect(app.updatePhase, UpdatePhase.idle);
+    expect(session.stageCalls, 0);
+    expect(session.opsCalls, 0);
+    expect(session.closed, isTrue);
+    expect(app.log.join('\n'), contains('comparison stopped'));
   });
 
   test('changing the method clears BLE progress and problem state', () async {

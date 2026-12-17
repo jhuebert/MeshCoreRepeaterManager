@@ -4,6 +4,18 @@ import 'package:ota_core/ota_core.dart';
 import 'package:test/test.dart';
 
 void main() {
+  group('hex fields', () {
+    test('encode and decode round trip and reject malformed input', () {
+      final bytes = Uint8List.fromList([0x00, 0xff, 0x4f, 0x54, 0x0a]);
+      final hex = encodeHexBytes(bytes);
+      expect(hex, '00ff4f540a');
+      expect(decodeHexBytes(hex), bytes);
+      expect(decodeHexBytes('00Ff4F540A'), bytes);
+      expect(decodeHexBytes('00f'), isNull);
+      expect(decodeHexBytes('zz'), isNull);
+    });
+  });
+
   group('ops batch framing', () {
     test('encodes length-prefixed frames as raw bytes', () {
       final frames = [
