@@ -130,7 +130,7 @@ class Bench {
     List<Contact> contacts;
     for (var attempt = 0;; attempt++) {
       try {
-        contacts = await client.listContacts();
+        contacts = (await client.listContacts()).contacts;
         break;
       } catch (e) {
         if (attempt >= 2) rethrow;

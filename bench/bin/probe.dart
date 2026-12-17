@@ -53,7 +53,7 @@ Future<void> main(List<String> argv) async {
             'route=${pkt.header & 3} payload=${_hex(pkt.payload)}'}');
   });
 
-  final contacts = await client.listContacts();
+  final contacts = (await client.listContacts()).contacts;
   final target = contacts.firstWhere(
       (c) => c.name.toLowerCase().contains((a['contact'] ?? '').toLowerCase()),
       orElse: () => contacts.firstWhere((c) => c.advType == advTypeRepeater));

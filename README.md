@@ -82,8 +82,13 @@ no longer need.
 
 ![Pick a repeater](docs/images/02-repeater.png)
 
-The **Repeaters** tab lists repeaters your companion knows. For one that is
-not in its list, use the **Public key** tab and paste its 64-character key.
+The **Repeaters** tab lists repeaters your companion knows. Use the search
+box to narrow the list by repeater name or public key. Repeaters the
+companion marks as favourites appear first with a star; the star is read-only
+here, so manage favourites in the companion app. The refresh button reloads
+the companion's contact list, for example after auto-add has learned a new
+repeater. For one that is not in the list, use the **Public key** tab and
+paste its 64-character key.
 
 ### 3. Sign in
 

@@ -41,22 +41,28 @@ String? decodeAdvertNameBytes(List<int> raw) {
   }
 }
 
-/// Decode a fixed-size contact-name field.
+/// Decode a fixed-size contact-name field for display.
 ///
 /// Bytes after the first NUL are ignored as padding. The name may be empty for
-/// an explicitly added contact, but malformed UTF-8, overlong values, and
-/// control characters are rejected.
-String? decodeContactNameBytes(List<int> raw) {
+/// an explicitly added contact. Malformed UTF-8 (for example a multi-byte
+/// character cut at the firmware's 31-byte limit) and control characters are
+/// repaired instead of rejecting the contact. [Contact.rawNameBytes] keeps
+/// the original name field when the repair changed it.
+String decodeContactNameBytes(List<int> raw) {
   final nul = raw.indexOf(0);
-  final bytes = nul >= 0 ? raw.sublist(0, nul) : raw;
-  if (bytes.length > maxAdvertNameBytes) return null;
-  try {
-    final name = utf8.decode(bytes);
-    if (name.runes.any(_isControlRune)) return null;
-    return name;
-  } on FormatException {
-    return null;
+  var bytes = nul >= 0 ? raw.sublist(0, nul) : raw;
+  if (bytes.length > maxAdvertNameBytes) {
+    bytes = bytes.sublist(0, utf8CutIndex(bytes, maxAdvertNameBytes));
   }
+  var name = utf8.decode(bytes, allowMalformed: true);
+  if (name.runes.any(_isControlRune)) {
+    final out = StringBuffer();
+    for (final rune in name.runes) {
+      out.writeCharCode(_isControlRune(rune) ? 0x20 : rune);
+    }
+    name = out.toString();
+  }
+  return name.trim();
 }
 
 /// Whether integer microdegree coordinates are within the virtual limits.

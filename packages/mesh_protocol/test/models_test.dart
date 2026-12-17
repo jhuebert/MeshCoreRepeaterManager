@@ -73,17 +73,21 @@ void main() {
     test('constructor and clone take independent copies', () {
       final path = [1, 2];
       final advert = Uint8List.fromList([9, 9]);
+      final rawName = Uint8List.fromList([0x61, 0x62]);
       final contact = Contact(
         publicKey: key(),
         name: 'a',
         outPathLen: 2,
         outPath: path,
         rawAdvert: advert,
+        rawNameBytes: rawName,
       );
       path[0] = 99;
       advert[0] = 1;
+      rawName[0] = 99;
       expect(contact.outPath, [1, 2]);
       expect(contact.rawAdvert, [9, 9]);
+      expect(contact.rawNameBytes, [0x61, 0x62]);
 
       final clone = contact.clone();
       expect(clone.publicKey, contact.publicKey);
@@ -93,7 +97,18 @@ void main() {
       expect(clone.outPath, isNot(same(contact.outPath)));
       expect(clone.rawAdvert, contact.rawAdvert);
       expect(clone.rawAdvert, isNot(same(contact.rawAdvert)));
+      expect(clone.rawNameBytes, contact.rawNameBytes);
+      expect(clone.rawNameBytes, isNot(same(contact.rawNameBytes)));
       expect(clone.publicKeyHex, contact.publicKeyHex);
+      // Raw name bytes take precedence when writing the record back.
+      expect(clone.toCompanionFrameBody().sublist(99, 101), [0x61, 0x62]);
+    });
+
+    test('isFavourite reads bit 0 of the companion contact flags', () {
+      expect(Contact(publicKey: key(), flags: 0x00).isFavourite, isFalse);
+      expect(Contact(publicKey: key(), flags: 0x10).isFavourite, isFalse);
+      expect(Contact(publicKey: key(), flags: 0x01).isFavourite, isTrue);
+      expect(Contact(publicKey: key(), flags: 0x11).isFavourite, isTrue);
     });
 
     test('publicKeyHex is lowercase hex', () {

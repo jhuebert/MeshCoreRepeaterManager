@@ -47,6 +47,17 @@ class LoginResult {
   final bool isAdmin;
 }
 
+/// Result of a companion contacts enumeration.
+class ContactsListResult {
+  const ContactsListResult({required this.contacts, this.reportedTotal});
+
+  final List<Contact> contacts;
+
+  /// The total reported in `RESP_CODE_CONTACTS_START`, independent of any
+  /// filter. Null when an older companion omitted that count.
+  final int? reportedTotal;
+}
+
 /// Parsed `RESP_CODE_CONTACT_MSG_RECV(_V3)` frame.
 class ContactMessage {
   const ContactMessage({
@@ -145,27 +156,68 @@ class CompanionClient {
   /// Enumerate the companion's contacts (`CMD_GET_CONTACTS`).
   ///
   /// Completes when `RESP_CODE_END_OF_CONTACTS` arrives; throws on a device
-  /// error or timeout. The companion reports the unfiltered total up front —
-  /// handy for progress display but not returned.
-  Future<List<Contact>> listContacts({
+  /// error or timeout. The companion reports the unfiltered total up front. If
+  /// fewer contacts arrive than that total, the list is fetched once more and
+  /// the results are merged by public key. A repeated
+  /// `RESP_CODE_CONTACTS_START` restarts the stream without duplicating rows.
+  Future<ContactsListResult> listContacts({
     Duration timeout = const Duration(seconds: 10),
   }) async {
     _exchangesInFlight++;
-    final contacts = <Contact>[];
-    final done = Completer<void>();
+    try {
+      final merged = <String, Contact>{};
+      int? reportedTotal;
+      for (var attempt = 0; attempt < 2; attempt++) {
+        final result = await _listContactsOnce(timeout);
+        if (result.reportedTotal != null) {
+          reportedTotal = result.reportedTotal;
+        }
+        for (final contact in result.contacts) {
+          merged[contact.publicKeyHex.toLowerCase()] = contact;
+        }
+        final total = reportedTotal;
+        if (total == null || merged.length >= total) break;
+      }
+      return ContactsListResult(
+        contacts: merged.values.toList(growable: false),
+        reportedTotal: reportedTotal,
+      );
+    } finally {
+      _exchangesInFlight--;
+    }
+  }
+
+  Future<ContactsListResult> _listContactsOnce(Duration timeout) async {
+    final contacts = <String, Contact>{};
+    int? reportedTotal;
+    final done = Completer<ContactsListResult>();
     final pushes = link.pushes;
     late StreamSubscription<Uint8List> sub;
     sub = pushes.listen((frame) {
       if (done.isCompleted || frame.isEmpty) return;
       final code = frame[0];
+      if (code == respCodeContactsStart) {
+        // A restarted stream starts over from the first contact.
+        contacts.clear();
+        if (frame.length >= 5) {
+          reportedTotal =
+              BufferReader(Uint8List.sublistView(frame, 1, 5)).readUInt32Le();
+        }
+        return;
+      }
       if (code == respCodeContact && frame.length > 1) {
         final record =
             decodeCompanionContactRecord(Uint8List.sublistView(frame, 1));
-        if (record != null) contacts.add(record.contact);
+        if (record != null) {
+          contacts[record.contact.publicKeyHex.toLowerCase()] = record.contact;
+        }
         return;
       }
       if (code == respCodeEndOfContacts) {
-        done.complete();
+        done.complete(ContactsListResult(
+          contacts: contacts.values.toList(growable: false),
+          reportedTotal: reportedTotal,
+        ));
         return;
       }
       if (code == respCodeErr) {
@@ -175,13 +227,11 @@ class CompanionClient {
     });
     try {
       await link.sendFrame(Uint8List.fromList([cmdGetContacts]));
-      await done.future.timeout(timeout, onTimeout: () {
+      return await done.future.timeout(timeout, onTimeout: () {
         throw CompanionTimeoutException('contacts list timed out');
       });
-      return contacts;
     } finally {
       await sub.cancel();
-      _exchangesInFlight--;
     }
   }
 

@@ -26,8 +26,9 @@ Future<void> main() async {
   final link = TcpDeviceLink(host: host);
   await link.connect();
   final client = CompanionClient(link);
-  final target =
-      (await client.listContacts()).firstWhere((c) => c.name.contains(name));
+  final target = (await client.listContacts())
+      .contacts
+      .firstWhere((c) => c.name.contains(name));
   final login = await client.login(target, password);
   if (!login.ok || !login.isAdmin) throw StateError('admin login failed');
   stdout.writeln(
@@ -60,8 +61,9 @@ Future<void> main() async {
     try {
       await retry.connect();
       final c = CompanionClient(retry);
-      final t =
-          (await c.listContacts()).firstWhere((v) => v.name.contains(name));
+      final t = (await c.listContacts())
+          .contacts
+          .firstWhere((v) => v.name.contains(name));
       final l = await c.login(t, password);
       if (l.ok) {
         stdout.writeln(

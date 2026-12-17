@@ -43,7 +43,7 @@ Future<void> main(List<String> argv) async {
         'payload=${_hex(pkt.payload)}');
   });
 
-  final contacts = await client.listContacts();
+  final contacts = (await client.listContacts()).contacts;
   final target = contacts.firstWhere((c) => c.advType == advTypeRepeater);
   await client.login(target, a['password'] ?? 'password');
 
