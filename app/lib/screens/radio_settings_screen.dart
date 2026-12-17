@@ -118,7 +118,7 @@ class _RadioSettingsScreenState extends State<RadioSettingsScreen> {
                     'Over Bluetooth',
                     'Send the image directly to the repeater over Bluetooth. '
                         'The companion starts and verifies the update. '
-                        'nRF52 OTA builds only.',
+                        'nRF52 and ESP32 update-enabled builds.',
                   ),
                 if (app.wifiUploadSupported)
                   _methodTile(

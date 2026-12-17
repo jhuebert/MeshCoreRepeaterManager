@@ -202,8 +202,10 @@ class _TransferScreenState extends State<TransferScreen> {
     // A resume has no fresh comparison, so its total comes from the saved
     // op stream (counted on the same basis as the sent prefix). Falling
     // back to the image length there showed a resumed delta against the
-    // full image size.
-    final totalBytes = app.remoteDiff?.literalBytes ??
+    // full image size. BLE/WiFi report the planned wire stream total on the
+    // same byte-weighted basis as their progress fraction.
+    final totalBytes = app.opsTransferTotalBytes ??
+        app.remoteDiff?.literalBytes ??
         app.resumeLiteralBytes ??
         app.selectedImage?.length ??
         progress?.literalBytesSent ??
@@ -470,7 +472,11 @@ class _TransferScreenState extends State<TransferScreen> {
           value: value,
         );
     if (app.otaMethod == OtaMethod.ble) {
+      final compare = app.nodeInfo?.supportsOpsQuery == true;
       return [
+        if (compare)
+          row('Compare with repeater', UpdatePhase.comparing,
+              activeAt: UpdatePhase.comparing),
         row('Start Bluetooth update', UpdatePhase.staging,
             activeAt: UpdatePhase.staging),
         row('Transfer over Bluetooth', UpdatePhase.readyToApply,
@@ -483,7 +489,11 @@ class _TransferScreenState extends State<TransferScreen> {
     }
     if (app.otaMethod == OtaMethod.wifi) {
       if (app.wifiOpsSupported) {
+        final compare = app.nodeInfo?.supportsOpsQuery == true;
         return [
+          if (compare)
+            row('Compare with repeater', UpdatePhase.comparing,
+                activeAt: UpdatePhase.comparing),
           row('Open update connection', UpdatePhase.staging,
               activeAt: UpdatePhase.staging),
           row('Transfer over WiFi', UpdatePhase.readyToApply,
@@ -534,6 +544,9 @@ class _TransferScreenState extends State<TransferScreen> {
     if (phase == UpdatePhase.upToDate) {
       return 'Already up to date. Nothing was staged.';
     }
+    if (phase == UpdatePhase.comparing) {
+      return 'Comparing the running image with the repeater…';
+    }
     if (app.otaMethod == OtaMethod.ble) {
       if (phase == UpdatePhase.readyToApply) {
         return app.linkDown
@@ -541,9 +554,10 @@ class _TransferScreenState extends State<TransferScreen> {
             : 'Verified. Commit the update when ready.';
       }
       if (phase == UpdatePhase.transferring) {
-        final size = app.selectedImage?.length ?? 0;
+        final total =
+            totalBytes > 0 ? totalBytes : (app.selectedImage?.length ?? 0);
         return '${(fraction * 100).round()}% sent · '
-            '${formatBytes((size * fraction).round())} of ${formatBytes(size)}';
+            '${formatBytes((total * fraction).round())} of ${formatBytes(total)}';
       }
       if (app.bleOtaProblem != null) return app.bleOtaProblem!;
       return 'Getting ready…';
@@ -559,9 +573,10 @@ class _TransferScreenState extends State<TransferScreen> {
         return 'Waiting for the repeater to come back…';
       }
       if (phase == UpdatePhase.transferring) {
-        final size = app.selectedImage?.length ?? 0;
+        final total =
+            totalBytes > 0 ? totalBytes : (app.selectedImage?.length ?? 0);
         return '${(fraction * 100).round()}% uploaded · '
-            '${formatBytes((size * fraction).round())} of ${formatBytes(size)}';
+            '${formatBytes((total * fraction).round())} of ${formatBytes(total)}';
       }
       return 'Getting ready…';
     }

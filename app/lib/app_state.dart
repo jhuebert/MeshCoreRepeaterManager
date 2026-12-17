@@ -18,10 +18,9 @@ import 'services/ble_device_link.dart';
 import 'services/ble_ota_connector.dart';
 import 'services/firmware_library.dart';
 import 'services/github_source.dart';
-import 'services/literal_compression.dart';
 import 'services/local_oracle.dart';
+import 'services/ops_planner.dart';
 import 'services/radio_plan.dart';
-import 'services/stream_planner.dart';
 import 'services/resume_controller.dart';
 import 'services/board_family.dart';
 import 'services/wifi_connector.dart';
@@ -29,6 +28,8 @@ import 'services/wifi_ota_service.dart';
 import 'services/wifi_status.dart';
 
 export 'services/resume_controller.dart' show ResumeCheck;
+export 'services/ops_planner.dart'
+    show OpsWirePlan, planOpsWire, transferGateFeatures;
 import 'services/resume_store.dart';
 import 'services/temp_radio_renewal.dart';
 import 'services/update_flow.dart';
@@ -357,10 +358,21 @@ class AppState extends ChangeNotifier {
       (nodeInfo?.supportsBleOta ?? false) &&
       (nodeInfo?.slotSize ?? 0) > 0;
 
+  /// Planned op stream for the current direct BLE/WiFi attempt. Kept in RAM
+  /// so a retry after a dropped link resumes the exact frames the node was
+  /// armed with instead of comparing again for a possibly different stream.
+  _OpsPlanCacheEntry? _opsPlanCache;
+
+  /// Total wire bytes of the current BLE/WiFi op stream. Progress is byte
+  /// weighted on the same basis, so the transfer screen shows this total
+  /// rather than the image or uncompressed delta literal size.
+  int? opsTransferTotalBytes;
+
   /// Drop BLE transfer state so the next attempt starts clean.
   void clearBleRun() {
     bleOtaProgress = 0;
     bleOtaProblem = null;
+    opsTransferTotalBytes = null;
   }
 
   /// True after a WiFi ops transfer reached ready. Commit then goes over
@@ -415,6 +427,7 @@ class AppState extends ChangeNotifier {
     wifiProblem = null;
     wifiPreflight = false;
     onlineNetStatus = null;
+    opsTransferTotalBytes = null;
   }
 
   // ---------------- firmware selection ----------------
@@ -541,6 +554,7 @@ class AppState extends ChangeNotifier {
     comparing = false;
     diffIsLocalPlan = false;
     diffBaseImage = null;
+    opsTransferTotalBytes = null;
   }
 
   // ---------------- radio ----------------
@@ -2521,7 +2535,11 @@ class AppState extends ChangeNotifier {
     if (wifiOpsSupported) {
       try {
         await _runWifiOpsTransfer(url);
+        if (updatePhase == UpdatePhase.upToDate) await _leaveHotspot();
         return;
+      } on UpdateComparisonCancelledException {
+        await _leaveHotspot();
+        rethrow;
       } on WifiOtaOpsException catch (e) {
         if (!e.notFound) {
           await _leaveHotspot();
@@ -2531,8 +2549,13 @@ class AppState extends ChangeNotifier {
           throw UpdateFlowException(e.friendly);
         }
         log_('WiFi ops not found, using update page');
-      } on UpdateFlowException {
+      } on UpdateFlowException catch (e) {
         await _leaveHotspot();
+        if (updatePhase != UpdatePhase.readyToApply) {
+          updatePhase = UpdatePhase.failed;
+          wifiProblem ??= e.message;
+          notifyListeners();
+        }
         rethrow;
       }
     }
@@ -2592,12 +2615,12 @@ class AppState extends ChangeNotifier {
   }
 
   /// Start the repeater's BLE OTA service over the companion CLI. The reply
-  /// is the same `OK - mac: ...` as the old DFU trigger; the OTA feature bit
-  /// in OP_INFO tells the app which service `start ota` opened.
+  /// is the same `OK - mac: ...` as the old DFU trigger; `start ota ble`
+  /// selects BLE without opening the ESP32 WiFi update page.
   Future<String> _startBleOtaOnRepeater(Contact t, UpdateFlow flow) async {
     late final String reply;
     try {
-      reply = await flow.client.remoteCli(t, 'start ota');
+      reply = await flow.client.remoteCli(t, 'start ota ble');
     } catch (_) {
       throw UpdateFlowException(
           'No answer from the repeater. Outcome unknown; try again.');
@@ -2605,8 +2628,8 @@ class AppState extends ChangeNotifier {
     final trimmed = reply.trim();
     if (trimmed.toLowerCase().startsWith('err') || trimmed == 'Error') {
       throw UpdateFlowException(
-        'The repeater could not start Bluetooth update. It may not be an '
-        'nRF52 OTA build.',
+        'The repeater could not start Bluetooth update. It may not be a BLE '
+        'OTA build.',
         deviceReply: trimmed,
       );
     }
@@ -2649,10 +2672,11 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  /// Direct BLE OTA ops to an nRF52 repeater. `start ota` arms the GATT
-  /// service over the companion, the phone connects to the repeater itself,
-  /// and the same full-image verified op stream as WiFi ops is sent in
-  /// windows. The companion is only needed to arm and later to commit/verify.
+  /// Direct BLE OTA ops to an nRF52 or ESP32 repeater. `start ota ble` arms
+  /// the GATT service over the companion, the phone connects to the repeater
+  /// itself, and the verified op stream is planned against the running image
+  /// and sent in windows. The companion is only needed to arm and later to
+  /// commit/verify.
   Future<void> runBleOtaUpdate({required String version}) async {
     final t = target;
     final flow = _flow;
@@ -2696,6 +2720,7 @@ class AppState extends ChangeNotifier {
         }) =>
             active.stage(size: size, shaHex: shaHex, version: version),
         postOps: (frames) => active.postOps(frames),
+        query: (frame) => active.query(frame),
         abort: () => active.abort(),
         describeError: (e) => e is BleOtaOpsException
             ? e.friendly
@@ -2704,6 +2729,8 @@ class AppState extends ChangeNotifier {
         setProgress: (value) => bleOtaProgress = value,
         onReady: () => bleOtaProgress = 1,
       ));
+    } on UpdateComparisonCancelledException {
+      rethrow;
     } on BleOtaOpsException catch (e) {
       if (updatePhase != UpdatePhase.readyToApply) {
         updatePhase = UpdatePhase.failed;
@@ -2742,8 +2769,9 @@ class AppState extends ChangeNotifier {
   }
 
   /// LoRa ops over WiFi. The op frames are the LoRa wire format sent as HTTP
-  /// windows to the ops server started by the same `start ota`. Full image
-  /// only, one POST per window, resume from the firmware next_expected.
+  /// windows to the ops server started by the same `start ota`. New firmware
+  /// answers raw read-only queries so the app plans a delta and compresses
+  /// the stream; older firmware keeps the full-image path.
   Future<void> _runWifiOpsTransfer(Uri elegantBase) {
     final opsBase = wifiOpsBase(elegantBase);
     final client = wifiOpsClientFactory ?? WifiOtaOpsClient();
@@ -2757,6 +2785,7 @@ class AppState extends ChangeNotifier {
       }) =>
           client.stage(opsBase, size: size, shaHex: shaHex, version: version),
       postOps: (frames) => client.postOps(opsBase, frames),
+      query: (frame) => client.query(opsBase, frame),
       abort: () => client.abort(opsBase),
       describeError: (e) =>
           e is WifiOtaOpsException ? e.friendly : 'WiFi update failed: $e',
@@ -2770,37 +2799,338 @@ class AppState extends ChangeNotifier {
     ));
   }
 
-  /// Shared full-image ops transfer for the non-LoRa transports (WiFi HTTP
-  /// and direct BLE GATT). Status/stage/window/retry/poll behavior lives here
-  /// so both transports keep the same firmware contract and progress rules.
+  /// Query the fresh running-image handshake over a direct BLE/WiFi ops
+  /// transport. Returns null when every try failed; a stop pressed while a
+  /// query is in flight throws the cancellation exception instead.
+  Future<OtaNodeInfo?> _queryDirectInfo(_OpsTransport transport) async {
+    for (var attempt = 0; attempt < 3; attempt++) {
+      if (_compareCancelled) throw const UpdateComparisonCancelledException();
+      try {
+        final reply = await transport.query(buildInfo());
+        final info = parseInfoReport(reply);
+        if (info != null) return info;
+        log_('compare: OP_INFO reply was malformed');
+      } catch (e) {
+        if (_compareCancelled) {
+          throw const UpdateComparisonCancelledException();
+        }
+        log_('compare: OP_INFO query failed (${transport.describeError(e)})');
+      }
+      if (attempt < 2) {
+        await Future<void>.delayed(const Duration(milliseconds: 150));
+      }
+    }
+    return null;
+  }
+
+  /// Best-effort fresh OP_STATUS_REPORT. Null means the query failed or the
+  /// reply was malformed; the caller then keeps raw literals because the
+  /// codec mask is unknown.
+  Future<OtaNodeStatus?> _queryDirectStatus(_OpsTransport transport) async {
+    if (_compareCancelled) throw const UpdateComparisonCancelledException();
+    try {
+      final reply = await transport.query(buildStatusQuery());
+      final status = parseStatusReport(reply);
+      if (status == null) log_('compare: OP_STATUS reply was malformed');
+      return status;
+    } catch (e) {
+      if (_compareCancelled) {
+        throw const UpdateComparisonCancelledException();
+      }
+      log_('compare: OP_STATUS query failed (${transport.describeError(e)})');
+      return null;
+    }
+  }
+
+  /// Tier 1 local base first, then the node-side block-hash comparison.
+  /// Comparison failure falls back to a compressed full image, never to
+  /// staging the wrong bytes.
+  Future<RemoteDiffResult> _computeDirectDiff(
+    _OpsTransport transport,
+    OtaNodeInfo fresh,
+    Uint8List image,
+  ) async {
+    if (fresh.supportsDelta && !fresh.runningSha256.every((b) => b == 0)) {
+      final oracle = _oracle();
+      Uint8List? base;
+      try {
+        base = await oracle.findBaseImage(
+          nodeInfo: fresh,
+          env: environmentForTargetId(fresh.targetId),
+          log: log_,
+        );
+      } catch (_) {
+        base = null;
+      }
+      if (_compareCancelled) throw const UpdateComparisonCancelledException();
+      if (base != null) {
+        final node = RunningImageInfo(
+          size: base.length,
+          segments: const [],
+          sha256: fresh.runningSha256,
+        );
+        try {
+          final result = oracle.planDiff(base: base, image: image, node: node);
+          diffIsLocalPlan = true;
+          diffBaseImage = base;
+          return result;
+        } catch (_) {
+          // Fall through to the remote comparison.
+        }
+      }
+    }
+    diffIsLocalPlan = false;
+    diffBaseImage = null;
+    final oracle = DirectBlockHashOracle(
+      queryFrame: transport.query,
+      shouldCancel: () => _compareCancelled,
+    );
+    try {
+      return await computeRemoteDiff(
+        client: oracle,
+        image: image,
+        onProgress: (p) {
+          compareProgress = p;
+          notifyListeners();
+        },
+        shouldCancel: () => _compareCancelled,
+      );
+    } on RemoteDiffException catch (e) {
+      if (_compareCancelled) {
+        throw const UpdateComparisonCancelledException();
+      }
+      log_('compare failed: ${e.message}; sending a compressed full image');
+    } catch (e) {
+      if (_compareCancelled) {
+        throw const UpdateComparisonCancelledException();
+      }
+      log_('compare failed: $e; sending a compressed full image');
+    }
+    compareProgress = null;
+    return RemoteDiffResult(
+      ops: [LiteralOp(image)],
+      literalBytes: image.length,
+      copyBytes: 0,
+      node: RunningImageInfo(
+          size: 0, segments: const [], sha256: fresh.runningSha256),
+      queries: 0,
+      rangesHashed: 0,
+      shiftProbeBatches: 0,
+      upToDate: false,
+    );
+  }
+
+  /// Plan the update stream over a direct ops transport when the firmware
+  /// advertises raw queries. Returns null when the feature is absent or the
+  /// capability query failed, so the caller keeps the legacy full-image path.
+  Future<_DirectOpsPlan?> _planDirectOps(
+      _OpsTransport transport, Uint8List image) async {
+    final info = nodeInfo;
+    if (info == null || !info.supportsOpsQuery) return null;
+    final imageSha = sha256List(image);
+    final imageShaHex = bytesToHex(imageSha);
+    clearComparison();
+    _compareCancelled = false;
+    comparing = true;
+    updatePhase = UpdatePhase.comparing;
+    notifyListeners();
+    try {
+      final fresh = await _queryDirectInfo(transport);
+      if (_compareCancelled) throw const UpdateComparisonCancelledException();
+      if (fresh == null) {
+        log_(
+            'compare unavailable over ${transport.label}; sending the full image');
+        return null;
+      }
+      if (fresh.targetId != info.targetId) {
+        throw UpdateFlowException(
+            'node is board ${fresh.targetId.toRadixString(16).padLeft(8, '0')}…, '
+            'image is for ${info.targetId.toRadixString(16).padLeft(8, '0')}…');
+      }
+      if (fresh.slotSize == 0) {
+        throw UpdateFlowException(otaUnsupportedSlotMessage);
+      }
+      if (image.length > fresh.slotSize) {
+        throw UpdateFlowException(
+            "image is larger than this repeater's update slot");
+      }
+      nodeInfo = fresh;
+      notifyListeners();
+      if (_sameBytes(fresh.runningSha256, imageSha)) {
+        final result = RemoteDiffResult(
+          ops: const [],
+          literalBytes: 0,
+          copyBytes: 0,
+          node: RunningImageInfo(
+              size: image.length,
+              segments: const [],
+              sha256: fresh.runningSha256),
+          queries: 1,
+          rangesHashed: 0,
+          shiftProbeBatches: 0,
+          upToDate: true,
+        );
+        remoteDiff = result;
+        return _DirectOpsPlan(upToDate: true, plan: null, diff: result);
+      }
+      final caps = await _queryDirectStatus(transport);
+      if (_compareCancelled) throw const UpdateComparisonCancelledException();
+      final runningShaHex = bytesToHex(fresh.runningSha256);
+      OtaStatus? stale;
+      try {
+        stale = OtaStatus.parse(await transport.status());
+      } catch (e) {
+        if (transport.missing(e)) rethrow;
+        log_('status read failed (${transport.describeError(e)})');
+      }
+      if (_compareCancelled) throw const UpdateComparisonCancelledException();
+      final cache = _opsPlanCache;
+      final cacheMatches = cache != null &&
+          cache.transportKey == transport.label &&
+          cache.targetId == fresh.targetId &&
+          cache.imageShaHex == imageShaHex &&
+          cache.runningShaHex == runningShaHex;
+      final resumeStaging = stale != null &&
+          stale.state == OtaPhase.staging &&
+          stale.size == image.length &&
+          cacheMatches;
+      if (resumeStaging) {
+        log_('resuming the staged image at ${stale.offset} of '
+            '${stale.size} bytes');
+        diffIsLocalPlan = cache.localPlan;
+        diffBaseImage = cache.baseImage;
+        remoteDiff = cache.diff;
+        return _DirectOpsPlan(
+            upToDate: false, plan: cache.plan, diff: cache.diff);
+      }
+      if (stale != null &&
+          (stale.state == OtaPhase.staging || stale.state == OtaPhase.ready)) {
+        // A different stream, image or app run owns the staged bytes. Clear
+        // it so the new plan starts from a clean session.
+        await transport.abort();
+        if (_compareCancelled) {
+          throw const UpdateComparisonCancelledException();
+        }
+        _opsPlanCache = null;
+      } else if (stale == null && !cacheMatches) {
+        // The status read did not tell us what is staged. With no matching
+        // saved plan, clear the session rather than risk feeding new frames
+        // into another stream's watermark.
+        try {
+          await transport.abort();
+        } catch (_) {}
+        if (_compareCancelled) {
+          throw const UpdateComparisonCancelledException();
+        }
+        _opsPlanCache = null;
+      }
+      if (cacheMatches && _opsPlanCache != null) {
+        log_('re-using the planned update stream');
+        diffIsLocalPlan = cache.localPlan;
+        diffBaseImage = cache.baseImage;
+        remoteDiff = cache.diff;
+        return _DirectOpsPlan(
+            upToDate: false, plan: cache.plan, diff: cache.diff);
+      }
+      final result = await _computeDirectDiff(transport, fresh, image);
+      if (result.upToDate) {
+        remoteDiff = result;
+        return _DirectOpsPlan(upToDate: true, plan: null, diff: result);
+      }
+      final plan = planOpsWire(
+        diffOps: result.ops,
+        caps: caps,
+        info: fresh,
+        localPlan: diffIsLocalPlan,
+        base: diffIsLocalPlan ? diffBaseImage : null,
+        maxLiteral: fresh.maxLiteral,
+      );
+      log_('comparison: ${result.copyBytes} bytes reused, '
+          '${result.literalBytes} to send (${result.queries} queries)');
+      if (plan.compressedLiteralBytes > 0) {
+        log_('compressed ${plan.rawLiteralBytes} literal bytes '
+            'to ${plan.compressedLiteralBytes}');
+      }
+      if (plan.usedStream) {
+        log_('stream encoding: ${plan.streamBlocks} blocks, '
+            '${plan.streamCompressedBytes} compressed bytes');
+      }
+      remoteDiff = result;
+      _opsPlanCache = _OpsPlanCacheEntry(
+        transportKey: transport.label,
+        targetId: fresh.targetId,
+        imageShaHex: imageShaHex,
+        runningShaHex: runningShaHex,
+        diff: result,
+        plan: plan,
+        localPlan: diffIsLocalPlan,
+        baseImage: diffIsLocalPlan ? diffBaseImage : null,
+      );
+      return _DirectOpsPlan(upToDate: false, plan: plan, diff: result);
+    } on UpdateComparisonCancelledException {
+      compareProgress = null;
+      updatePhase = UpdatePhase.idle;
+      log_('comparison stopped: nothing was staged');
+      rethrow;
+    } finally {
+      comparing = false;
+      _compareCancelled = false;
+      notifyListeners();
+    }
+  }
+
+  /// Shared ops transfer for the non-LoRa transports (WiFi HTTP and direct BLE
+  /// GATT). Status/stage/window/retry/poll behavior lives here so both
+  /// transports keep the same firmware contract and progress rules. New
+  /// firmware is diffed and compressed through the query path; older firmware
+  /// keeps the full-image stream.
   Future<void> _runOpsTransfer(_OpsTransport transport) async {
     final image = _selectedImage!;
-    final info = nodeInfo!;
-    if (image.length > info.slotSize) {
+    final initialInfo = nodeInfo!;
+    if (image.length > initialInfo.slotSize) {
       throw UpdateFlowException(
           "image is larger than this repeater's update slot");
     }
-    final ops = wireOpsFor([LiteralOp(image)]);
     final sha = sha256List(image);
+    clearComparison();
+    _compareCancelled = false;
+    _DirectOpsPlan? direct;
+    if (initialInfo.supportsOpsQuery) {
+      direct = await _planDirectOps(transport, image);
+      if (direct != null && direct.upToDate) {
+        updatePhase = UpdatePhase.upToDate;
+        log_('this node already runs exactly this image');
+        notifyListeners();
+        return;
+      }
+    }
+    final wireOps = direct?.plan?.wireOps ?? wireOpsFor([LiteralOp(image)]);
+    final info = nodeInfo!;
     updatePhase = UpdatePhase.staging;
     log_('arming the update over ${transport.label}');
     notifyListeners();
-    // A retry after a dropped link resumes: the firmware keeps the staged
-    // bytes across `stage` and answers the next ask with its watermark, so
-    // only a stranded staging of another image is aborted.
-    try {
-      final stale = OtaStatus.parse(await transport.status());
-      if (stale != null &&
-          stale.state == OtaPhase.staging &&
-          stale.size == image.length) {
-        log_('resuming the staged image at ${stale.offset} of '
-            '${stale.size} bytes');
-      } else if (stale != null &&
-          (stale.state == OtaPhase.staging || stale.state == OtaPhase.ready)) {
-        await transport.abort();
+    if (direct == null) {
+      // Legacy path for firmware without the query feature (or a failed
+      // capability query): keep the original full-image stale check and
+      // same-size resume rule.
+      try {
+        final stale = OtaStatus.parse(await transport.status());
+        final sameSizeResume = stale != null &&
+            stale.state == OtaPhase.staging &&
+            stale.size == image.length &&
+            _opsPlanCache == null;
+        if (sameSizeResume) {
+          log_('resuming the staged image at ${stale.offset} of '
+              '${stale.size} bytes');
+        } else if (stale != null &&
+            (stale.state == OtaPhase.staging ||
+                stale.state == OtaPhase.ready)) {
+          await transport.abort();
+          _opsPlanCache = null;
+        }
+      } catch (e) {
+        if (transport.missing(e)) rethrow;
       }
-    } catch (e) {
-      if (transport.missing(e)) rethrow;
     }
     final shaHex = sha256.convert(image).toString();
     final stageReply = await transport.stage(
@@ -2819,7 +3149,15 @@ class AppState extends ChangeNotifier {
       targetId: info.targetId,
       token: token,
     );
-    final allFrames = <Uint8List>[start, ...ops.frames];
+    final allFrames = <Uint8List>[start, ...wireOps.frames];
+    final prefix = List<int>.filled(allFrames.length + 1, 0);
+    for (var i = 0; i < allFrames.length; i++) {
+      prefix[i + 1] = prefix[i] + allFrames[i].length;
+    }
+    final totalBytes = prefix.last;
+    opsTransferTotalBytes = totalBytes;
+    double progressAt(int cursor) =>
+        totalBytes == 0 ? 0 : prefix[cursor] / totalBytes;
     updatePhase = UpdatePhase.transferring;
     notifyListeners();
     var cursor = 0;
@@ -2867,10 +3205,11 @@ class AppState extends ChangeNotifier {
       } else {
         cursor = end;
       }
-      transport.setProgress(cursor / allFrames.length);
+      transport.setProgress(progressAt(cursor));
       notifyListeners();
       if (status != null && status.state == OtaPhase.ready) {
         cursor = allFrames.length;
+        transport.setProgress(1);
       }
     }
     // The node verifies the SHA at OP_END in flash. Poll over the same
@@ -3102,8 +3441,8 @@ class AppState extends ChangeNotifier {
     if (t == null || flow == null) {
       throw StateError('update not ready');
     }
-    // WiFi and Bluetooth paths do not touch the radio, compare hashes, or arm
-    // an op stream.
+    // WiFi and Bluetooth paths do not touch the radio; they run their own
+    // direct transport (with their own comparison and op stream planning).
     if (otaMethod == OtaMethod.wifi) return runWifiUpload(version: version);
     if (otaMethod == OtaMethod.ble) return runBleOtaUpdate(version: version);
     if (otaMethod == OtaMethod.onlineFetch) {
@@ -3214,68 +3553,33 @@ class AppState extends ChangeNotifier {
       // The op stream comes from the comparison against this node's
       // running image. Nothing from a local library can be stale here. A
       // resume replays the exact frames saved at arm time instead.
-      // The codec mask says what the node can actually inflate. Nodes that
-      // do not advertise DEFLATE get raw literals instead of a stream they
-      // would refuse at staging.
-      final canCompress = supportsDeflate(caps);
-      // A small-window node (dual-slot nRF52) needs windowBits=12
-      // streams; everything else keeps the full window.
-      final lzWindowBits = deflateWindowBits(caps);
-      // Feature gates (stream here, selective acks below) read the
-      // status fetched fresh in this run when it carries features, so
-      // a node reflashed since the sign-in probe cannot be sent ops it
-      // no longer accepts; the probe-time OP_INFO is the fallback.
-      final gateFeatures = transferGateFeatures(caps, nodeInfo);
-      // Delta-stream blocks replace the LZ encoding wholesale on nodes
-      // that advertise them (inflater builds). PATCH tokens only ever
-      // come from a Tier 1 local plan, which is the only one with a base.
-      final useStream = resume == null &&
-          canCompress &&
-          gateFeatures != null &&
-          gateFeatures & otaFeatStream != 0;
-      final ops = resume == null
-          ? (useStream
-              ? planStreamOps(diff!.ops,
-                  base: diffIsLocalPlan ? diffBaseImage : null,
-                  windowBits: lzWindowBits)
-              : (canCompress
-                  ? compressLiteralRuns(diff!.ops,
-                      minRun: diffIsLocalPlan ? 128 : 2048,
-                      windowBits: lzWindowBits)
-                  : diff!.ops))
-          : const <DeltaOp>[];
-      final wireOps = resume != null
-          ? WireOps(resume.plan.frames)
-          : wireOpsFor(
-              ops,
-              literalChunk:
-                  otaLiteralChunkForTransfer(maxLiteral: nodeInfo?.maxLiteral),
-              // 124-byte LZ chunks share the 120-byte packet's padding
-              // block, but only newer firmware accepts them (older nodes
-              // abort staging), so the codec bit decides.
-              lzMaxData: caps?.supportsCodec(otaCodecLz124) == true
-                  ? otaLzMaxDataWide
-                  : otaLzMaxData,
-            );
+      // Feature gates (stream here, selective acks below) read the status
+      // fetched fresh in this run when it carries features, so a node
+      // reflashed since the sign-in probe cannot be sent ops it no longer
+      // accepts; the probe-time OP_INFO is the fallback.
+      final planned = resume == null
+          ? planOpsWire(
+              diffOps: diff!.ops,
+              caps: caps,
+              info: nodeInfo,
+              localPlan: diffIsLocalPlan,
+              base: diffIsLocalPlan ? diffBaseImage : null,
+              maxLiteral: nodeInfo?.maxLiteral,
+            )
+          : null;
+      final ops = planned?.ops ?? const <DeltaOp>[];
+      final wireOps =
+          resume != null ? WireOps(resume.plan.frames) : planned!.wireOps;
       if (resume == null) {
-        final rawOps = diff!.ops;
-        final rawLiteral = rawOps
-            .whereType<LiteralOp>()
-            .fold<int>(0, (sum, op) => sum + op.data.length);
-        final compressedLiteral = ops
-            .whereType<CompressedLiteralOp>()
-            .fold<int>(0, (sum, op) => sum + op.compressed.length);
-        log_('comparison: ${diff.copyBytes} bytes reused, '
+        log_('comparison: ${diff!.copyBytes} bytes reused, '
             '${diff.literalBytes} to send (${diff.queries} queries)');
-        if (compressedLiteral > 0) {
-          log_('compressed $rawLiteral literal bytes to $compressedLiteral');
+        if (planned!.compressedLiteralBytes > 0) {
+          log_('compressed ${planned.rawLiteralBytes} literal bytes '
+              'to ${planned.compressedLiteralBytes}');
         }
-        if (useStream) {
-          final blocks = ops.whereType<StreamBlockOp>().toList();
-          final compressedBytes =
-              blocks.fold<int>(0, (sum, b) => sum + b.compressed.length);
-          log_('stream encoding: ${blocks.length} blocks, '
-              '$compressedBytes compressed bytes');
+        if (planned.usedStream) {
+          log_('stream encoding: ${planned.streamBlocks} blocks, '
+              '${planned.streamCompressedBytes} compressed bytes');
         }
         // The node keeps staged bytes only while it stays powered. Save the
         // frames now so a dead app can resume without rebuilding the diff.
@@ -4446,12 +4750,47 @@ class AppState extends ChangeNotifier {
 
 /// Transport adapter used by the shared ops transfer loop. Both WiFi HTTP
 /// and direct BLE GATT feed the same status/stage/window/poll pipeline.
+class _OpsPlanCacheEntry {
+  const _OpsPlanCacheEntry({
+    required this.transportKey,
+    required this.targetId,
+    required this.imageShaHex,
+    required this.runningShaHex,
+    required this.diff,
+    required this.plan,
+    required this.localPlan,
+    required this.baseImage,
+  });
+
+  final String transportKey;
+  final int targetId;
+  final String imageShaHex;
+  final String runningShaHex;
+  final RemoteDiffResult diff;
+  final OpsWirePlan plan;
+  final bool localPlan;
+  final Uint8List? baseImage;
+}
+
+class _DirectOpsPlan {
+  const _DirectOpsPlan({
+    required this.upToDate,
+    required this.plan,
+    required this.diff,
+  });
+
+  final bool upToDate;
+  final OpsWirePlan? plan;
+  final RemoteDiffResult? diff;
+}
+
 class _OpsTransport {
   _OpsTransport({
     required this.label,
     required this.status,
     required this.stage,
     required this.postOps,
+    required this.query,
     required this.abort,
     required this.describeError,
     required this.setProblem,
@@ -4468,6 +4807,7 @@ class _OpsTransport {
     required String version,
   }) stage;
   final Future<OtaOpsReply> Function(List<Uint8List> frames) postOps;
+  final Future<Uint8List> Function(Uint8List frame) query;
   final Future<String> Function() abort;
   final String Function(Object error) describeError;
   final bool Function(Object error)? isMissing;
@@ -4509,15 +4849,6 @@ class OfflineVersion {
   /// How many images the whole version has; equal to [entries.length] when
   /// the catalog is unavailable.
   final int totalAssets;
-}
-
-/// Feature bits a transfer's capability gates should trust: the fresh
-/// in-run `ota status` features when they carry any, else the sign-in
-/// probe's OP_INFO features. Null means no source answered.
-int? transferGateFeatures(OtaNodeStatus? caps, OtaNodeInfo? info) {
-  final fresh = caps?.features;
-  if (fresh != null && fresh != 0) return fresh;
-  return info?.features;
 }
 
 /// Whether a transfer uses selective acks, and the log line that says so. A

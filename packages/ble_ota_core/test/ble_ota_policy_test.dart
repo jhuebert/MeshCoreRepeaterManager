@@ -17,8 +17,9 @@ void main() {
     test('command and flag validation matches the firmware mask', () {
       expect(bleOtaValidCmd(bleOtaCmdCli), isTrue);
       expect(bleOtaValidCmd(bleOtaCmdOps), isTrue);
+      expect(bleOtaValidCmd(bleOtaCmdQuery), isTrue);
       expect(bleOtaValidCmd(0), isFalse);
-      expect(bleOtaValidCmd(3), isFalse);
+      expect(bleOtaValidCmd(4), isFalse);
       expect(bleOtaValidFlags(0), isTrue);
       expect(bleOtaValidFlags(bleOtaFlagMask), isTrue);
       expect(bleOtaValidFlags(0x04), isFalse);
@@ -106,6 +107,7 @@ void main() {
       expect(bleOtaMaxRequestBody, 2048);
       expect(bleOtaMaxResponseBody, 192);
       expect(bleOtaMaxCliBody, 184);
+      expect(bleOtaMaxQueryFrame, 192);
       expect(bleOtaIdleTimeout.inSeconds, 120);
       expect(BleOtaUuids.service, '4f544f00-424c-454f-5441-000000000001');
       expect(BleOtaUuids.request, '4f544f00-424c-454f-5441-000000000002');

@@ -59,8 +59,13 @@ const otaFeatSack = 0x00000100;
 const otaFeatStream = 0x00000200;
 
 /// `features` bit: the node serves LoRa OTA ops over BLE GATT. nRF52 OTA
-/// fork builds only; plain non-OTA nRF52 repeaters keep BLE DFU.
+/// fork builds and ESP32 repeater/observer builds; plain non-OTA nRF52
+/// repeaters keep BLE DFU.
 const otaFeatBleOta = 0x00000400;
+
+/// `features` bit: the node's ops transports answer raw read-only query
+/// frames through the ops query endpoint or BLE `cmd=3`.
+const otaFeatOpsQuery = 0x00000800;
 
 /// Field offsets of the frozen identity block shared with OP_STATUS_REPORT.
 const infoWireVerOff = 0;
@@ -121,6 +126,7 @@ class OtaNodeInfo {
   bool get supportsSelectiveAck => features & otaFeatSack != 0;
   bool get supportsStream => features & otaFeatStream != 0;
   bool get supportsBleOta => features & otaFeatBleOta != 0;
+  bool get supportsOpsQuery => features & otaFeatOpsQuery != 0;
 }
 
 /// `OP_INFO` query frame.

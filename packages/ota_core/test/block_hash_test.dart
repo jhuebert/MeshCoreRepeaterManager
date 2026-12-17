@@ -344,6 +344,60 @@ void main() {
     expect(parseBlockHashReport(report), isNull); // wrong op must not parse
   });
 
+  test('direct oracle parses exact report frames and finds blocks', () async {
+    final hash = Uint8List.fromList(List<int>.generate(32, (i) => i + 5));
+    final meta = _metaReport(4096, const [ImageSegment(32, 400)], hash);
+    final find = buildOp(otaOpBlockFindReport, body: [1, 1, ..._le32(123)]);
+    final seen = <int>[];
+    final oracle = DirectBlockHashOracle(queryFrame: (frame) async {
+      final unwrapped = unwrapFrame(frame)!;
+      seen.add(unwrapped[2]);
+      if (unwrapped[2] == otaOpBlockHash) return meta;
+      if (unwrapped[2] == otaOpBlockFind) return find;
+      throw Exception('unexpected query');
+    });
+    final info = await oracle.metadata();
+    expect(info.size, 4096);
+    expect(info.sha256, hash);
+    expect(parseBlockHashFrame(meta)!.metadata!.size, 4096);
+    expect(parseBlockHashReport([...meta, 0, 0]), isNotNull);
+    final hits = await oracle
+        .find(length: 4, start: 0, end: 100, fingerprints: const [7]);
+    expect(hits.single, [123]);
+    expect(seen, [otaOpBlockHash, otaOpBlockFind]);
+    await oracle.close();
+  });
+
+  test('direct oracle stops retrying once cancelled', () async {
+    var calls = 0;
+    final oracle = DirectBlockHashOracle(
+      retries: 3,
+      shouldCancel: () => true,
+      queryFrame: (frame) async {
+        calls++;
+        return Uint8List(0);
+      },
+    );
+    await expectLater(oracle.metadata(), throwsA(isA<BlockHashException>()));
+    expect(calls, 0);
+    await oracle.close();
+  });
+
+  test('direct oracle retries then reports a bad report', () async {
+    var calls = 0;
+    final oracle = DirectBlockHashOracle(
+      retries: 2,
+      queryFrame: (frame) async {
+        calls++;
+        if (calls == 1) throw Exception('lost');
+        return Uint8List.fromList([0x4F, 0x54, 0x08, 0, 0]);
+      },
+    );
+    await expectLater(oracle.metadata(), throwsA(isA<BlockHashException>()));
+    expect(calls, 2);
+    await oracle.close();
+  });
+
   test('staged hash client reads the written prefix', () async {
     final staged = Uint8List.fromList(List<int>.generate(64, (i) => i));
     final link = FakeDeviceLink(snr: 6.0, rssi: -70);

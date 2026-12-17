@@ -131,6 +131,38 @@ void main() {
       client.close();
     });
 
+    test('query posts a hex frame and decodes the hex report', () async {
+      final fake = FakeOpsClient({
+        'POST /ota/query': (200, '4f5408001122'),
+      });
+      final client = WifiOtaOpsClient(client: fake);
+      final report = await client.query(
+          Uri.parse(base), Uint8List.fromList([0x4F, 0x54, 0x07, 0, 0]));
+      expect(fake.lastPath, '/ota/query');
+      expect(report, [0x4F, 0x54, 0x08, 0x00, 0x11, 0x22]);
+      client.close();
+    });
+
+    test('query 404 becomes notFound and malformed hex is refused', () async {
+      final missing = WifiOtaOpsClient(client: FakeOpsClient({}));
+      try {
+        await missing.query(
+            Uri.parse(base), Uint8List.fromList([0x4F, 0x54, 0x07, 0, 0]));
+        fail('expected throw');
+      } on WifiOtaOpsException catch (e) {
+        expect(e.notFound, isTrue);
+      }
+      missing.close();
+      final bad = WifiOtaOpsClient(
+          client: FakeOpsClient({'POST /ota/query': (200, '4f54')}));
+      await expectLater(
+        bad.query(
+            Uri.parse(base), Uint8List.fromList([0x4F, 0x54, 0x07, 0, 0])),
+        throwsA(isA<WifiOtaOpsException>()),
+      );
+      bad.close();
+    });
+
     test('a stalled request times out as a friendly error', () async {
       final client = WifiOtaOpsClient(
         client: HangClient(),
