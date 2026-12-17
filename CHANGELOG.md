@@ -6,6 +6,10 @@ All notable changes to MeshCoreRepeaterManager are documented here. The format f
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-17
+
+later
+
 ### Added
 
 - **Updates over Bluetooth directly to nRF52 and ESP32 repeaters.** When a repeater advertises the fork's BLE OTA ops feature (`OTA_FEAT_BLE_OTA`), the Radio step offers **Over Bluetooth**. The companion starts the repeater's BLE update service with `start ota ble`, then this device connects directly to the repeater and sends the same verified update op stream used over WiFi, with resume and a Commit step. On ESP32 observers the BLE service starts without changing the WiFi station or MQTT slots, so the observer keeps reporting. The companion is released while a Bluetooth companion link would conflict with the direct connection and brought back before apply; apply and hash verification stay on the companion. The method is hidden on platforms without Bluetooth support.
