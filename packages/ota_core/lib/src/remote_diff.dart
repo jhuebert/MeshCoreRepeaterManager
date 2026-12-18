@@ -190,8 +190,9 @@ Future<RemoteDiffResult> computeRemoteDiff({
       var best = -1;
       for (final hit in hits) {
         if (hit < 0 || hit + length > node.size) continue;
-        if (best < 0 || (hit - offset).abs() < (best - offset).abs())
+        if (best < 0 || (hit - offset).abs() < (best - offset).abs()) {
           best = hit;
+        }
       }
       if (best >= 0) {
         ops.add(CopyOp(best, length));
