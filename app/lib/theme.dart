@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// MeshCoreRepeaterManager visual identity: deep slate with a signal-amber accent.
 /// Deliberately quiet — this is a tools app, not a consumer product.

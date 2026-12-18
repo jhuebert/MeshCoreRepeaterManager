@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:ota_core/ota_core.dart' show ApplyOutcome;
 import 'package:provider/provider.dart';
 

@@ -35,6 +35,7 @@ dependencies:
   ble_ota_core:
     path: ../packages/ble_ota_core
   file_selector: ^1.1.0
+  material_ui: ^1.14.0
 
 dev_dependencies:
   flutter_test:
