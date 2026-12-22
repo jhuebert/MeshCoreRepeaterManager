@@ -159,6 +159,7 @@ class ReviewScreen extends StatelessWidget {
         OtaMethod.lora => 'The mesh, on the channel below',
         OtaMethod.ble => 'Over Bluetooth',
         OtaMethod.onlineFetch => 'Downloaded by the repeater',
+        OtaMethod.dfu => 'Bluetooth DFU (nRF52)',
         OtaMethod.wifi => app.wifiMode == WifiUploadMode.lan
             ? 'WiFi, your network'
             : 'WiFi, repeater hotspot',

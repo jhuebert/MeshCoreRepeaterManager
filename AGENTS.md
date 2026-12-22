@@ -46,6 +46,8 @@ accurate.
   downloads.
 - `packages/wifi_ota_core/` — pure-Dart AsyncElegantOTA client with an
   injectable HTTP client, MD5 helper and multipart upload. Original work, MIT.
+- `packages/dfu_core/` — pure-Dart Nordic Secure DFU init-packet builder and
+  framer with an injectable BLE transport. Original work, MIT.
 - `packages/ble_ota_core/` — pure-Dart BLE GATT transport client for the
   fork's BLE OTA ops service: chunk framing, request/response exchange and
   ops batches with an injectable transport. Original work, MIT.
@@ -85,10 +87,11 @@ with no production caller; do not reintroduce a base picker or loose
 (version/board) base matching.
 
 The Radio step chooses among update paths: LoRa (the original pipeline), a
-direct BLE GATT transfer to an nRF52 repeater (`OTA_FEAT_BLE_OTA`), the
-ESP32 update page over WiFi, and a direct download performed by an observer
-repeater. WiFi modes are mutually exclusive and are decided from read-only
-facts before `start ota` is sent, so the sign-in probe never opens a
+direct BLE GATT transfer to an nRF52 repeater (`OTA_FEAT_BLE_OTA`), BLE DFU
+for nRF52, the ESP32 update page over WiFi, and a direct download performed
+by an observer repeater. WiFi modes are mutually exclusive and are decided
+from read-only facts before `start ota` is sent, so the sign-in probe never
+opens a
 web server. A stock ESP32 repeater can take a WiFi hotspot update after a
 fallback sign-in that skips the OTA handshake; its result is a version match,
 not a hash match. When a fork repeater advertises `OTA_FEAT_WIFI_OTA`,
@@ -101,7 +104,14 @@ again for apply and verification. BLE OTA is offered on the platforms with a
 `flutter_blue_plus` implementation (Android, iOS, macOS and Linux); a BLE
 companion link is released during the direct transfer and reconnected for
 commit. Observer downloads use `ota fetch ver/sha/start` and `ota
-net`, then converge on the same `ota apply` commit as LoRa. The large
+net`, then converge on the same `ota apply` commit as LoRa. BLE DFU is
+nRF52 only: the probe decides seeded versus plain from read-only facts,
+the app enters DFU mode with `start ota` (CLI first, BOOT/reset button
+prompt as fallback), scans for `DfuTarg`, and transfers over Android BLE
+only; elsewhere the manual Nordic DFU app fallback applies. A plain DFU
+reports a version match and hides roll back; a seeded DFU installs the
+matching OTA build and keeps commit parity. The one-time Stage0 seed stays
+USB only. The large
 repeater-management branch is reference work only; this line of work copies
 just the small WiFi helpers from it.
 
