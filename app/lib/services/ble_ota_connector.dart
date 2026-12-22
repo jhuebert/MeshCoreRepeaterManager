@@ -219,7 +219,10 @@ class FlutterBleOtaGattOps implements BleOtaGattOps {
           'The repeater Bluetooth device is not available.');
     }
     try {
-      await device.connect(timeout: timeout);
+      await device.connect(
+        license: License.nonprofit,
+        timeout: timeout,
+      );
     } catch (e) {
       throw BleOtaConnectionException(
           'Could not connect to the repeater over Bluetooth: $e');

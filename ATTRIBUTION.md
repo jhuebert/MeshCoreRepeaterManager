@@ -24,3 +24,10 @@ repository, MIT, same author.
 MeshCore is a project of meshcore-dev (<https://github.com/meshcore-dev/MeshCore>),
 MIT-licensed; OTA firmware images consumed by this app are built by
 <https://github.com/jhuebert/MeshCore>, also MIT.
+
+The Flutter app depends on `flutter_blue_plus` 2.x, which is distributed under
+the [FlutterBluePlus License](https://github.com/chipweinberger/flutter_blue_plus/blob/master/LICENSE):
+free for personal, nonprofit and educational use, with a paid commercial
+license required for for-profit use. The app calls `connect` with
+`License.nonprofit`; the package may also send its documented build-time
+license telemetry.

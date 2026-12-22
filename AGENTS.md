@@ -98,7 +98,8 @@ is missing. When it advertises `OTA_FEAT_BLE_OTA`, `start ota` opens the BLE
 GATT update service instead of `BLEDfu`; the app connects directly to the
 repeater, sends the same full-image ops in windows, and uses the companion
 again for apply and verification. BLE OTA is offered on the platforms with a
-`flutter_blue_plus` implementation (Android, iOS, macOS and Linux); a BLE
+`flutter_blue_plus` implementation (Android, iOS, macOS and Linux; Windows
+stays on TCP); a BLE
 companion link is released during the direct transfer and reconnected for
 commit. Observer downloads use `ota fetch ver/sha/start` and `ota
 net`, then converge on the same `ota apply` commit as LoRa. The large
@@ -245,7 +246,8 @@ is a filled button. The UI is aimed at operators with no MeshCore or
 protocol knowledge — keep copy user-centric and jargon only where it is
 accounted for (e.g. `radio2`, `tempradio` on the node CLI itself).
 
-- **Connect**: BLE is Android/iOS only; TCP is a first-class path on every
+- **Connect**: BLE is Android, iOS, macOS and Linux (Windows stays
+  TCP-only); TCP is a first-class path on every
   platform (Wi-Fi/Ethernet companion, serial-to-TCP bridge, local simulator).
   The firmware library is reachable here before any connection. Connecting
   lands the operator on the repeater step by itself — there is no

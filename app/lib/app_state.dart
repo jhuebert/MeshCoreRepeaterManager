@@ -346,7 +346,7 @@ class AppState extends ChangeNotifier {
   String? bleOtaProblem;
 
   /// Host-platform check matching the companion BLE support. Overridable in
-  /// tests. Windows has no flutter_blue_plus implementation.
+  /// tests. Windows stays on TCP.
   bool bleOtaPlatformSupported =
       PlatformBleOtaConnector.bleOtaPlatformSupported;
 
