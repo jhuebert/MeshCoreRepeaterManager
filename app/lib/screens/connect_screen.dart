@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:io' show Platform;
 
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:provider/provider.dart';
@@ -15,18 +17,84 @@ import 'firmware_screen.dart';
 import 'resume_screen.dart';
 import 'target_screen.dart';
 
+/// Minimal BLE surface used by [ConnectScreen]. Production delegates to
+/// flutter_blue_plus; tests inject a fake without touching platform plugins.
+abstract class ConnectBleScanner {
+  Stream<BluetoothAdapterState> get adapterState;
+  Stream<List<ScanResult>> get scanResults;
+  Stream<bool> get isScanning;
+  Future<void> startScan({
+    required List<Guid> withServices,
+    Duration? timeout,
+  });
+  Future<void> stopScan();
+}
+
+class _FlutterBluePlusScanner implements ConnectBleScanner {
+  const _FlutterBluePlusScanner();
+
+  @override
+  Stream<BluetoothAdapterState> get adapterState =>
+      FlutterBluePlus.adapterState;
+
+  @override
+  Stream<List<ScanResult>> get scanResults => FlutterBluePlus.scanResults;
+
+  @override
+  Stream<bool> get isScanning => FlutterBluePlus.isScanning;
+
+  @override
+  Future<void> startScan({
+    required List<Guid> withServices,
+    Duration? timeout,
+  }) =>
+      FlutterBluePlus.startScan(
+        withServices: withServices,
+        timeout: timeout,
+      );
+
+  @override
+  Future<void> stopScan() => FlutterBluePlus.stopScan();
+}
+
+/// Operator-facing message for an adapter state that cannot scan, or null
+/// when Bluetooth is on.
+String? bleAdapterStateMessage(
+  BluetoothAdapterState state, {
+  TargetPlatform? platform,
+}) {
+  final isMacOS = (platform ?? defaultTargetPlatform) == TargetPlatform.macOS;
+  if (state == BluetoothAdapterState.on) return null;
+  if (state == BluetoothAdapterState.off) {
+    return isMacOS
+        ? 'Bluetooth is off on this Mac. Turn it on, then scan again.'
+        : 'Bluetooth is off on this device. Turn it on in system settings, '
+            'then scan again.';
+  }
+  if (state == BluetoothAdapterState.unauthorized) {
+    return isMacOS
+        ? 'Bluetooth permission is off for this app. Allow it in System '
+            'Settings > Privacy & Security > Bluetooth, then restart the app.'
+        : 'Bluetooth permission is off for this app. Allow Bluetooth access '
+            'in system settings, then restart the app.';
+  }
+  return 'Bluetooth is still starting up. Try again in a moment.';
+}
+
 /// Step 1: pick the companion the phone talks to. The companion is used as
 /// a raw radio — the phone never speaks to the repeater directly.
 class ConnectScreen extends StatefulWidget {
-  const ConnectScreen({super.key});
+  const ConnectScreen({super.key, this.ble});
+
+  final ConnectBleScanner? ble;
 
   @override
   State<ConnectScreen> createState() => _ConnectScreenState();
 }
 
 class _ConnectScreenState extends State<ConnectScreen> {
-  // flutter_blue_plus has implementations for Android, iOS, macOS and Linux.
-  // Windows has none, so the Bluetooth option is hidden there.
+  // flutter_blue_plus is available on Android, iOS, macOS and Linux. Windows
+  // stays on TCP for now.
   static final _supportsBle = Platform.isAndroid ||
       Platform.isIOS ||
       Platform.isMacOS ||
@@ -38,8 +106,10 @@ class _ConnectScreenState extends State<ConnectScreen> {
   String? _scanError;
   List<ScanResult> _results = const [];
   StreamSubscription<List<ScanResult>>? _scanSub;
+  StreamSubscription<bool>? _scanningSub;
   final _hostController = TextEditingController(text: '127.0.0.1');
   final _portController = TextEditingController(text: '5000');
+  ConnectBleScanner get _ble => widget.ble ?? const _FlutterBluePlusScanner();
   // TCP stays the default on desktop; Bluetooth is available as the other
   // segment wherever the plugin supports it.
   bool _tcpMode = !Platform.isAndroid && !Platform.isIOS;
@@ -47,9 +117,10 @@ class _ConnectScreenState extends State<ConnectScreen> {
   @override
   void dispose() {
     _scanSub?.cancel();
+    _scanningSub?.cancel();
     if (_supportsBle && _scanning) {
       // Best effort; a failed stop must not surface as an unhandled error.
-      unawaited(FlutterBluePlus.stopScan().catchError((_) {}));
+      unawaited(_ble.stopScan().catchError((_) {}));
     }
     _hostController.dispose();
     _portController.dispose();
@@ -66,41 +137,41 @@ class _ConnectScreenState extends State<ConnectScreen> {
       // On macOS the system Bluetooth permission is reported separately from
       // the platform exception a scan throws. Name it so the operator knows
       // whether to change System Settings or try again.
-      final state = await FlutterBluePlus.adapterState.first;
-      if (state == BluetoothAdapterState.unauthorized) {
+      final state = await _ble.adapterState.first;
+      final message = bleAdapterStateMessage(state);
+      if (message != null) {
         if (mounted) {
-          setState(() => _scanError =
-              'Bluetooth permission is off for this app. Allow it in System '
-                  'Settings > Privacy & Security > Bluetooth, then restart the app.');
-        }
-        return;
-      }
-      if (state != BluetoothAdapterState.on) {
-        if (mounted) {
-          setState(() => _scanError = state == BluetoothAdapterState.off
-              ? 'Bluetooth is off on this Mac. Turn it on, then scan again.'
-              : 'Bluetooth is still starting up. Try again in a moment.');
+          setState(() {
+            _scanError = message;
+            _scanning = false;
+          });
         }
         return;
       }
       await _scanSub?.cancel();
-      _scanSub = FlutterBluePlus.scanResults.listen((results) {
+      _scanSub = _ble.scanResults.listen((results) {
         if (!mounted) return;
         setState(() => _results = results);
       });
-      await FlutterBluePlus.startScan(
+      await _ble.startScan(
         withServices: [MeshCoreUuids.serviceGuid],
         timeout: const Duration(seconds: 15),
       );
+      await _scanningSub?.cancel();
+      // The plugin returns when discovery starts, not when its timeout ends.
+      // Follow isScanning so the spinner and button stay busy for the scan.
+      _scanningSub = _ble.isScanning.listen((isScanning) {
+        if (!mounted) return;
+        setState(() => _scanning = isScanning);
+      });
     } catch (e) {
       debugPrint('BLE scan failed: $e');
       if (!mounted) return;
       setState(() {
         _scanError =
             'Bluetooth is not available here. Use TCP / Wi-Fi instead.';
+        _scanning = false;
       });
-    } finally {
-      if (mounted) setState(() => _scanning = false);
     }
   }
 

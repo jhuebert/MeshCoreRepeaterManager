@@ -147,7 +147,10 @@ class BleDeviceLink
         await device.disconnect(queue: false);
       }
       if (generation != _attemptGeneration) return;
-      await device.connect(timeout: const Duration(seconds: 15));
+      await device.connect(
+        license: License.nonprofit,
+        timeout: const Duration(seconds: 15),
+      );
       if (generation != _attemptGeneration) {
         await _discardAttempt();
         return;
@@ -206,7 +209,11 @@ class BleDeviceLink
     try {
       // FlutterBluePlus requires `mtu: null` with autoConnect; the MTU is
       // requested after the OS reports the connection.
-      await device.connect(autoConnect: true, mtu: null);
+      await device.connect(
+        license: License.nonprofit,
+        autoConnect: true,
+        mtu: null,
+      );
     } catch (e) {
       if (generation == _attemptGeneration) await stopPassiveConnect();
       rethrow;

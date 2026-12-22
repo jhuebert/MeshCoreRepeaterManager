@@ -1,7 +1,8 @@
 import 'dart:async';
-import 'dart:typed_data';
 
 import 'package:device_link/device_link.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mesh_protocol/mesh_protocol.dart';
@@ -9,6 +10,7 @@ import 'package:mesh_protocol/mesh_protocol.dart';
 import 'package:meshcore_repeater_manager/app_state.dart';
 import 'package:meshcore_repeater_manager/build_info.dart';
 import 'package:meshcore_repeater_manager/screens/connect_screen.dart';
+import 'package:meshcore_repeater_manager/services/ble_device_link.dart';
 
 import 'support.dart';
 
@@ -24,6 +26,49 @@ class _ReconnectCountingAppState extends AppState {
     if (gate != null) await gate.future;
     if (throwOnReconnect) throw StateError('no companion');
   }
+}
+
+class _FakeConnectBleScanner implements ConnectBleScanner {
+  final _results = StreamController<List<ScanResult>>.broadcast();
+  final _scanning = StreamController<bool>.broadcast();
+  BluetoothAdapterState state = BluetoothAdapterState.on;
+  Object? startError;
+  int startCalls = 0;
+  int stopCalls = 0;
+  List<Guid> services = const [];
+  Duration? timeout;
+
+  @override
+  Stream<BluetoothAdapterState> get adapterState async* {
+    yield state;
+  }
+
+  @override
+  Stream<List<ScanResult>> get scanResults => _results.stream;
+
+  @override
+  Stream<bool> get isScanning => _scanning.stream;
+
+  @override
+  Future<void> startScan({
+    required List<Guid> withServices,
+    Duration? timeout,
+  }) async {
+    startCalls++;
+    services = List.of(withServices);
+    this.timeout = timeout;
+    if (startError != null) throw startError!;
+  }
+
+  @override
+  Future<void> stopScan() async {
+    stopCalls++;
+    _scanning.add(false);
+  }
+
+  void finishScan() => _scanning.add(false);
+
+  void emitResults(List<ScanResult> results) => _results.add(results);
 }
 
 void _bigView(WidgetTester tester) {
@@ -279,5 +324,144 @@ void main() {
 
     expect(app.reconnectCalls, 1);
     expect(find.text('Reconnecting…'), findsNothing);
+  });
+
+  test('adapter state messages match the platform', () {
+    expect(
+      bleAdapterStateMessage(BluetoothAdapterState.off,
+          platform: TargetPlatform.macOS),
+      'Bluetooth is off on this Mac. Turn it on, then scan again.',
+    );
+    expect(
+      bleAdapterStateMessage(BluetoothAdapterState.off,
+          platform: TargetPlatform.linux),
+      'Bluetooth is off on this device. Turn it on in system settings, '
+      'then scan again.',
+    );
+    expect(
+      bleAdapterStateMessage(BluetoothAdapterState.unauthorized,
+          platform: TargetPlatform.macOS),
+      contains('System Settings > Privacy & Security > Bluetooth'),
+    );
+    expect(
+      bleAdapterStateMessage(BluetoothAdapterState.unauthorized,
+          platform: TargetPlatform.linux),
+      'Bluetooth permission is off for this app. Allow Bluetooth access '
+      'in system settings, then restart the app.',
+    );
+    expect(
+      bleAdapterStateMessage(BluetoothAdapterState.on,
+          platform: TargetPlatform.linux),
+      isNull,
+    );
+    expect(
+      bleAdapterStateMessage(BluetoothAdapterState.unknown,
+          platform: TargetPlatform.linux),
+      'Bluetooth is still starting up. Try again in a moment.',
+    );
+  });
+
+  testWidgets('an off adapter on Linux shows device wording, not Mac wording',
+      (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    try {
+      _bigView(tester);
+      final scanner = _FakeConnectBleScanner()
+        ..state = BluetoothAdapterState.off;
+
+      await tester.pumpWidget(wrap(AppState(), ConnectScreen(ble: scanner)));
+      await tester.pump();
+      await tester.tap(find.text('Bluetooth'));
+      await tester.pump();
+      await tester.tap(find.text('Scan'));
+      await tester.pump();
+      await tester.pump();
+
+      expect(scanner.startCalls, 0);
+      expect(
+        find.text('Bluetooth is off on this device. Turn it on in system '
+            'settings, then scan again.'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('this Mac'), findsNothing);
+      expect(find.text('Scan'), findsOneWidget);
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
+  });
+
+  testWidgets('scanning stays active until the plugin stops scanning',
+      (tester) async {
+    _bigView(tester);
+    final scanner = _FakeConnectBleScanner();
+
+    await tester.pumpWidget(wrap(AppState(), ConnectScreen(ble: scanner)));
+    await tester.pump();
+    await tester.tap(find.text('Bluetooth'));
+    await tester.pump();
+    await tester.tap(find.text('Scan'));
+    await tester.pump();
+    await tester.pump();
+
+    expect(scanner.startCalls, 1);
+    expect(scanner.services, [MeshCoreUuids.serviceGuid]);
+    expect(scanner.timeout, const Duration(seconds: 15));
+    expect(find.text('Scanning…'), findsOneWidget);
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    expect(
+      tester
+          .widget<OutlinedButton>(
+              find.widgetWithText(OutlinedButton, 'Scanning…'))
+          .onPressed,
+      isNull,
+    );
+
+    scanner.emitResults(const []);
+    await tester.pump();
+    expect(find.text('Scanning…'), findsOneWidget);
+
+    scanner.finishScan();
+    await tester.pump();
+    expect(find.text('Scan'), findsOneWidget);
+    expect(find.textContaining('Nothing found yet'), findsOneWidget);
+  });
+
+  testWidgets('a failed BLE scan shows the unavailable message',
+      (tester) async {
+    _bigView(tester);
+    final scanner = _FakeConnectBleScanner()
+      ..startError = StateError('dbus unavailable');
+
+    await tester.pumpWidget(wrap(AppState(), ConnectScreen(ble: scanner)));
+    await tester.pump();
+    await tester.tap(find.text('Bluetooth'));
+    await tester.pump();
+    await tester.tap(find.text('Scan'));
+    await tester.pump();
+    await tester.pump();
+
+    expect(
+      find.text('Bluetooth is not available here. Use TCP / Wi-Fi instead.'),
+      findsOneWidget,
+    );
+    expect(find.text('Scan'), findsOneWidget);
+  });
+
+  testWidgets('leaving the Connect step stops an active scan', (tester) async {
+    _bigView(tester);
+    final scanner = _FakeConnectBleScanner();
+
+    await tester.pumpWidget(wrap(AppState(), ConnectScreen(ble: scanner)));
+    await tester.pump();
+    await tester.tap(find.text('Bluetooth'));
+    await tester.pump();
+    await tester.tap(find.text('Scan'));
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('Scanning…'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+    expect(scanner.stopCalls, 1);
   });
 }

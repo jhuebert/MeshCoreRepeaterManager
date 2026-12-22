@@ -6,6 +6,11 @@ All notable changes to MeshCoreRepeaterManager are documented here. The format f
 
 ## [Unreleased]
 
+### Fixed
+
+- **Bluetooth scanning finds cached devices on Linux.** The app now uses `flutter_blue_plus` 2.3.17 and its Linux backend 9.0.6, which rediscovers devices BlueZ already has cached, applies the service filter to cached updates and processes later advertisements on repeat scans. The Connect step keeps its spinner and disabled Scan button for the full scan instead of resetting as soon as discovery starts.
+- **Bluetooth off and permission errors match the current platform.** Linux and other non-macOS systems no longer tell the operator that Bluetooth is off on "this Mac" or point to macOS Privacy & Security settings.
+
 ## [1.6.0] - 2026-12-17
 
 later

@@ -87,6 +87,7 @@ class _FakeDevice implements BluetoothDevice {
 
   @override
   Future<void> connect({
+    required License license,
     Duration timeout = const Duration(seconds: 35),
     int? mtu = 512,
     bool autoConnect = false,
