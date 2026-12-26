@@ -140,6 +140,13 @@ class _RadioSettingsScreenState extends State<RadioSettingsScreen> {
                     'The repeater fetches the chosen version itself. Needs an '
                         'observer build and WiFi credentials on the repeater.',
                   ),
+                if (app.dfuSupported)
+                  _methodTile(
+                    OtaMethod.dfu,
+                    'Over Bluetooth DFU',
+                    'Send the image over Bluetooth DFU. nRF52 only. The '
+                        'repeater reboots when it finishes.',
+                  ),
               ],
             ),
           ),
@@ -156,6 +163,9 @@ class _RadioSettingsScreenState extends State<RadioSettingsScreen> {
                       'device connects directly to the repeater over Bluetooth. '
                       'The companion is only used to start the update and to '
                       'verify it.',
+                  OtaMethod.dfu => 'The radio plan below does not apply. The '
+                      'image goes over Bluetooth DFU, and the repeater reboots '
+                      'when it finishes.',
                   _ => 'The radio plan below does not apply. The repeater '
                       'downloads and verifies the image before you commit it.',
                 },

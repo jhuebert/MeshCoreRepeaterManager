@@ -2,8 +2,8 @@
   "format": 1,
   "files": {
     "app/lib/app_state.dart": {
-      "covered": 1806,
-      "total": 2119
+      "covered": 1929,
+      "total": 2264
     },
     "app/lib/build_info.dart": {
       "covered": 6,
@@ -26,28 +26,28 @@
       "total": 95
     },
     "app/lib/screens/radio_settings_screen.dart": {
-      "covered": 251,
-      "total": 258
+      "covered": 254,
+      "total": 261
     },
     "app/lib/screens/resume_screen.dart": {
       "covered": 81,
       "total": 87
     },
     "app/lib/screens/review_screen.dart": {
-      "covered": 70,
-      "total": 70
+      "covered": 71,
+      "total": 71
     },
     "app/lib/screens/target_screen.dart": {
-      "covered": 94,
-      "total": 97
+      "covered": 130,
+      "total": 134
     },
     "app/lib/screens/transfer_screen.dart": {
-      "covered": 336,
-      "total": 347
+      "covered": 362,
+      "total": 375
     },
     "app/lib/screens/verify_screen.dart": {
-      "covered": 82,
-      "total": 113
+      "covered": 84,
+      "total": 115
     },
     "app/lib/services/ble_device_link.dart": {
       "covered": 169,
@@ -58,8 +58,16 @@
       "total": 109
     },
     "app/lib/services/board_family.dart": {
-      "covered": 16,
-      "total": 16
+      "covered": 30,
+      "total": 30
+    },
+    "app/lib/services/dfu_connector.dart": {
+      "covered": 81,
+      "total": 99
+    },
+    "app/lib/services/dfu_images.dart": {
+      "covered": 14,
+      "total": 14
     },
     "app/lib/services/firmware_library.dart": {
       "covered": 74,
@@ -142,16 +150,16 @@
       "total": 43
     },
     "packages/ble_ota_core/lib/src/ble_ota_client.dart": {
-      "covered": 80,
-      "total": 82
+      "covered": 81,
+      "total": 83
     },
     "packages/ble_ota_core/lib/src/ble_ota_policy.dart": {
       "covered": 52,
       "total": 52
     },
     "packages/companion_client/lib/src/companion_client.dart": {
-      "covered": 175,
-      "total": 184
+      "covered": 192,
+      "total": 201
     },
     "packages/device_link/lib/src/backoff.dart": {
       "covered": 15,
@@ -180,6 +188,22 @@
     "packages/device_link/lib/src/tcp_device_link.dart": {
       "covered": 299,
       "total": 305
+    },
+    "packages/dfu_core/lib/src/crc.dart": {
+      "covered": 18,
+      "total": 18
+    },
+    "packages/dfu_core/lib/src/framer.dart": {
+      "covered": 62,
+      "total": 71
+    },
+    "packages/dfu_core/lib/src/init_packet.dart": {
+      "covered": 34,
+      "total": 34
+    },
+    "packages/dfu_core/lib/src/session.dart": {
+      "covered": 76,
+      "total": 85
     },
     "packages/mesh_protocol/lib/src/airtime.dart": {
       "covered": 14,
@@ -214,8 +238,8 @@
       "total": 73
     },
     "packages/mesh_protocol/lib/src/models.dart": {
-      "covered": 170,
-      "total": 173
+      "covered": 175,
+      "total": 178
     },
     "packages/mesh_protocol/lib/src/packet.dart": {
       "covered": 62,
@@ -246,16 +270,16 @@
       "total": 29
     },
     "packages/mesh_protocol/lib/src/text.dart": {
-      "covered": 40,
-      "total": 40
+      "covered": 45,
+      "total": 45
     },
     "packages/mesh_protocol/lib/src/trace_codec.dart": {
       "covered": 20,
       "total": 20
     },
     "packages/ota_core/lib/src/block_hash.dart": {
-      "covered": 194,
-      "total": 199
+      "covered": 195,
+      "total": 200
     },
     "packages/ota_core/lib/src/delta.dart": {
       "covered": 178,
@@ -278,8 +302,8 @@
       "total": 73
     },
     "packages/ota_core/lib/src/remote_diff.dart": {
-      "covered": 110,
-      "total": 117
+      "covered": 111,
+      "total": 118
     },
     "packages/ota_core/lib/src/transfer.dart": {
       "covered": 469,
